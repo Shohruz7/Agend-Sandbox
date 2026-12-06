@@ -1,0 +1,13 @@
+[workspace]
+resolver = "2"
+members = ["sandboxd"]
+
+[workspace.package]
+edition = "2021"
+license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "warn"

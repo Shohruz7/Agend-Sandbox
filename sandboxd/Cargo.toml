@@ -1,0 +1,12 @@
+[package]
+name = "sandboxd"
+version = "0.1.0"
+edition.workspace = true
+license.workspace = true
+description = "Sandbox daemon: isolated, resource-limited containers for agent code"
+
+[lints]
+workspace = true
+
+[dependencies]
+# Added in M1 (each with a one-line reason in the PR): tokio, axum, bollard, serde, tracing, thiserror.

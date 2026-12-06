@@ -1,0 +1,9 @@
+[project]
+name = "agentsandbox-bench"
+version = "0.1.0"
+description = "Benchmark and experiment scripts for Agent-Sandbox (results go to bench/results/)"
+requires-python = ">=3.12"
+dependencies = []
+
+[tool.uv]
+package = false

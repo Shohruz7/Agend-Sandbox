@@ -1,0 +1,8 @@
+# Per-model token prices in USD per million tokens. Fill from the provider's pricing page
+# and record the date you checked it. Costs in results are computed from this file, so a
+# price change never silently changes old results (results store the table they used).
+# checked = "YYYY-MM-DD"
+#
+# [models."<model-id>"]
+# input = 0.0
+# output = 0.0
