@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
+from urllib.parse import quote
 
 import httpx
 
@@ -66,19 +68,17 @@ def exec_body(
     cmd: list[str],
     cwd: str | None,
     env: Mapping[str, str] | None,
-    timeout_s: float | None,
+    timeout_s: float,
     stdin: str | None,
     max_output_bytes: int | None,
 ) -> dict[str, Any]:
     if not cmd:
         raise ValueError("cmd must be a non-empty argv list")
-    body: dict[str, Any] = {"cmd": list(cmd)}
+    body: dict[str, Any] = {"cmd": list(cmd), "timeout_s": timeout_s}
     if cwd is not None:
         body["cwd"] = cwd
     if env:
         body["env"] = dict(env)
-    if timeout_s is not None:
-        body["timeout_s"] = timeout_s
     if stdin is not None:
         body["stdin"] = stdin
     if max_output_bytes is not None:
@@ -86,10 +86,19 @@ def exec_body(
     return body
 
 
-def exec_http_timeout(timeout_s: float | None, default: float) -> float:
+def exec_http_timeout(timeout_s: float, default: float) -> float:
     """HTTP timeout for an exec: the command's timeout plus a margin for the kill and I/O."""
-    # sandboxd's own default exec timeout is 60 s.
-    return (timeout_s if timeout_s is not None else 60.0) + max(default, EXEC_HTTP_MARGIN_S)
+    return timeout_s + max(default, EXEC_HTTP_MARGIN_S)
+
+
+def new_idempotency_key() -> str:
+    """Key for one logical create, reused by its retry so a timeout can't double-create."""
+    return f"auto-{uuid.uuid4().hex}"
+
+
+def sandbox_path(sandbox_id: str, suffix: str = "") -> str:
+    """URL path for a sandbox; the id is percent-encoded so it can't alter the route."""
+    return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
 
 
 def check(resp: httpx.Response) -> httpx.Response:

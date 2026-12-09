@@ -111,30 +111,33 @@ def test_sync_round_trip(socket_path: str) -> None:
         again = c.create(
             IMAGE, limits=Limits(mem_mb=256), labels={"test": label}, idempotency_key=f"rt-{label}"
         )
-        assert again.id == info.id and info.source == "cold"
+        try:
+            assert again.id == info.id and info.source == "cold"
 
-        r = c.exec(info.id, ["echo", "hello"], timeout_s=10)
-        assert r.ok and r.stdout == "hello\n"
+            r = c.exec(info.id, ["echo", "hello"], timeout_s=10)
+            assert r.ok and r.stdout == "hello\n"
 
-        c.write_file(info.id, "pkg/mod.py", "print('from file')\n")
-        assert c.read_file(info.id, "pkg/mod.py") == b"print('from file')\n"
-        r = c.exec(info.id, ["python3", "mod.py"], cwd="pkg", timeout_s=10)
-        assert r.stdout == "from file\n"
+            c.write_file(info.id, "pkg/mod.py", "print('from file')\n")
+            assert c.read_file(info.id, "pkg/mod.py") == b"print('from file')\n"
+            r = c.exec(info.id, ["python3", "mod.py"], cwd="pkg", timeout_s=10)
+            assert r.stdout == "from file\n"
 
-        # The daemon's own environment (where keys would live) never reaches the sandbox.
-        env = c.exec(info.id, ["env"], timeout_s=10).stdout
-        assert FAKE_KEY not in env and "ASBX_FAKE_API_KEY" not in env
+            # The daemon's own environment (where keys would live) never reaches the sandbox.
+            env = c.exec(info.id, ["env"], timeout_s=10).stdout
+            assert FAKE_KEY not in env and "ASBX_FAKE_API_KEY" not in env
 
-        r = c.exec(info.id, ["sleep", "30"], timeout_s=1)
-        assert r.killed == "timeout"
+            r = c.exec(info.id, ["sleep", "30"], timeout_s=1)
+            assert r.killed == "timeout"
 
-        with pytest.raises(InvalidPath):
-            c.read_file(info.id, "../etc/passwd")
+            with pytest.raises(InvalidPath):
+                c.read_file(info.id, "../etc/passwd")
 
-        c.destroy(info.id)
-        c.destroy(info.id)  # idempotent
-        with pytest.raises(NotFound):
-            c.exec(info.id, ["true"])
+            c.destroy(info.id)
+            c.destroy(info.id)  # idempotent
+            with pytest.raises(NotFound):
+                c.exec(info.id, ["true"])
+        finally:
+            c.destroy(info.id)  # never leak, even when an assertion fails
     assert _leftover(label) == []
 
 

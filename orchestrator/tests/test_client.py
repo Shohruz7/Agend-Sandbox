@@ -87,7 +87,50 @@ def test_create_without_optional_fields_omits_them() -> None:
     with client(rec) as c:
         c.create("img")
     assert json.loads(rec.requests[0].content) == {"image": "img", "network": "none"}
-    assert "Idempotency-Key" not in rec.requests[0].headers
+    # A key is generated even when the caller doesn't pass one.
+    assert rec.requests[0].headers["Idempotency-Key"].startswith("auto-")
+
+
+def test_create_retries_once_with_the_same_key_after_transport_error() -> None:
+    seen: list[str] = []
+
+    def flaky(request: httpx.Request) -> httpx.Response:
+        seen.append(request.headers["Idempotency-Key"])
+        if len(seen) == 1:
+            raise httpx.ReadTimeout("client timed out", request=request)
+        return httpx.Response(201, json=CREATED)
+
+    with client(flaky) as c:
+        assert c.create("img").id == SB
+    assert len(seen) == 2 and seen[0] == seen[1], "retry must reuse the key"
+
+
+def test_create_gives_up_after_one_retry() -> None:
+    calls = 0
+
+    def down(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        raise httpx.ConnectError("refused", request=request)
+
+    with client(down) as c, pytest.raises(TransportError):
+        c.create("img")
+    assert calls == 2
+
+
+def test_exec_always_sends_explicit_timeout() -> None:
+    rec = Recorder({("POST", f"/v1/sandboxes/{SB}/exec"): httpx.Response(200, json=EXEC_OK)})
+    with SandboxdClient(transport=httpx.MockTransport(rec), default_exec_timeout_s=7) as c:
+        c.exec(SB, ["true"])
+    assert json.loads(rec.requests[0].content)["timeout_s"] == 7
+    assert rec.requests[0].extensions["timeout"]["read"] > 7
+
+
+def test_sandbox_ids_are_percent_encoded() -> None:
+    rec = Recorder({})
+    with client(rec) as c, pytest.raises(NotFound):
+        c.read_file("../../health", "x")
+    assert rec.requests[0].url.raw_path.startswith(b"/v1/sandboxes/..%2F..%2Fhealth/files")
 
 
 def test_exec_round_trip_and_http_timeout_exceeds_exec_timeout() -> None:
