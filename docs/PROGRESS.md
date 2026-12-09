@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M1 done, awaiting review/merge. Next: `docs/tasks/M2.md` (not written yet; run `/task M2`).
+**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md) (approved 2026-12-08). Session M2a first. Branch `task/M2-isolation`, stacked on M1 until PR #1 merges.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -11,9 +11,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 
 ## Next
-1. Review and push `task/M1-sandboxd-core`; check the first CI run
-2. Delete the untracked smoke file `bench/results/sandbox-start-20261209-1c6b2d7.json`
-3. `/adr` for 0010 (network policy) if wanted before M2, then `/task M2` (gVisor + escape suite)
+1. Merge PR #1 (M1). CI is green: 82 Rust + 26 Python tests on GitHub's runner
+2. `/milestone M2`, starting with M2a: ADR 0010, the Lima gVisor VM, gVisor on hosted runners, runsc as the default, the M1 suite under gVisor
+3. M2b: escape suite (12 attacks), `make escape-report`, `nightly.yml`, E5 docs
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -22,6 +22,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-08 | HTTP/JSON over unix socket (TCP + token opt-in), bollard, stable error codes, Idempotency-Key, tmpfs workspace (interim) | [0002](adr/0002-sandboxd-api.md) |
 | 2026-12-08 | Managed/TTL labels on every container; reaper + startup reconciliation in M3 | [0011](adr/0011-leases-and-reconciliation.md) |
 | 2026-12-09 | Exec wrapper: backgrounded `setsid` + `wait`, group kill via pidfile on a private tmpfs; OOM via a per-exec cgroup `oom_kill` delta | M1 [decisions](progress/M1-sandboxd-core/decisions.md) |
+| 2026-12-08 | gVisor environments: Lima VM on the Mac for dev, GitHub hosted runners for CI and nightly, EC2 bench host deferred to M8/M10. If hosted runners can't run gVisor, decide then | [M2 task](tasks/M2.md) |
 | 2026-12-09 | ADR 0002 amended to match the implementation (image ENV, cwd, kill failure, keeper, client keys) | [0002](adr/0002-sandboxd-api.md) |
 
 ## Open questions for the human
