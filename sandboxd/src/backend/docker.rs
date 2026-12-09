@@ -12,7 +12,8 @@ use bollard::errors::Error as DockerError;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{
-    CreateContainerOptionsBuilder, KillContainerOptionsBuilder, RemoveContainerOptionsBuilder,
+    CreateContainerOptionsBuilder, EventsOptionsBuilder, KillContainerOptionsBuilder,
+    RemoveContainerOptionsBuilder,
 };
 use bollard::Docker;
 use bytes::Bytes;
@@ -95,10 +96,15 @@ echo oom"#;
 /// - `sleep` runs in the background and the keeper `wait`s, so a trapped signal runs at once
 ///   (a foreground `sleep` would delay it); a killed `sleep` is restarted.
 const KEEPER: &str = r#"trap '' HUP INT TERM QUIT USR2
-trap 'for f in /run/asbx/*.pid; do [ -f "$f" ] && read -r g < "$f" && kill -9 -"$g" 2>/dev/null; done' USR1
+trap 'for f in /run/asbx/*.pid; do [ -f "$f" ] && read -r g < "$f" || continue; i=0; while kill -9 -"$g" 2>/dev/null && [ "$i" -lt 1000 ]; do i=$((i+1)); done; done' USR1
 sleep 2147483647 & s=$!
 while :; do wait "$s"; kill -0 "$s" 2>/dev/null || { sleep 2147483647 & s=$!; }; done"#;
 
+/// How long to wait for Docker to mark a sandbox stopped when an exec's exit status says it
+/// may have gone down with the command.
+const DEATH_SETTLE: Duration = Duration::from_secs(2);
+/// How long to wait for Docker's OOM flag on a sandbox that died with exit 137.
+const OOM_FLAG_SETTLE: Duration = Duration::from_secs(1);
 /// After a timeout kill, how long to keep collecting trailing output.
 const DRAIN_AFTER_KILL: Duration = Duration::from_millis(500);
 /// Deadline for sandboxd's own helper execs (kill, OOM check, file I/O).
@@ -240,7 +246,9 @@ impl DockerBackend {
             env: Some(vec!["HOME=/tmp".into(), "LANG=C.UTF-8".into()]),
             working_dir: Some(WORKSPACE.into()),
             labels: Some(labels),
-            network_disabled: Some(true),
+            // No `network_disabled`: `network_mode=none` (host_config) already gives an isolated
+            // namespace with loopback only (ADR 0010). Under gVisor, `network_disabled` also
+            // removes loopback, which breaks test suites that start servers on 127.0.0.1.
             tty: Some(false),
             host_config: Some(host_config(&spec.limits, &self.cfg)),
             ..Default::default()
@@ -434,6 +442,7 @@ impl DockerBackend {
 
     async fn exec_impl(&self, id: &str, spec: ExecSpec) -> Result<ExecResult> {
         let t0 = Instant::now();
+        let started_at = unix_now();
         let pidfile = format!("{CONTROL_DIR}/{}.pid", uuid::Uuid::new_v4().simple());
         let cwd = if spec.cwd.is_empty() {
             WORKSPACE.to_string()
@@ -467,7 +476,7 @@ impl DockerBackend {
             Err(e) => {
                 if let Some(death) = self.death(id).await {
                     let (out, err) = (out.finish(), err.finish());
-                    return self.died(id, death, out, err, t0).await;
+                    return self.died(id, death, started_at, out, err, t0).await;
                 }
                 // We lost the output stream, not the process: stop it before reporting, so
                 // a retried step never races a still-running copy of itself.
@@ -482,7 +491,7 @@ impl DockerBackend {
         if !finished {
             if let Some(death) = self.death(id).await {
                 let (out, err) = (out.finish(), err.finish());
-                return self.died(id, death, out, err, t0).await;
+                return self.died(id, death, started_at, out, err, t0).await;
             }
             killed = Some(Killed::Timeout);
             if let KillOutcome::Failed(why) = self.kill_group(id, &pidfile).await {
@@ -503,9 +512,18 @@ impl DockerBackend {
         // No exit code, or death by signal: the sandbox itself may have gone down with the
         // command (under gVisor an OOM ends the whole sandbox).
         if killed.is_none() && exit_code.is_none_or(|c| c >= 128) {
-            if let Some(death) = self.death(id).await {
+            // gVisor reports a sandbox that went down under the exec as exit 128 a moment
+            // before Docker marks the container stopped, so give that case time to settle.
+            let settle = if exit_code.is_none()
+                || (exit_code == Some(128) && self.cfg.runtime == Runtime::Runsc)
+            {
+                DEATH_SETTLE
+            } else {
+                Duration::ZERO
+            };
+            if let Some(death) = self.death_within(id, settle).await {
                 let (out, err) = (out.finish(), err.finish());
-                return self.died(id, death, out, err, t0).await;
+                return self.died(id, death, started_at, out, err, t0).await;
             }
         }
         if killed.is_none() && exit_code == Some(137) && self.took_oom(id, &pidfile).await {
@@ -569,6 +587,43 @@ impl DockerBackend {
         KillOutcome::Failed(format!("{why}; group still not killable after USR1"))
     }
 
+    /// Like [`Self::death`], but keeps checking for up to `settle` while the sandbox still
+    /// looks alive.
+    async fn death_within(&self, id: &str, settle: Duration) -> Option<Death> {
+        let until = Instant::now() + settle;
+        loop {
+            let d = self.death(id).await;
+            if d.is_some() || Instant::now() >= until {
+                return d;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// Did Docker emit an `oom` event for this sandbox since `since` (unix seconds)?
+    async fn oom_event_since(&self, id: &str, since: u64) -> bool {
+        let filters = HashMap::from([
+            ("type", vec!["container"]),
+            ("container", vec![id]),
+            ("event", vec!["oom"]),
+        ]);
+        let opts = EventsOptionsBuilder::new()
+            .since(&since.saturating_sub(1).to_string())
+            .until(&(unix_now() + 1).to_string())
+            .filters(&filters)
+            .build();
+        let mut events = self.docker.events(Some(opts));
+        // With `until` set the stream ends on its own; any item is a matching oom event.
+        match tokio::time::timeout(Duration::from_secs(5), events.next()).await {
+            Ok(Some(Ok(_))) => true,
+            Ok(Some(Err(e))) => {
+                tracing::warn!(%id, error = %e, "reading docker events failed");
+                false
+            }
+            Ok(None) | Err(_) => false,
+        }
+    }
+
     /// `Some` if the sandbox is no longer running (or no longer exists).
     async fn death(&self, id: &str) -> Option<Death> {
         match self.docker.inspect_container(id, None).await {
@@ -596,10 +651,37 @@ impl DockerBackend {
         &self,
         id: &str,
         death: Death,
+        started_at: u64,
         out: crate::output::Captured,
         err: crate::output::Captured,
         t0: Instant,
     ) -> Result<ExecResult> {
+        let mut death = death;
+        if !death.oom_killed && death.exit_code == Some(137) {
+            if self.cfg.runtime == Runtime::Runsc {
+                // Under gVisor, Docker loses the OOM notification for roughly 1 in 8 OOM kills
+                // (1 in 3 under concurrency; M2 spike), and the memory limit is the only thing
+                // sandboxd sets up that SIGKILLs a gVisor sandbox. So a SIGKILL death counts
+                // as OOM (decided 2026-12-09, ADR 0002 amendment). The other causes, code
+                // inside killing its own keeper or an operator's `docker kill`, also end the
+                // sandbox.
+                death.oom_killed = true;
+            } else {
+                // runc: Docker's OOMKilled flag can lag the exit event; its `oom` event is the
+                // second source. Wait briefly for either.
+                let until = Instant::now() + OOM_FLAG_SETTLE;
+                loop {
+                    if self.oom_event_since(id, started_at).await {
+                        death.oom_killed = true;
+                        break;
+                    }
+                    if Instant::now() >= until {
+                        break;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            }
+        }
         tracing::warn!(%id, ?death, "sandbox stopped during exec; removing it");
         if let Err(e) = self.remove(id).await {
             tracing::error!(%id, error = %e, "could not remove dead sandbox");
@@ -711,6 +793,13 @@ fn map_exec_err(e: DockerError, id: &str) -> Error {
         } => Error::NotFound(format!("sandbox {id} is not running: {message}")),
         other => Error::Backend(format!("exec in {id}: {other}")),
     }
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 fn runtime_missing(want: &str, have: &[String]) -> Error {
@@ -877,9 +966,18 @@ mod tests {
             .lines()
             .find(|l| l.contains("USR1"))
             .expect("USR1 trap");
-        for external in ["cat", "xargs", "pkill", "ls", "$("] {
+        for external in ["cat", "xargs", "pkill", "ls", "sleep"] {
             assert!(!trap.contains(external), "trap uses {external}: {trap}");
         }
+        // Command substitution forks; arithmetic `$((...))` doesn't.
+        assert!(
+            !trap.replace("$((", "").contains("$("),
+            "trap uses command substitution: {trap}"
+        );
+        assert!(
+            trap.contains("while kill -9"),
+            "kills until the group is empty"
+        );
         assert!(
             trap.contains(CONTROL_DIR),
             "kills groups registered in {CONTROL_DIR}"

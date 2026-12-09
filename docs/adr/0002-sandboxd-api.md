@@ -97,6 +97,24 @@ Clarifies the exec contract above to match the implementation:
 - **Clients send an Idempotency-Key with every create** (auto-generated if the caller has none). The server runs the whole idempotent create on a detached task, so a client timeout can't cause a duplicate.
 - **Image requirements** add `stat` and `dirname`, used by the file API.
 
+### Amendment 2026-12-09 (M2: gVisor as the default runtime)
+Runtime-specific behaviour found by the M2 spike (`docs/progress/M2-isolation/decisions.md`). The API is unchanged; this records what its results mean under each runtime.
+- **Process limit (`limits.pids`).**
+  - runc: the container's pids cgroup.
+  - runsc: `RLIMIT_NPROC`, enforced by gVisor's own kernel, so a fork bomb gets "Cannot fork" and the sandbox survives. The host pids limit is a budget for gVisor's own threads (`128 + 4 × pids`); Docker's pids limit isn't applied inside gVisor, and hitting it crashes the sandbox.
+- **Timeout kill fallback (both runtimes).** If the kill exec can't start because no new process can be created, sandboxd sends `USR1` to the sandbox's keeper, which kills **every** running exec's process group with shell builtins only. Other execs running in that sandbox at that moment are killed too. This replaces M1's temporary pids-limit raise, which gVisor ignores.
+- **A sandbox that dies during an exec is removed,** and later calls get `not_found`. The exec returns:
+  - `killed:"oom"` with `exit_code: null` when it died out of memory;
+  - otherwise `backend_error` ("sandbox … died during exec").
+- **Out of memory.**
+  - runc kills the process, and attribution is per exec, as in M1.
+  - **gVisor OOM-kills the whole sandbox.** Docker loses the OOM notification for about 1 in 8 of these (about 1 in 3 when several happen at once). So under runsc, **any SIGKILL death of the sandbox during an exec is reported as `killed:"oom"`** (decided 2026-12-09). The only other causes are code inside the sandbox killing its own keeper, or an operator's `docker kill`, and the sandbox is gone in every case.
+- **Network.** `network_mode=none` only; no `NetworkDisabled`. Under gVisor that flag also removes loopback. Both runtimes now give loopback and nothing else (ADR 0010).
+- **Inside the sandbox.**
+  - Under gVisor `uname -r` ends in `-gvisor`.
+  - gVisor's cgroup files use the v1 layout (`/sys/fs/cgroup/memory/memory.limit_in_bytes`) and it has no `/sys/class/net`.
+  - Tests branch on these; clients shouldn't rely on either.
+
 ## Consequences
 - Easier: `curl --unix-socket` debugging; a ~300-line Python client; retries are safe; errors are branchable.
 - Harder: request and response types are written twice (Rust serde, Python dataclasses). The Python round-trip test guards against drift.

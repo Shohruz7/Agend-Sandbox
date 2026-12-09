@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{code, image};
-use sandboxd::config::Config;
+use sandboxd::config::{Config, Runtime};
 use serde_json::json;
 
 #[tokio::test]
@@ -70,17 +70,58 @@ async fn hardening_flags_are_in_effect() {
     assert!(status.contains("CapPrm:\t0000000000000000"), "{status}");
     assert!(status.contains("NoNewPrivs:\t1"), "{status}");
 
-    let v = h
-        .run(
-            &id,
-            &[
-                "sh",
-                "-c",
-                "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max",
-            ],
-        )
-        .await;
-    assert_eq!(v["stdout"], format!("{}\n100\n", 128 * 1024 * 1024));
+    // Limits as the sandbox sees them. runc: the cgroup v2 files. gVisor: its own cgroupfs
+    // (v1 layout) for memory, and RLIMIT_NPROC for processes (decisions.md, M2 spike).
+    let (cmd, want) = match h.runtime {
+        Runtime::Runc => (
+            "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max",
+            format!("{}\n100\n", 128 * 1024 * 1024),
+        ),
+        Runtime::Runsc => (
+            "cat /sys/fs/cgroup/memory/memory.limit_in_bytes; \
+             python3 -c 'import resource; print(resource.getrlimit(resource.RLIMIT_NPROC)[0])'",
+            format!("{}\n100\n", 128 * 1024 * 1024),
+        ),
+    };
+    let v = h.run(&id, &["sh", "-c", cmd]).await;
+    assert_eq!(v["stdout"], want, "{v}");
+
+    // The same flags read back from Docker, for every runtime (SPEC §6.2).
+    let hc = h
+        .docker
+        .inspect_container(&id, None)
+        .await
+        .expect("inspect")
+        .host_config
+        .expect("host config");
+    assert_eq!(hc.runtime.as_deref(), Some(h.runtime.as_str()));
+    assert_eq!(hc.cap_drop, Some(vec!["ALL".to_string()]));
+    assert!(
+        hc.cap_add.unwrap_or_default().is_empty(),
+        "no capabilities added"
+    );
+    let sec = hc.security_opt.unwrap_or_default();
+    assert!(
+        sec.iter().any(|o| o.starts_with("no-new-privileges")),
+        "{sec:?}"
+    );
+    assert!(
+        !sec.iter().any(|o| o.contains("unconfined")),
+        "seccomp/AppArmor must not be disabled: {sec:?}"
+    );
+    assert_eq!(hc.readonly_rootfs, Some(true));
+    assert_eq!(hc.network_mode.as_deref(), Some("none"));
+    assert_eq!(hc.privileged, Some(false));
+    assert_eq!(hc.memory, Some(128 * 1024 * 1024));
+    assert_eq!(hc.memory_swap, hc.memory, "no swap");
+    assert!(hc.nano_cpus.unwrap_or(0) > 0, "cpu limit set");
+    assert!(hc.pids_limit.unwrap_or(0) > 0, "pids limit set");
+    assert!(hc.binds.unwrap_or_default().is_empty(), "no host mounts");
+    assert!(hc.mounts.unwrap_or_default().is_empty(), "no volumes");
+    assert!(hc.devices.unwrap_or_default().is_empty(), "no devices");
+    let mut tmpfs: Vec<String> = hc.tmpfs.unwrap_or_default().into_keys().collect();
+    tmpfs.sort();
+    assert_eq!(tmpfs, ["/run/asbx", "/tmp", "/workspace"]);
 
     let v = h
         .run(
@@ -348,5 +389,23 @@ async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(gone, "exec on a stopped sandbox must be not_found");
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn runtime_is_really_in_effect() {
+    // A misconfigured daemon must not pass as isolated: check from inside the sandbox.
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+    let v = h.run(&id, &["uname", "-r"]).await;
+    let release = v["stdout"].as_str().expect("stdout").trim().to_string();
+    match h.runtime {
+        Runtime::Runsc => assert!(release.ends_with("-gvisor"), "not gVisor: {release:?}"),
+        Runtime::Runc => assert!(
+            !release.contains("gvisor"),
+            "unexpected gVisor: {release:?}"
+        ),
+    }
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
     h.assert_no_leaks().await;
 }
