@@ -86,6 +86,17 @@ The writable areas are tmpfs mounts:
 
 This works with any image, needs no chown step, keeps create at a single container, and gives a hard disk cap. The trade-off: tmpfs pages are charged to the container's memory cgroup, so a full workspace counts toward `mem_mb`. ADR 0005 (M3, snapshots and disk limits) revisits this.
 
+### Amendment 2026-12-09 (M1 review; behaviour clarified, no decision reversed)
+Clarifies the exec contract above to match the implementation:
+- **Environment:** the image's own `ENV` (including its `PATH`, which SWE-bench conda images rely on), plus `HOME=/tmp`, `LANG=C.UTF-8` and the request's `env`. The **host** environment is never passed through. There is no fixed `PATH`.
+- **`cwd`:** lexically confined like file paths. Symlinks inside the workspace are followed. That's harmless, because the command runs as the sandbox user inside its own container, the same as `cd` inside the command. A missing `cwd` makes the wrapper exit `126`.
+- **Exec bookkeeping** (pidfiles, OOM markers) lives on a private 1 MiB tmpfs at `/run/asbx`, so a full `/tmp` can't break the timeout kill.
+- **OOM attribution is per exec.** The wrapper compares the cgroup `oom_kill` counter before and after the command.
+- **If the timeout kill fails** even after briefly raising the pids limit, exec returns `backend_error` ("destroy this sandbox") instead of `killed:"timeout"`.
+- **The sandbox keeper** ignores stray signals. A sandbox found stopped on exec is removed and reported as `not_found`.
+- **Clients send an Idempotency-Key with every create** (auto-generated if the caller has none). The server runs the whole idempotent create on a detached task, so a client timeout can't cause a duplicate.
+- **Image requirements** add `stat` and `dirname`, used by the file API.
+
 ## Consequences
 - Easier: `curl --unix-socket` debugging; a ~300-line Python client; retries are safe; errors are branchable.
 - Harder: request and response types are written twice (Rust serde, Python dataclasses). The Python round-trip test guards against drift.
