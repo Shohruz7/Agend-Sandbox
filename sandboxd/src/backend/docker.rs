@@ -589,19 +589,11 @@ impl DockerBackend {
             Ok(Err(e)) => return KillOutcome::Failed(e.to_string()),
             Ok(Ok(o)) => o,
         };
-        let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
-        let why = format!("kill exited {:?}: {stderr}", o.exit_code);
-        match o.exit_code {
-            Some(0) => KillOutcome::Killed,
-            Some(3) => KillOutcome::NotRunning,
-            // 4: the group outlived the kill loop (still forking).
-            Some(4) => KillOutcome::CannotStart(why),
-            // The exec never ran: Docker reports 126/127, runsc 128 with no output, when the
-            // sandbox can't create the process (M2 spike: "try again" under RLIMIT_NPROC).
-            Some(126..=128) if o.stdout.is_empty() => KillOutcome::CannotStart(why),
-            _ if cannot_fork(&stderr) => KillOutcome::CannotStart(why),
-            _ => KillOutcome::Failed(why),
-        }
+        classify_kill(
+            o.exit_code,
+            &String::from_utf8_lossy(&o.stdout),
+            &String::from_utf8_lossy(&o.stderr),
+        )
     }
 
     /// Kill the exec's process group. If the kill exec itself can't start (the sandbox is at
@@ -636,11 +628,39 @@ impl DockerBackend {
     /// Does the sandbox still run a trivial command? (Cheap liveness check, bounded.) A sandbox
     /// at its process limit also says no; the caller then only waits for a death that never
     /// comes, and reports the exit as is.
+    ///
+    /// Talks to Docker directly, not through `start`/`helper`: their setup-error path removes
+    /// a stopped sandbox, which would destroy the evidence (exit code, OOM) the caller is
+    /// about to read (M2b: a gVisor OOM was then reported as a plain death).
     async fn answers(&self, id: &str) -> bool {
-        let probe = self.helper(id, vec!["true".into()], None, 64);
+        let probe = async {
+            let opts = CreateExecOptions::<String> {
+                cmd: Some(vec!["true".into()]),
+                user: Some(self.user()),
+                privileged: Some(false),
+                ..Default::default()
+            };
+            let created = self.docker.create_exec(id, opts).await.ok()?;
+            let detached = StartExecOptions {
+                detach: true,
+                tty: false,
+                output_capacity: None,
+            };
+            self.docker
+                .start_exec(&created.id, Some(detached))
+                .await
+                .ok()?;
+            loop {
+                let ins = self.docker.inspect_exec(&created.id).await.ok()?;
+                if ins.running != Some(true) {
+                    return Some(ins.exit_code == Some(0));
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        };
         matches!(
             tokio::time::timeout(Duration::from_secs(2), probe).await,
-            Ok(Ok(o)) if o.exit_code == Some(0)
+            Ok(Some(true))
         )
     }
 
@@ -881,6 +901,24 @@ fn map_exec_err(e: DockerError, id: &str) -> Error {
     }
 }
 
+/// What a finished kill exec means. Docker reports an exec it couldn't start with exit
+/// 126-128 and the runtime's error on the exec's **stdout** ("OCI runtime exec failed …
+/// try again" under gVisor at the process limit; M2b finding), or with no output at all.
+fn classify_kill(exit: Option<i64>, stdout: &str, stderr: &str) -> KillOutcome {
+    let (stdout, stderr) = (stdout.trim(), stderr.trim());
+    let why = format!("kill exited {exit:?}: {stderr}{stdout}");
+    let never_ran = stdout.is_empty() || stdout.starts_with("OCI runtime exec failed");
+    match exit {
+        Some(0) => KillOutcome::Killed,
+        Some(3) => KillOutcome::NotRunning,
+        // 4: the group outlived the kill loop (still forking).
+        Some(4) => KillOutcome::CannotStart(why),
+        Some(126..=128) if never_ran => KillOutcome::CannotStart(why),
+        _ if cannot_fork(stderr) || cannot_fork(stdout) => KillOutcome::CannotStart(why),
+        _ => KillOutcome::Failed(why),
+    }
+}
+
 /// Error text meaning "no new process could be created in the sandbox".
 fn cannot_fork(text: &str) -> bool {
     let t = text.to_ascii_lowercase();
@@ -1056,6 +1094,40 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("--runtime runc"), "{msg}");
+    }
+
+    #[test]
+    fn kill_exec_that_could_not_start_escalates_and_nothing_else_does() {
+        let cannot = |o: KillOutcome| matches!(o, KillOutcome::CannotStart(_));
+        // gVisor at the process limit: the runtime error arrives on stdout (M2b).
+        let oci = "OCI runtime exec failed: executing processes for container: executing \
+                   command \"sh -c …\" in sandbox: try again";
+        assert!(cannot(classify_kill(Some(128), oci, "")));
+        assert!(cannot(classify_kill(Some(128), "", "")));
+        assert!(cannot(classify_kill(Some(126), "", "")));
+        assert!(cannot(classify_kill(Some(4), "", "")));
+        assert!(cannot(classify_kill(Some(2), "", "sh: 1: Cannot fork")));
+        assert!(matches!(
+            classify_kill(Some(0), "", ""),
+            KillOutcome::Killed
+        ));
+        assert!(matches!(
+            classify_kill(Some(3), "", ""),
+            KillOutcome::NotRunning
+        ));
+        // The script ran and failed some other way, or the exit was 128 with real output.
+        assert!(matches!(
+            classify_kill(Some(1), "", "oops"),
+            KillOutcome::Failed(_)
+        ));
+        assert!(matches!(
+            classify_kill(Some(128), "something else", ""),
+            KillOutcome::Failed(_)
+        ));
+        assert!(matches!(
+            classify_kill(None, "", ""),
+            KillOutcome::Failed(_)
+        ));
     }
 
     #[test]

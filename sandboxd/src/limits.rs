@@ -96,6 +96,9 @@ impl LimitsRequest {
 }
 
 const MIB: i64 = 1024 * 1024;
+/// `/dev/shm` size. Python `multiprocessing` needs a writable `/dev/shm`, so it stays, but its
+/// size is pinned here (Docker's default, 64 MiB) rather than left to the daemon's config.
+pub const SHM_BYTES: i64 = 64 * MIB;
 
 /// gVisor's own host threads (an idle sandbox uses ~33) plus ~3 per sandbox process,
 /// measured in the M2 spike (docs/progress/M2-isolation/decisions.md), with headroom.
@@ -167,6 +170,7 @@ pub fn host_config(l: &Limits, cfg: &Config) -> HostConfig {
         init: Some(true),
         runtime: Some(cfg.runtime.as_str().into()),
         tmpfs: Some(tmpfs),
+        shm_size: Some(SHM_BYTES),
         // No binds, no volumes, no devices: the only writable places are the tmpfs mounts.
         binds: None,
         mounts: None,
@@ -310,6 +314,11 @@ mod tests {
             Some(vec!["no-new-privileges:true".to_string()])
         );
         assert_eq!(hc.readonly_rootfs, Some(true));
+        assert_eq!(
+            hc.shm_size,
+            Some(64 * 1024 * 1024),
+            "/dev/shm capped explicitly"
+        );
         assert_eq!(hc.network_mode.as_deref(), Some("none"));
         assert_eq!(hc.privileged, Some(false));
         assert_eq!(hc.init, Some(true));

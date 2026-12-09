@@ -114,6 +114,7 @@ async fn hardening_flags_are_in_effect() {
     assert_eq!(hc.privileged, Some(false));
     assert_eq!(hc.memory, Some(128 * 1024 * 1024));
     assert_eq!(hc.memory_swap, hc.memory, "no swap");
+    assert_eq!(hc.shm_size, Some(64 * 1024 * 1024), "/dev/shm capped");
     assert!(hc.nano_cpus.unwrap_or(0) > 0, "cpu limit set");
     // Process limit per runtime (ADR 0002 M2 amendment). Under runc, never an nproc ulimit:
     // it would count uid 1000's processes across every sandbox on the host.
