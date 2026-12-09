@@ -8,12 +8,15 @@
 //! Time is passed in (`now`) so the logic is testable without sleeping.
 
 use std::collections::HashMap;
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use serde::Serialize;
+use tokio::task::JoinSet;
 
 use crate::error::{Error, Result};
+use crate::state::AppState;
 
 /// Host capacity limits (config `capacity_sandboxes`, `capacity_mem_mb`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,9 +29,25 @@ pub struct Capacity {
 enum State {
     /// In use; reachable through the API while its lease is valid.
     Live,
-    /// Being destroyed (lease expired, or `DELETE`). Not reachable, but still holds its
-    /// capacity until the container is really gone, so the host is never over-committed.
-    Destroying,
+    /// Being destroyed. Not reachable, but still holds its capacity until the container
+    /// is really gone, so the host is never over-committed.
+    Destroying(Why),
+}
+
+/// Why a sandbox is being destroyed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Why {
+    /// Its lease ran out (counted as reaped).
+    Lease,
+    /// `DELETE` or shutdown.
+    Delete,
+}
+
+/// A sandbox the reaper must destroy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Due {
+    pub id: String,
+    pub why: Why,
 }
 
 #[derive(Debug, Clone)]
@@ -170,7 +189,10 @@ impl Registry {
         let mut g = lock(&self.inner);
         match g.entries.get_mut(id) {
             Some(e) => {
-                e.state = State::Destroying;
+                // A lease expiry already under way keeps its reason.
+                if e.state == State::Live {
+                    e.state = State::Destroying(Why::Delete);
+                }
                 true
             }
             None => false,
@@ -191,20 +213,29 @@ impl Registry {
 
     /// Ids the reaper must destroy: live entries whose lease ended (now marked as being
     /// destroyed) plus entries whose earlier destroy hasn't finished or failed.
-    pub fn take_expired(&self, now: Instant) -> Vec<String> {
+    pub fn take_expired(&self, now: Instant) -> Vec<Due> {
         let mut g = lock(&self.inner);
-        let mut ids: Vec<(Instant, String)> = g
+        let mut due: Vec<(Instant, Due)> = g
             .entries
             .iter_mut()
             .filter_map(|(id, e)| {
                 if e.state == State::Live && now >= e.expires {
-                    e.state = State::Destroying;
+                    e.state = State::Destroying(Why::Lease);
                 }
-                (e.state == State::Destroying).then(|| (e.expires, id.clone()))
+                match e.state {
+                    State::Destroying(why) => Some((
+                        e.expires,
+                        Due {
+                            id: id.clone(),
+                            why,
+                        },
+                    )),
+                    State::Live => None,
+                }
             })
             .collect();
-        ids.sort();
-        ids.into_iter().map(|(_, id)| id).collect()
+        due.sort_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
+        due.into_iter().map(|(_, d)| d).collect()
     }
 
     /// Every id in the table, for the shutdown drain.
@@ -232,6 +263,78 @@ fn not_found(id: &str) -> Error {
     Error::NotFound(format!("sandbox {id:?} not found"))
 }
 
+/// One reaper pass: destroy every expired sandbox (and retry destroys that failed before).
+/// Returns how many sandboxes were reaped for an expired lease.
+pub async fn reap_once(st: &Arc<AppState>) -> u64 {
+    let due = st.registry.take_expired(Instant::now());
+    let mut set = JoinSet::new();
+    for d in due {
+        let st = st.clone();
+        set.spawn(async move {
+            let r = st.backend.destroy(&d.id).await;
+            (d, r)
+        });
+    }
+    let mut reaped = 0;
+    while let Some(joined) = set.join_next().await {
+        let Ok((d, r)) = joined else { continue };
+        match r {
+            // `remove` is true only once, even if a DELETE raced the reaper.
+            Ok(()) if st.registry.remove(&d.id) && d.why == Why::Lease => {
+                st.reaped_lease.fetch_add(1, Ordering::Relaxed);
+                reaped += 1;
+                tracing::warn!(id = %d.id, "lease expired: sandbox destroyed");
+            }
+            Ok(()) => {}
+            Err(e) => {
+                tracing::warn!(id = %d.id, error = %e, "reaper: destroy failed; retrying next tick")
+            }
+        }
+    }
+    reaped
+}
+
+/// Run [`reap_once`] every `reaper_interval_ms` until the task is aborted.
+pub fn spawn_reaper(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        let mut tick =
+            tokio::time::interval(Duration::from_millis(st.cfg.reaper_interval_ms.max(1)));
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            reap_once(&st).await;
+        }
+    })
+}
+
+/// Destroy every sandbox in the table (graceful shutdown), giving up after `limit`.
+/// Returns how many were destroyed. Anything left is removed by the next start's
+/// reconciliation (ADR 0011).
+pub async fn drain(st: &Arc<AppState>, limit: Duration) -> usize {
+    let mut set = JoinSet::new();
+    for id in st.registry.all() {
+        st.registry.begin_destroy(&id);
+        let st = st.clone();
+        set.spawn(async move {
+            let ok = st.backend.destroy(&id).await.is_ok();
+            if ok {
+                st.registry.remove(&id);
+            }
+            ok
+        });
+    }
+    let mut done = 0;
+    let _ = tokio::time::timeout(limit, async {
+        while let Some(r) = set.join_next().await {
+            if matches!(r, Ok(true)) {
+                done += 1;
+            }
+        }
+    })
+    .await;
+    done
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +344,10 @@ mod tests {
         mem_mb: 1000,
     };
     const TTL: Duration = Duration::from_secs(10);
+
+    fn ids(due: Vec<Due>) -> Vec<String> {
+        due.into_iter().map(|d| d.id).collect()
+    }
 
     fn live(reg: &Registry, id: &str, mem: u64, now: Instant) {
         let r = reg.reserve(mem).expect("reserve");
@@ -332,12 +439,8 @@ mod tests {
         live(&reg, "early", 200, t0);
 
         assert!(reg.take_expired(t0 + Duration::from_secs(9)).is_empty());
-        let ids = reg.take_expired(t0 + Duration::from_secs(20));
-        assert_eq!(
-            ids,
-            vec!["early".to_string(), "late".to_string()],
-            "oldest first"
-        );
+        let ids = ids(reg.take_expired(t0 + Duration::from_secs(20)));
+        assert_eq!(ids, vec!["early", "late"], "oldest first");
         assert!(!reg.contains("early", t0));
         assert_eq!(reg.stats().live, 0);
         assert_eq!(
@@ -348,7 +451,13 @@ mod tests {
 
         // A destroy that failed is returned again on the next tick.
         assert!(reg.remove("early"));
-        assert_eq!(reg.take_expired(t0 + Duration::from_secs(21)), vec!["late"]);
+        assert_eq!(
+            reg.take_expired(t0 + Duration::from_secs(21)),
+            vec![Due {
+                id: "late".into(),
+                why: Why::Lease
+            }]
+        );
         assert!(reg.remove("late"));
         assert_eq!((reg.stats().used, reg.stats().mem_mb_reserved), (0, 0));
         assert!(!reg.remove("late"), "remove is idempotent");
@@ -368,6 +477,13 @@ mod tests {
         assert_eq!(reg.stats().mem_mb_reserved, 300);
         assert!(!reg.begin_destroy("unknown"));
         // Not yet removed (e.g. the destroy failed): the reaper retries it.
-        assert_eq!(reg.take_expired(t0), vec!["a"]);
+        assert_eq!(
+            reg.take_expired(t0 + Duration::from_secs(60)),
+            vec![Due {
+                id: "a".into(),
+                why: Why::Delete
+            }],
+            "a failed DELETE is retried, not counted as a reap"
+        );
     }
 }

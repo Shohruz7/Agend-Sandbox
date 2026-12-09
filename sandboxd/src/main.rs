@@ -1,11 +1,13 @@
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use sandboxd::backend::docker::DockerBackend;
 use sandboxd::backend::Backend;
 use sandboxd::config::{Config, Listen};
+use sandboxd::lease;
 use sandboxd::state::AppState;
 use tracing_subscriber::EnvFilter;
 
@@ -50,8 +52,27 @@ async fn run(cfg: Config) -> Result<(), String> {
         Err(e) => tracing::warn!(error = %e, "docker not reachable yet; /health reports degraded"),
     }
     let state = Arc::new(AppState::new(Arc::new(backend), cfg.clone()));
-    let app = sandboxd::api::router(state);
+    let app = sandboxd::api::router(state.clone());
+    let reaper = lease::spawn_reaper(state.clone());
 
+    let served = serve(&cfg, app).await;
+
+    // Graceful shutdown: destroy what this process still owns. After a crash, the next
+    // start's reconciliation does it instead (ADR 0011).
+    reaper.abort();
+    let left = state.registry.all().len();
+    if left > 0 {
+        let done = lease::drain(&state, Duration::from_secs(10)).await;
+        tracing::info!(
+            destroyed = done,
+            of = left,
+            "shutdown: destroyed live sandboxes"
+        );
+    }
+    served
+}
+
+async fn serve(cfg: &Config, app: axum::Router) -> Result<(), String> {
     match &cfg.listen {
         Listen::Unix(path) => {
             if let Some(dir) = path.parent() {

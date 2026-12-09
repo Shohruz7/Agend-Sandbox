@@ -73,6 +73,9 @@ pub struct Harness {
     pub docker: Docker,
     pub test_label: String,
     pub runtime: Runtime,
+    pub state: Arc<AppState>,
+    /// The reaper runs in every harness, as it does in the daemon.
+    reaper: tokio::task::JoinHandle<()>,
 }
 
 impl Harness {
@@ -96,10 +99,12 @@ impl Harness {
         ensure_image(&docker, &image()).await;
         let state = Arc::new(AppState::new(Arc::new(backend), cfg));
         Some(Self {
-            app: sandboxd::api::router(state),
+            app: sandboxd::api::router(state.clone()),
             docker,
             test_label: uuid::Uuid::new_v4().simple().to_string(),
             runtime,
+            reaper: sandboxd::lease::spawn_reaper(state.clone()),
+            state,
         })
     }
 
@@ -179,6 +184,15 @@ impl Harness {
         self.call(req).await
     }
 
+    /// POST /v1/sandboxes/{id}/lease with `{ttl_s}`.
+    pub async fn renew(&self, id: &str, ttl_s: u64) -> (StatusCode, Value) {
+        let req = Request::post(format!("/v1/sandboxes/{id}/lease"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "ttl_s": ttl_s }).to_string()))
+            .expect("req");
+        self.call_json(req).await
+    }
+
     pub async fn destroy(&self, id: &str) -> StatusCode {
         let req = Request::delete(format!("/v1/sandboxes/{id}"))
             .body(Body::empty())
@@ -199,6 +213,7 @@ impl Harness {
 
 impl Drop for Harness {
     fn drop(&mut self) {
+        self.reaper.abort();
         // Best-effort cleanup even when the test panicked. Drop can't be async, so use a
         // throwaway runtime on a separate thread.
         let docker = self.docker.clone();

@@ -798,7 +798,10 @@ mod tests {
         );
         assert_eq!(
             st.registry.take_expired(Instant::now()),
-            vec![id],
+            vec![crate::lease::Due {
+                id,
+                why: crate::lease::Why::Delete
+            }],
             "the reaper retries it"
         );
     }
@@ -822,6 +825,85 @@ mod tests {
         assert_eq!(v["sandboxes"]["capacity_sandboxes"], 32);
         assert_eq!(v["reaped"]["lease"], 0);
         assert_eq!(v["reaped"]["orphan"], 0);
+    }
+
+    #[tokio::test]
+    async fn reaper_destroys_expired_sandboxes_and_counts_them() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        let id = create_id(&app, json!({"image": "img", "ttl_s": 1})).await;
+        assert_eq!(crate::lease::reap_once(&st).await, 0, "not expired yet");
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(crate::lease::reap_once(&st).await, 1);
+        assert_eq!(*fake.destroyed.lock().expect("lock"), vec![id.clone()]);
+        assert_eq!(st.registry.stats().used, 0);
+        let (s, _) = call(
+            &app,
+            post_json(
+                &format!("/v1/sandboxes/{id}/exec"),
+                json!({"cmd": ["true"]}),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        let req = axum::http::Request::get("/health")
+            .body(Body::empty())
+            .expect("request");
+        let v: Value = serde_json::from_slice(&call(&app, req).await.1).expect("json");
+        assert_eq!(v["reaped"]["lease"], 1);
+    }
+
+    #[tokio::test]
+    async fn renewal_keeps_a_sandbox_past_its_first_ttl() {
+        let (app, _, st) = app_state(Config::default(), FakeBackend::default());
+        let id = create_id(&app, json!({"image": "img", "ttl_s": 1})).await;
+        let lease = format!("/v1/sandboxes/{id}/lease");
+        for _ in 0..3 {
+            tokio::time::sleep(Duration::from_millis(600)).await;
+            assert_eq!(
+                call(&app, post_json(&lease, json!({"ttl_s": 1}))).await.0,
+                StatusCode::OK
+            );
+            assert_eq!(crate::lease::reap_once(&st).await, 0);
+        }
+        let (s, _) = call(
+            &app,
+            post_json(
+                &format!("/v1/sandboxes/{id}/exec"),
+                json!({"cmd": ["true"]}),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK, "alive after 1.8 s on a 1 s lease");
+    }
+
+    #[tokio::test]
+    async fn reaper_retries_a_failed_destroy() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        create_id(&app, json!({"image": "img", "ttl_s": 1})).await;
+        fake.fail_destroy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(crate::lease::reap_once(&st).await, 0);
+        assert_eq!(
+            st.registry.stats().used,
+            1,
+            "capacity held while the destroy fails"
+        );
+        fake.fail_destroy
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(crate::lease::reap_once(&st).await, 1);
+        assert_eq!(st.registry.stats().used, 0);
+    }
+
+    #[tokio::test]
+    async fn drain_destroys_everything_in_the_table() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        for _ in 0..3 {
+            create_id(&app, json!({"image": "img"})).await;
+        }
+        assert_eq!(crate::lease::drain(&st, Duration::from_secs(5)).await, 3);
+        assert_eq!(fake.destroyed.lock().expect("lock").len(), 3);
+        assert_eq!(st.registry.stats().used, 0);
     }
 
     #[tokio::test]
