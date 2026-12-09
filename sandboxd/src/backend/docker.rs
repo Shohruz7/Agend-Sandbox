@@ -10,10 +10,11 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
-use bollard::models::ContainerCreateBody;
+use bollard::models::{ContainerCreateBody, HostConfig, Mount, MountType, VolumeCreateRequest};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, EventsOptionsBuilder, KillContainerOptionsBuilder,
-    ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    ListContainersOptionsBuilder, ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder,
+    RemoveVolumeOptionsBuilder, UploadToContainerOptionsBuilder,
 };
 use bollard::Docker;
 use bytes::Bytes;
@@ -26,9 +27,9 @@ use super::{
     is_sandbox_id, new_sandbox_id, Backend, BoxFut, ExecResult, ExecSpec, Killed, Reconciled,
     SandboxInfo, SandboxSpec,
 };
-use crate::config::{Config, Runtime};
+use crate::config::{Config, Runtime, Workspace};
 use crate::error::{Error, Result};
-use crate::limits::{host_config, CONTROL_DIR, WORKSPACE};
+use crate::limits::{host_config, CONTROL_DIR, WORKSPACE, WORKSPACE_SUBDIR};
 use crate::output::HeadTailBuffer;
 use crate::paths::{self, exit};
 use crate::{INSTANCE_LABEL, MANAGED_LABEL};
@@ -120,6 +121,10 @@ const OOM_FLAG_SETTLE: Duration = Duration::from_secs(1);
 const DRAIN_AFTER_KILL: Duration = Duration::from_millis(500);
 /// Deadline for sandboxd's own helper execs (kill, OOM check, file I/O).
 const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Name suffix of the never-started container that prepares a workspace volume (ADR 0005).
+const INIT_SUFFIX: &str = "-init";
+/// Name prefix of the 1 MiB volume the startup quota check creates and removes.
+const QUOTA_CHECK_PREFIX: &str = "asbx-quota-check-";
 
 type OutputStream = Pin<Box<dyn Stream<Item = std::result::Result<LogOutput, DockerError>> + Send>>;
 
@@ -221,14 +226,158 @@ impl DockerBackend {
                 let want = self.cfg.runtime.as_str();
                 let mut have: Vec<String> = info.runtimes.unwrap_or_default().into_keys().collect();
                 have.sort();
-                if have.iter().any(|r| r == want) {
-                    Ok(())
-                } else {
-                    Err(runtime_missing(want, &have))
+                if !have.iter().any(|r| r == want) {
+                    return Err(runtime_missing(want, &have));
                 }
+                if self.cfg.workspace == Workspace::Volume {
+                    self.check_volume_quota().await?;
+                }
+                Ok(())
             })
             .await
             .map(|_| ())
+    }
+
+    /// Volume workspaces need Docker's local driver to set an XFS project quota (`size=`).
+    /// Without it a sandbox's disk would be unbounded, so refuse to run (ADR 0005): never a
+    /// silent fallback to an uncapped workspace.
+    async fn check_volume_quota(&self) -> Result<()> {
+        let name = format!("{QUOTA_CHECK_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let req = VolumeCreateRequest {
+            name: Some(name.clone()),
+            driver: Some("local".into()),
+            driver_opts: Some(HashMap::from([("size".to_string(), "1m".to_string())])),
+            labels: Some(self.owner_labels()),
+            ..Default::default()
+        };
+        if let Err(e) = self.docker.create_volume(req).await {
+            return Err(Error::Backend(format!(
+                "workspace volumes need Docker's volume directory on XFS mounted with prjquota \
+                 (dev/xfs/setup-docker-volumes-xfs.sh), or pass --workspace tmpfs for a \
+                 memory-backed workspace: Docker refused a quota-capped volume: {e}"
+            )));
+        }
+        self.remove_volume(&name).await
+    }
+
+    /// The labels that make a Docker object this instance's (reconciliation finds it).
+    fn owner_labels(&self) -> HashMap<String, String> {
+        HashMap::from([
+            (MANAGED_LABEL.to_string(), "true".to_string()),
+            (INSTANCE_LABEL.to_string(), self.cfg.instance.clone()),
+        ])
+    }
+
+    /// Create sandbox `id`'s workspace volume: an XFS-quota volume of `disk_mb` whose `w/`
+    /// subdirectory (owned by the sandbox user) becomes `/workspace` (ADR 0005). The volume
+    /// root stays root's, so the sandbox can't replace the mount point. `w/` is made by
+    /// uploading a one-entry tar through a never-started helper container: nothing runs.
+    async fn create_workspace(
+        &self,
+        id: &str,
+        spec: &SandboxSpec,
+        labels: &HashMap<String, String>,
+    ) -> Result<()> {
+        let req = VolumeCreateRequest {
+            name: Some(id.to_string()),
+            driver: Some("local".into()),
+            driver_opts: Some(HashMap::from([(
+                "size".to_string(),
+                format!("{}m", spec.limits.disk_mb),
+            )])),
+            labels: Some(labels.clone()),
+            ..Default::default()
+        };
+        self.docker
+            .create_volume(req)
+            .await
+            .map_err(|e| Error::Backend(format!("create workspace volume: {e}")))?;
+        let r = self.init_workspace(id, &spec.image).await;
+        let helper = format!("{id}{INIT_SUFFIX}");
+        let cleanup = self.remove_container(&helper).await;
+        match (r, cleanup) {
+            (Ok(()), Ok(())) => Ok(()),
+            (r, c) => {
+                if let Err(rm) = self.remove_volume(id).await {
+                    tracing::error!(%id, error = %rm, "could not remove a workspace volume after a failed create");
+                }
+                r.and(c)
+            }
+        }
+    }
+
+    async fn init_workspace(&self, id: &str, image: &str) -> Result<()> {
+        let helper = format!("{id}{INIT_SUFFIX}");
+        let body = ContainerCreateBody {
+            image: Some(image.to_string()),
+            entrypoint: Some(vec!["true".into()]),
+            cmd: Some(vec![]),
+            labels: Some(self.owner_labels()),
+            network_disabled: Some(true),
+            host_config: Some(HostConfig {
+                network_mode: Some("none".into()),
+                mounts: Some(vec![Mount {
+                    target: Some("/v".into()),
+                    source: Some(id.to_string()),
+                    typ: Some(MountType::VOLUME),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opts = CreateContainerOptionsBuilder::default()
+            .name(&helper)
+            .build();
+        self.docker
+            .create_container(Some(opts), body)
+            .await
+            .map_err(|e| match e {
+                DockerError::DockerResponseServerError {
+                    status_code: 404,
+                    message,
+                } => Error::ImageNotFound(format!(
+                    "image {image:?} is not present locally (sandboxd never pulls): {message}"
+                )),
+                e => Error::Backend(format!("create workspace helper: {e}")),
+            })?;
+        let tar = dir_tar(
+            WORKSPACE_SUBDIR,
+            self.cfg.sandbox_uid,
+            self.cfg.sandbox_gid,
+            0o755,
+        );
+        // No copy_uidgid: the tar header's owner is kept as is.
+        let opts = UploadToContainerOptionsBuilder::default()
+            .path("/v")
+            .build();
+        self.docker
+            .upload_to_container(&helper, Some(opts), bollard::body_full(Bytes::from(tar)))
+            .await
+            .map_err(|e| Error::Backend(format!("prepare workspace volume: {e}")))
+    }
+
+    async fn remove_container(&self, name: &str) -> Result<()> {
+        let opts = RemoveContainerOptionsBuilder::default().force(true).build();
+        match self.docker.remove_container(name, Some(opts)).await {
+            Ok(())
+            | Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(e) => Err(Error::Backend(format!("remove {name}: {e}"))),
+        }
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<()> {
+        let opts = RemoveVolumeOptionsBuilder::default().force(false).build();
+        match self.docker.remove_volume(name, Some(opts)).await {
+            Ok(())
+            | Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            // In use (a container still being removed): not gone; the caller retries.
+            Err(e) => Err(Error::Backend(format!("remove volume {name}: {e}"))),
+        }
     }
 
     async fn reconcile_impl(&self) -> Result<Reconciled> {
@@ -250,15 +399,26 @@ impl DockerBackend {
             .map_err(|e| Error::Backend(format!("list containers: {e}")))?;
         let mut out = Reconciled::default();
         for c in found {
-            // Belt and braces: only names sandboxd generates, so a hand-made container that
-            // copied our labels is still never touched.
-            let Some(name) = c
+            let names: Vec<String> = c
                 .names
                 .unwrap_or_default()
                 .into_iter()
                 .map(|n| n.trim_start_matches('/').to_string())
-                .find(|n| is_sandbox_id(n))
-            else {
+                .collect();
+            // A workspace helper left by a crash mid-create: remove it, it's not a sandbox.
+            if let Some(helper) = names
+                .iter()
+                .find(|n| n.strip_suffix(INIT_SUFFIX).is_some_and(is_sandbox_id))
+            {
+                if let Err(e) = self.remove_container(helper).await {
+                    tracing::warn!(name = %helper, error = %e, "reconciliation: could not remove");
+                    out.failed.push(helper.clone());
+                }
+                continue;
+            }
+            // Belt and braces: only names sandboxd generates, so a hand-made container that
+            // copied our labels is still never touched.
+            let Some(name) = names.into_iter().find(|n| is_sandbox_id(n)) else {
                 continue;
             };
             self.mark_destroying(&name);
@@ -270,6 +430,25 @@ impl DockerBackend {
                 }
             }
         }
+        // Workspace volumes whose sandbox is gone (removed above, or never made it), and a
+        // quota-check volume left by a crash. Same instance label, generated names only.
+        let opts = ListVolumesOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        let volumes = self
+            .docker
+            .list_volumes(Some(opts))
+            .await
+            .map_err(|e| Error::Backend(format!("list volumes: {e}")))?;
+        for v in volumes.volumes.unwrap_or_default() {
+            if !(is_sandbox_id(&v.name) || v.name.starts_with(QUOTA_CHECK_PREFIX)) {
+                continue;
+            }
+            if let Err(e) = self.remove_volume(&v.name).await {
+                tracing::warn!(volume = %v.name, error = %e, "reconciliation: could not remove");
+                out.failed.push(v.name);
+            }
+        }
         Ok(out)
     }
 
@@ -278,6 +457,10 @@ impl DockerBackend {
         let t0 = Instant::now();
         let id = new_sandbox_id();
         let labels = sandbox_labels(&spec, &self.cfg, unix_now());
+        let volume = self.cfg.workspace == Workspace::Volume;
+        if volume {
+            self.create_workspace(&id, &spec, &labels).await?;
+        }
 
         let body = ContainerCreateBody {
             image: Some(spec.image.clone()),
@@ -294,22 +477,32 @@ impl DockerBackend {
             // namespace with loopback only (ADR 0010). Under gVisor, `network_disabled` also
             // removes loopback, which breaks test suites that start servers on 127.0.0.1.
             tty: Some(false),
-            host_config: Some(host_config(&spec.limits, &self.cfg)),
+            host_config: Some(host_config(
+                &spec.limits,
+                &self.cfg,
+                volume.then_some(id.as_str()),
+            )),
             ..Default::default()
         };
         let opts = CreateContainerOptionsBuilder::default().name(&id).build();
-        match self.docker.create_container(Some(opts), body).await {
-            Ok(_) => {}
+        let created = match self.docker.create_container(Some(opts), body).await {
+            Ok(_) => Ok(()),
             Err(DockerError::DockerResponseServerError {
                 status_code: 404,
                 message,
-            }) => {
-                return Err(Error::ImageNotFound(format!(
-                    "image {:?} is not present locally (sandboxd never pulls): {message}",
-                    spec.image
-                )))
+            }) => Err(Error::ImageNotFound(format!(
+                "image {:?} is not present locally (sandboxd never pulls): {message}",
+                spec.image
+            ))),
+            Err(e) => Err(Error::Backend(format!("create container: {e}"))),
+        };
+        if let Err(e) = created {
+            if volume {
+                if let Err(rm) = self.remove_volume(&id).await {
+                    tracing::error!(%id, error = %rm, "could not remove a workspace volume after a failed create");
+                }
             }
-            Err(e) => return Err(Error::Backend(format!("create container: {e}"))),
+            return Err(e);
         }
 
         if let Err(e) = self.docker.start_container(&id, None).await {
@@ -342,7 +535,14 @@ impl DockerBackend {
                 self.remove_once(id).await
             }
             r => r,
+        }?;
+        // The workspace goes with the sandbox. A failure here is a failed destroy: the
+        // capacity stays held and the reaper (or reconciliation) retries.
+        if self.cfg.workspace == Workspace::Volume {
+            self.remove_container(&format!("{id}{INIT_SUFFIX}")).await?;
+            self.remove_volume(id).await?;
         }
+        Ok(())
     }
 
     async fn remove_once(&self, id: &str) -> Result<()> {
@@ -1125,6 +1325,33 @@ fn pause_error(id: &str, what: &str, e: DockerError) -> Error {
     }
 }
 
+/// A tar archive holding one directory entry `name/`, owned by `uid:gid`. Hand-built (one
+/// 512-byte ustar header) rather than adding a tar crate for a single entry.
+fn dir_tar(name: &str, uid: u32, gid: u32, mode: u32) -> Vec<u8> {
+    fn octal(field: &mut [u8], v: u64) {
+        let s = format!("{v:0w$o}\0", w = field.len() - 1);
+        field.copy_from_slice(s.as_bytes());
+    }
+    let path = format!("{name}/");
+    assert!(path.len() < 100, "tar name too long");
+    let mut h = [0u8; 512];
+    h[..path.len()].copy_from_slice(path.as_bytes());
+    octal(&mut h[100..108], mode.into());
+    octal(&mut h[108..116], uid.into());
+    octal(&mut h[116..124], gid.into());
+    octal(&mut h[124..136], 0); // size
+    octal(&mut h[136..148], 0); // mtime
+    h[156] = b'5'; // directory
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    h[148..156].fill(b' ');
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut out = h.to_vec();
+    out.extend_from_slice(&[0u8; 1024]); // end of archive
+    out
+}
+
 /// Docker labels of a new sandbox (ADR 0011). Caller labels are namespaced, so they can't
 /// spoof the managed, instance or lease labels.
 fn sandbox_labels(spec: &SandboxSpec, cfg: &Config, now: u64) -> HashMap<String, String> {
@@ -1159,6 +1386,32 @@ pub fn managed_filter(extra: &BTreeMap<String, String>) -> HashMap<String, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dir_tar_is_a_valid_one_entry_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("w.tar");
+        std::fs::write(&path, dir_tar("w", 1000, 1001, 0o755)).expect("write");
+        let out = std::process::Command::new("tar")
+            .args(["-tvf"])
+            .arg(&path)
+            .args(["--numeric-owner"])
+            .output()
+            .expect("tar");
+        let listing = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(listing.lines().count(), 1, "{listing}");
+        assert!(listing.starts_with("drwxr-xr-x"), "{listing}");
+        assert!(
+            listing.contains("1000") && listing.contains("1001"),
+            "{listing}"
+        );
+        assert!(listing.trim_end().ends_with("w/"), "{listing}");
+    }
 
     #[test]
     fn labels_carry_instance_and_namespace_caller_labels() {

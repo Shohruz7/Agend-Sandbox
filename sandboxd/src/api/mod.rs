@@ -136,6 +136,7 @@ async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
         "version": crate::version(),
         "runtime": runtime.as_str(),
         "runtime_available": runtime_ok,
+        "workspace": st.cfg.workspace.as_str(),
         "isolated": runtime.isolated(),
         "docker": if docker_ok { "ok" } else { "unreachable" },
         "instance": st.cfg.instance,

@@ -472,7 +472,11 @@ fn mount_allowed(point: &str, fstype: &str) -> bool {
     ];
     match point {
         p if HOST_BACKED_OK.contains(&p) => true,
-        "/tmp" | "/workspace" | "/run/asbx" | "/dev/shm" | "/sys/firmware" | "/dev" => {
+        // The workspace: a tmpfs, or the sandbox's own quota volume (ADR 0005), which is xfs
+        // under runc and gVisor's gofer (9p) under runsc. That it's the sandbox's own volume
+        // and nothing else is checked from Docker's side (lifecycle hardening test).
+        "/workspace" => ["tmpfs", "xfs", "9p"].contains(&fstype),
+        "/tmp" | "/run/asbx" | "/dev/shm" | "/sys/firmware" | "/dev" => {
             fstype == "tmpfs" || (point == "/dev" && fstype == "dev")
         }
         "/proc" => fstype == "proc",
@@ -495,6 +499,8 @@ fn mount_rules_reject_host_binds() {
         ("/", "9p"),
         ("/etc/hosts", "ext4"),
         ("/workspace", "tmpfs"),
+        ("/workspace", "xfs"),
+        ("/workspace", "9p"),
         ("/dev/shm", "tmpfs"),
         ("/proc/kcore", "tmpfs"),
         ("/proc/sys", "proc"),
@@ -510,6 +516,8 @@ fn mount_rules_reject_host_binds() {
         ("/proc/x", "9p"),
         ("/workspace", "ext4"),
         ("/data", "tmpfs"),
+        ("/data", "xfs"),
+        ("/tmp", "xfs"),
         ("/var/run/docker.sock", "tmpfs"),
         ("/home/user", "overlay"),
     ] {

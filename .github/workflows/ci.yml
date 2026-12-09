@@ -41,6 +41,9 @@ jobs:
           cd orchestrator && uv sync
           cd ../bench && uv sync
 
+      - name: Docker volumes on XFS with project quotas (workspace volumes, ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
@@ -62,8 +65,8 @@ jobs:
       - name: No leaked sandboxes
         if: always()
         run: |
-          left="$(docker ps -aq --filter label=asbx.managed=true)"
-          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; exit 1; fi
+          left="$(docker ps -aq --filter label=asbx.managed=true)$(docker volume ls -q --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi
 
   # gVisor (runsc): the isolated runtime (ADR 0001, M2). Same suite, x86_64.
   test-gvisor:
@@ -86,6 +89,9 @@ jobs:
       - name: Install Python environment
         run: cd orchestrator && uv sync
 
+      - name: Docker volumes on XFS with project quotas (workspace volumes, ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
@@ -104,5 +110,5 @@ jobs:
       - name: No leaked sandboxes
         if: always()
         run: |
-          left="$(docker ps -aq --filter label=asbx.managed=true)"
-          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; exit 1; fi
+          left="$(docker ps -aq --filter label=asbx.managed=true)$(docker volume ls -q --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi

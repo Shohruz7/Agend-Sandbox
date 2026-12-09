@@ -29,6 +29,26 @@ impl Runtime {
     }
 }
 
+/// Where a sandbox's `/workspace` lives (ADR 0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Workspace {
+    /// A Docker volume per sandbox with an XFS project quota of `disk_mb`: on disk, exec
+    /// allowed. Needs Docker's volume directory on XFS with `prjquota`; checked at startup.
+    Volume,
+    /// A tmpfs inside the container: memory-backed (counts against `mem_mb`), `noexec`. For
+    /// Docker hosts without XFS quotas (Docker Desktop); explicit opt-in, logged.
+    Tmpfs,
+}
+
+impl Workspace {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Workspace::Volume => "volume",
+            Workspace::Tmpfs => "tmpfs",
+        }
+    }
+}
+
 /// Where the API listens (ADR 0002).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listen {
@@ -81,6 +101,12 @@ pub struct Config {
     /// have the runtime registered: there is no silent fallback.
     #[arg(long, env = "ASBX_RUNTIME", value_enum, default_value = "runsc")]
     pub runtime: Runtime,
+
+    /// Workspace storage (ADR 0005): `volume` (XFS-quota volume, the default) or `tmpfs`
+    /// (memory-backed, explicit opt-in). In `volume` mode sandboxd refuses to start if Docker
+    /// can't apply a volume quota.
+    #[arg(long, env = "ASBX_WORKSPACE", value_enum, default_value = "volume")]
+    pub workspace: Workspace,
 
     /// Docker endpoint; defaults to DOCKER_HOST / the current docker context.
     #[arg(long, env = "ASBX_DOCKER_HOST")]
@@ -182,6 +208,7 @@ impl Default for Config {
         cfg.listen = Listen::Unix(PathBuf::from("/tmp/asbx/sandboxd.sock"));
         cfg.token = None;
         cfg.runtime = Runtime::Runsc;
+        cfg.workspace = Workspace::Volume;
         cfg.docker_host = None;
         cfg.max_file_bytes = 10 * 1024 * 1024;
         cfg.instance = "default".into();

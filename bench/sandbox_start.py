@@ -113,6 +113,8 @@ def environment(image: str, host_label: str) -> dict[str, Any]:
             "mem_total_bytes": info.get("MemTotal"),
         },
         "image": image,
+        # sandboxd's workspace storage (ADR 0005); the daemons these scripts start inherit it.
+        "workspace": os.environ.get("ASBX_WORKSPACE", "volume"),
         "image_id": sh("docker", "image", "inspect", image, "--format", "{{.Id}}"),
     }
 

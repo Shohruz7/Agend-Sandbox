@@ -14,14 +14,15 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use bollard::query_parameters::{
-    CreateImageOptionsBuilder, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    CreateImageOptionsBuilder, ListContainersOptionsBuilder, ListVolumesOptionsBuilder,
+    RemoveContainerOptionsBuilder, RemoveVolumeOptions,
 };
 use bollard::Docker;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use sandboxd::backend::docker::{managed_filter, DockerBackend};
 use sandboxd::backend::Backend;
-use sandboxd::config::{Config, Runtime};
+use sandboxd::config::{Config, Runtime, Workspace};
 use sandboxd::state::AppState;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -40,9 +41,20 @@ pub fn test_runtime() -> Runtime {
 /// need other settings build on this with struct-update syntax, so every test runs on the
 /// selected runtime. The unique instance matters: reconciliation destroys every sandbox of
 /// its own instance, so tests must never share one (ADR 0011, M3 amendment).
+/// Workspace mode for Docker-backed tests: `ASBX_WORKSPACE` (the Makefile sets it), else
+/// sandboxd's default, `volume`.
+pub fn test_workspace() -> Workspace {
+    match std::env::var("ASBX_WORKSPACE").as_deref() {
+        Ok("tmpfs") => Workspace::Tmpfs,
+        Ok("volume") | Err(_) => Workspace::Volume,
+        Ok(other) => panic!("ASBX_WORKSPACE={other:?}: expected volume or tmpfs"),
+    }
+}
+
 pub fn test_config() -> Config {
     Config {
         runtime: test_runtime(),
+        workspace: test_workspace(),
         instance: unique_instance(),
         ..Config::default()
     }
@@ -234,6 +246,18 @@ impl Harness {
             left.is_empty(),
             "leaked sandboxes of this instance: {left:?}"
         );
+        let left: Vec<String> = self
+            .remaining_volumes()
+            .await
+            .into_iter()
+            .filter(|n| !idle.contains(n))
+            .collect();
+        assert!(left.is_empty(), "leaked workspace volumes: {left:?}");
+    }
+
+    /// Every Docker volume of this harness's instance (workspace volumes).
+    pub async fn remaining_volumes(&self) -> Vec<String> {
+        list_instance_volumes(&self.docker, &self.state.cfg.instance).await
     }
 
     /// Every container of this harness's instance, pool entries included.
@@ -264,6 +288,8 @@ impl Harness {
         sandboxd::lease::drain(&self.state, std::time::Duration::from_secs(60)).await;
         let left = self.remaining_in_instance().await;
         assert!(left.is_empty(), "leaked after shutdown: {left:?}");
+        let left = self.remaining_volumes().await;
+        assert!(left.is_empty(), "volumes leaked after shutdown: {left:?}");
     }
 }
 
@@ -291,6 +317,9 @@ impl Drop for Harness {
                     let opts = RemoveContainerOptionsBuilder::default().force(true).build();
                     let _ = docker.remove_container(&id, Some(opts)).await;
                 }
+                for v in list_instance_volumes(&docker, &instance).await {
+                    let _ = docker.remove_volume(&v, None::<RemoveVolumeOptions>).await;
+                }
             });
         })
         .join();
@@ -309,6 +338,25 @@ async fn list_tagged(docker: &Docker, label: &str) -> Vec<String> {
         .expect("list containers")
         .into_iter()
         .filter_map(|c| c.id)
+        .collect()
+}
+
+async fn list_instance_volumes(docker: &Docker, instance: &str) -> Vec<String> {
+    let filters = std::collections::HashMap::from([(
+        "label".to_string(),
+        vec![format!("asbx.instance={instance}")],
+    )]);
+    let opts = ListVolumesOptionsBuilder::default()
+        .filters(&filters)
+        .build();
+    docker
+        .list_volumes(Some(opts))
+        .await
+        .expect("list volumes")
+        .volumes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.name)
         .collect()
 }
 

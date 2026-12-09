@@ -9,6 +9,14 @@ export ASBX_TEST_RUNTIME := $(RUNTIME)
 ifeq ($(RUNTIME)$(shell uname -s),runscDarwin)
 export DOCKER_HOST := unix://$(HOME)/.lima/$(VM)/sock/docker.sock
 endif
+# Workspace storage (ADR 0005): an XFS-quota volume per sandbox. Docker Desktop has no XFS
+# project quotas, so runc on macOS uses the memory-backed tmpfs workspace instead.
+ifeq ($(RUNTIME)$(shell uname -s),runcDarwin)
+WORKSPACE ?= tmpfs
+else
+WORKSPACE ?= volume
+endif
+export ASBX_WORKSPACE := $(WORKSPACE)
 # A gVisor run must really reach gVisor: fail instead of skipping when Docker is unreachable
 # (e.g. the VM is down), so `RUNTIME=runsc make test` can't pass without testing anything.
 ifeq ($(RUNTIME),runsc)
@@ -84,10 +92,13 @@ bench-down:
 
 # gVisor dev VM (macOS). Config: dev/lima/gvisor.yaml; runsc pinned in dev/gvisor/install-runsc.sh.
 vm-up:
+	@test -d $(HOME)/.lima/_disks/asbx-xfs || limactl disk create asbx-xfs --size 20GiB --format raw
 	@if limactl list -q 2>/dev/null | grep -qx $(VM); then limactl start $(VM); \
 	else limactl start --name=$(VM) --tty=false dev/lima/gvisor.yaml; fi
 	limactl copy dev/gvisor/install-runsc.sh $(VM):/tmp/install-runsc.sh
 	limactl shell $(VM) sudo sh /tmp/install-runsc.sh
+	limactl copy dev/xfs/setup-docker-volumes-xfs.sh $(VM):/tmp/setup-xfs.sh
+	limactl shell $(VM) sudo sh /tmp/setup-xfs.sh auto
 	@echo "VM ready: RUNTIME=runsc make test"
 
 vm-down:

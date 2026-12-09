@@ -8,6 +8,10 @@
 # gVisor itself is installed by dev/gvisor/install-runsc.sh (same script as CI), which
 # `make vm-up` copies in, so the pinned version lives in one place.
 #
+# Docker's volume directory lives on a second disk formatted XFS with project quotas, so
+# workspace volumes get a hard size (ADR 0005). `make vm-up` creates the disk (`asbx-xfs`)
+# and runs dev/xfs/setup-docker-volumes-xfs.sh, the same script CI uses.
+#
 # No Mac folders are mounted: sandboxd and the tests stay on the Mac and only talk to
 # the VM's Docker API through the forwarded socket below.
 
@@ -22,6 +26,10 @@ memory: 6GiB
 disk: 30GiB
 
 mounts: []
+
+additionalDisks:
+- name: asbx-xfs
+  format: false
 
 containerd:
   system: false

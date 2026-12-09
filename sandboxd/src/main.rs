@@ -6,7 +6,7 @@ use std::time::Duration;
 use clap::Parser;
 use sandboxd::backend::docker::DockerBackend;
 use sandboxd::backend::Backend;
-use sandboxd::config::{Config, Listen};
+use sandboxd::config::{Config, Listen, Workspace};
 use sandboxd::lease;
 use sandboxd::state::AppState;
 use tracing_subscriber::EnvFilter;
@@ -35,6 +35,12 @@ async fn run(cfg: Config) -> Result<(), String> {
         tracing::warn!(
             runtime = cfg.runtime.as_str(),
             "runtime is runc: sandboxes are NOT ISOLATED from the host kernel (dev only, ADR 0001)"
+        );
+    }
+
+    if cfg.workspace == Workspace::Tmpfs {
+        tracing::warn!(
+            "workspace is tmpfs: memory-backed, counts against each sandbox's mem_mb, noexec (ADR 0005)"
         );
     }
 

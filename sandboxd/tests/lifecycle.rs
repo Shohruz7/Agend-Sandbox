@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{code, image};
-use sandboxd::config::{Config, Runtime};
+use sandboxd::config::{Config, Runtime, Workspace};
 use serde_json::json;
 
 #[tokio::test]
@@ -202,11 +202,40 @@ async fn check_hardening(h: &common::Harness, id: &str) {
         }
     }
     assert!(hc.binds.unwrap_or_default().is_empty(), "no host mounts");
-    assert!(hc.mounts.unwrap_or_default().is_empty(), "no volumes");
     assert!(hc.devices.unwrap_or_default().is_empty(), "no devices");
+    let mounts: Vec<(Option<String>, Option<String>, Option<String>)> = hc
+        .mounts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let sub = m.volume_options.and_then(|o| o.subpath);
+            (m.target, m.source, sub)
+        })
+        .collect();
     let mut tmpfs: Vec<String> = hc.tmpfs.unwrap_or_default().into_keys().collect();
     tmpfs.sort();
-    assert_eq!(tmpfs, ["/run/asbx", "/tmp", "/workspace"]);
+    match h.state.cfg.workspace {
+        Workspace::Volume => {
+            // Only the sandbox's own volume, by name, and only its `w/` subdirectory.
+            assert_eq!(
+                mounts,
+                [(
+                    Some("/workspace".into()),
+                    Some(id.clone()),
+                    Some("w".into())
+                )]
+            );
+            assert_eq!(tmpfs, ["/run/asbx", "/tmp"]);
+            let v = h
+                .run(&id, &["sh", "-c", "stat -c '%u %g %a' /workspace"])
+                .await;
+            assert_eq!(v["stdout"], "1000 1000 755\n", "{v}");
+        }
+        Workspace::Tmpfs => {
+            assert!(mounts.is_empty(), "no volumes: {mounts:?}");
+            assert_eq!(tmpfs, ["/run/asbx", "/tmp", "/workspace"]);
+        }
+    }
 
     let v = h
         .run(
