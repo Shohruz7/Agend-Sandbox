@@ -5,6 +5,9 @@
 - **Heartbeat shutdown** in the sync client waits for a renewal in flight, up to one heartbeat interval (renewals time out after `min(client timeout, ttl/3)`).
 - **The lock file** only guards one host: two daemons of the same instance on different hosts sharing one Docker daemon aren't detected (not a supported setup; ADR 0011 says one daemon per host).
 
+- **Pool claims are FIFO** (oldest idle entry first). No health check beyond the unpause: an entry whose keeper died while paused fails on its first exec, like any dead sandbox.
+- **E3 rows** for M3 need the full benchmark runs (1,000 creates × concurrency 1 and 16 × cold runc, cold runsc, pool runsc). Dev-machine numbers only; the bench host is M10.
+
 ## For later milestones
 - **M10:** a host thread budget in capacity (`128 + 4 × pids` under gVisor), checked on the bench host.
 - **M9:** export `reaped.lease`, `reaped.orphan` and capacity as Prometheus metrics.

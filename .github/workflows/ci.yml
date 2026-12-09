@@ -95,6 +95,9 @@ jobs:
       - name: Escape suite (runsc)
         run: make escape RUNTIME=runsc
 
+      - name: Escape suite (runsc, every attack in a warm-pool sandbox)
+        run: make escape RUNTIME=runsc SOURCE=pool
+
       - name: No leaked sandboxes
         if: always()
         run: |

@@ -52,6 +52,10 @@ jobs:
       - name: Escape suite and report (runsc)
         run: make escape-report RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/escape"
 
+      - name: Escape suite and report (runsc, warm-pool sandboxes)
+        if: always()
+        run: make escape-report RUNTIME=runsc SOURCE=pool ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/escape"
+
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7

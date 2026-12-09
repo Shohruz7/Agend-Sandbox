@@ -16,3 +16,24 @@
 | Reconciliation also requires a sandbox-id container name | A container that merely copies our labels is never removed (tested) |
 | Python `sandbox()` heartbeats by default; its first renewal learns the TTL the daemon applied | Scoped sandboxes should survive long steps without callers knowing about leases |
 | Every test and bench daemon runs on its own instance | With a shared instance, one daemon's startup would destroy another's sandboxes |
+
+## M3a review fixes
+| Decision | Why |
+|---|---|
+| One destroyer per sandbox (`begin_destroy` / `take_expired` mark it in flight); Docker's `409` isn't "gone" | The reaper re-destroying a sandbox under a running `DELETE` freed capacity early and could lose a failed removal for good |
+| A sandbox that died during an exec, or that Docker reports gone, is hidden at once and freed when the reaper confirms | A heartbeat could otherwise hold a dead sandbox's capacity for the whole step |
+| Per-instance lock file (`--lock-dir`), and a live socket is never replaced | A second daemon on the same instance would reconcile away the first one's sandboxes |
+| `capacity_mem_mb >= max_mem_mb` at startup; a request that can never fit is `limit_exceeded` | `capacity` means "retry later"; it must never be permanent |
+| Reconciliation tries every leftover; `/health` is `degraded` until it succeeds | One stuck container made every create fail while `/health` said ok |
+| Heartbeat renewals time out after `min(client timeout, ttl/3)`; `destroy` always runs | A hung renewal could cost a short-TTL sandbox; an unexpected heartbeat error skipped `destroy` |
+
+## Made while building (M3b)
+| Decision | Why |
+|---|---|
+| Idle pool entries are entries of the live table (`Pooled`), not a separate list | One source of truth for capacity, eviction, drain and claims; a claim is one atomic table update |
+| A pool matches on image **and resolved limits**; different limits are a cold create, not a miss | A pool sandbox must be indistinguishable from a cold one with the same request |
+| Pool `start_ms` is claim → unpause | It's the time the caller waited inside sandboxd; cold `start_ms` is create → start |
+| `max` bounds idle + being created; misses grow the goal up to `max`, 30 s without a miss shrinks it back | Bursts get a bigger pool without a pool staying large forever |
+| Refill never evicts; a cold create may evict other pools' idle entries | A real request beats a speculative one; refill fighting eviction would thrash |
+| Under gVisor, destroy unpauses before `rm -f` | Docker can't kill a paused gVisor sandbox: `rm -f` waited 10 s and failed ("PID is zombie"); unpause + `rm -f` takes about 0.1 s. Found by the gVisor pool tests; a test now bounds idle-entry destroys at 5 s |
+| Escape suite pool mode via `ASBX_TEST_SOURCE=pool`; every create must be a pool hit or the test fails | Proves each attack ran in a claimed pool sandbox, not a silent cold fallback |

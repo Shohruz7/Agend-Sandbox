@@ -152,9 +152,9 @@ def docker_host_kind(host: str | None) -> str:
     return "unix-socket" if host.startswith("unix://") else "remote"
 
 
-def output_path(out_dir: Path, runtime: str, sha: str) -> Path:
+def output_path(out_dir: Path, tag: str, sha: str) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    base = out_dir / f"escape-{runtime}-{stamp}-{sha[:7] or 'nogit'}"
+    base = out_dir / f"escape-{tag}-{stamp}-{sha[:7] or 'nogit'}"
     path, i = base.with_suffix(".json"), 2
     while path.exists():  # results are never overwritten
         path = Path(f"{base}-{i}.json")
@@ -260,7 +260,8 @@ def main() -> None:
         if args.runtime == "runc":
             result["note"] = "runtime is runc: NOT an isolation boundary (dev baseline, ADR 0001)"
         args.out_dir.mkdir(parents=True, exist_ok=True)
-        path = output_path(args.out_dir, args.runtime, result["environment"]["git_commit"])
+        tag = args.runtime if args.source == "cold" else f"{args.runtime}-pool"
+        path = output_path(args.out_dir, tag, result["environment"]["git_commit"])
         path.write_text(json.dumps(result, indent=2) + "\n")
         print(f"wrote {path.relative_to(REPO) if path.is_relative_to(REPO) else path}")
 
