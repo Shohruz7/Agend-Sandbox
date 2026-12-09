@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M3: Warm pool, snapshots, leases](tasks/M3.md) (approved 2026-12-09), on branch `task/M3-pool-snapshots-leases`. Next session: M3a.
+**Current task:** [M3: Warm pool, snapshots, leases](tasks/M3.md) (approved 2026-12-09), on branch `task/M3-pool-snapshots-leases`. M3a (leases, reaper, reconciliation, capacity) is built; M3b is next. Details: [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -12,7 +12,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 
 ## Next
-1. `/milestone M3`: M3a leases, reaper, reconciliation, capacity
+1. Review M3a, then M3b: warm pool and E3 start-latency rows
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -28,6 +28,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | Escape suite: contained = test passed and evidence recorded; `/dev/shm` capped at 64 MiB; results files only from deliberate local runs, nightly uploads artifacts | M2 [decisions](progress/M2-isolation/decisions.md) |
 | 2026-12-09 | Workspace: an XFS-quota Docker volume per sandbox (tmpfs only as an explicit opt-in), exec allowed; snapshots are `tar` inside the sandbox, zstd and sha256 outside | [0005](adr/0005-workspace-storage-and-snapshots.md) |
 | 2026-12-09 | Reconciliation and the reaper are scoped by an `asbx.instance` label; pool entries and volumes are labelled and reconciled; pool entries count toward capacity | [0011](adr/0011-leases-and-reconciliation.md) M3 amendment |
+| 2026-12-09 | Leases renewed only by `POST /lease`; the live table gates every call; capacity held until a destroy completes | [0002](adr/0002-sandboxd-api.md) M3a amendment |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human

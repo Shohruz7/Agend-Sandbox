@@ -119,6 +119,18 @@ Runtime-specific behaviour found by the M2 spike (`docs/progress/M2-isolation/de
   - gVisor's cgroup files use the v1 layout (`/sys/fs/cgroup/memory/memory.limit_in_bytes`) and it has no `/sys/class/net`.
   - Tests branch on these; clients shouldn't rely on either.
 
+### Amendment 2026-12-09 (M3a: leases, capacity, the live table)
+Implements ADR 0011 and its M3 amendment. New and changed behaviour:
+- **`POST /v1/sandboxes/{id}/lease`**: body `{ttl_s?}` (optional; an empty body uses the default TTL) → `200 {id, ttl_s, expires_at}`, with `expires_at` in unix seconds. `ttl_s` is checked like on create: `0` is `invalid_request`, above `max_ttl_s` is `limit_exceeded`. An unknown, destroyed or **already expired** lease is `not_found`: an expired lease can't be revived. Only this call renews a lease.
+- **The live table gates every call.** `exec`, the file API and `lease` return `not_found` for any id that isn't a live sandbox of this daemon with a valid lease, without asking Docker. `DELETE` of such an id is a `204` no-op. So one daemon can never touch another instance's sandboxes.
+- **A container Docker reports gone** during an exec is dropped from the table (capacity freed).
+- **`capacity` (503) is enforced:** `create` reserves one slot and `mem_mb` against `capacity_sandboxes` / `capacity_mem_mb` before the container exists. A sandbox keeps its share until Docker has actually removed it; a failed destroy keeps it until the reaper's retry succeeds.
+- **Reaper:** every `reaper_interval_ms` (default 2 s) it destroys expired sandboxes through the normal destroy path, so an exec running at that moment gets `backend_error` "destroyed while this command was running".
+- **Startup reconciliation** runs before serving (or before the first create if Docker was down) and only removes containers with `asbx.managed=true`, this daemon's `asbx.instance` label **and** a sandbox-id name.
+- **Graceful shutdown** (SIGTERM, ctrl-c) destroys every sandbox in the table, bounded at 10 s.
+- **`/health`** adds `instance`, `reconciled`, `sandboxes {live, used, mem_mb_reserved, capacity_sandboxes, capacity_mem_mb}` and `reaped {lease, orphan}`.
+- **New config:** `--instance` / `ASBX_INSTANCE` (default `default`, `[a-z0-9-]{1,63}`), `--capacity-sandboxes` (32), `--capacity-mem-mb` (32768), `--reaper-interval-ms` (2000).
+
 ## Consequences
 - Easier: `curl --unix-socket` debugging; a ~300-line Python client; retries are safe; errors are branchable.
 - Harder: request and response types are written twice (Rust serde, Python dataclasses). The Python round-trip test guards against drift.
