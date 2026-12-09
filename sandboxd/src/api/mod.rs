@@ -1,0 +1,460 @@
+//! HTTP API under `/v1` (SPEC §6.1, ADR 0002). Every error is `{code, message}` JSON.
+
+pub mod types;
+
+use std::sync::Arc;
+
+use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection, QueryRejection};
+use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
+use axum::http::{header, HeaderMap, StatusCode};
+use axum::middleware::{self, Next};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use bytes::Bytes;
+use serde::de::DeserializeOwned;
+use serde_json::{json, Value};
+
+use crate::backend::{ExecResult, SandboxInfo};
+use crate::config::Listen;
+use crate::error::{Error, Result};
+use crate::paths;
+use crate::state::{validate_key, AppState};
+use types::{CreateRequest, ExecRequest, FileQuery};
+
+/// Build the router. Bearer auth is enforced only in TCP mode.
+pub fn router(state: Arc<AppState>) -> Router {
+    // Room for a max-size file plus JSON overhead (exec stdin is capped separately).
+    let body_limit = state.cfg.max_file_bytes.saturating_mul(2) + 64 * 1024;
+    let tcp_token = match state.cfg.listen {
+        Listen::Tcp(_) => state.cfg.token.clone(),
+        Listen::Unix(_) => None,
+    };
+    let router = Router::new()
+        .route("/health", get(health))
+        .route("/v1/sandboxes", post(create))
+        .route("/v1/sandboxes/{id}", axum::routing::delete(destroy))
+        .route("/v1/sandboxes/{id}/exec", post(exec))
+        .route("/v1/sandboxes/{id}/files", get(read_file).put(write_file))
+        .fallback(|| async { Error::NotFound("no such endpoint".into()) })
+        .layer(DefaultBodyLimit::max(body_limit))
+        .with_state(state);
+    match tcp_token {
+        Some(token) => router.layer(middleware::from_fn_with_state(Arc::new(token), auth)),
+        None => router,
+    }
+}
+
+async fn auth(State(token): State<Arc<String>>, req: Request, next: Next) -> Response {
+    let presented = req
+        .headers()
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .unwrap_or("");
+    if constant_time_eq(presented.as_bytes(), token.as_bytes()) {
+        next.run(req).await
+    } else {
+        Error::Unauthorized.into_response()
+    }
+}
+
+/// Compare without an early exit on the first differing byte.
+fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
+    if a.len() != b.len() {
+        return false;
+    }
+    a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
+}
+
+/// JSON body extractor whose rejections are our typed errors.
+pub struct ApiJson<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for ApiJson<T> {
+    type Rejection = Error;
+
+    async fn from_request(req: Request, state: &S) -> Result<Self> {
+        match Json::<T>::from_request(req, state).await {
+            Ok(Json(v)) => Ok(ApiJson(v)),
+            Err(JsonRejection::BytesRejection(r)) => Err(bytes_rejection(r)),
+            Err(r) => Err(Error::InvalidRequest(r.body_text())),
+        }
+    }
+}
+
+fn bytes_rejection(r: BytesRejection) -> Error {
+    if r.status() == StatusCode::PAYLOAD_TOO_LARGE {
+        Error::TooLarge("request body is too large".into())
+    } else {
+        Error::InvalidRequest(r.body_text())
+    }
+}
+
+fn path_id(p: std::result::Result<Path<String>, PathRejection>) -> Result<String> {
+    p.map(|Path(id)| id)
+        .map_err(|r| Error::InvalidRequest(r.body_text()))
+}
+
+fn file_query(q: std::result::Result<Query<FileQuery>, QueryRejection>) -> Result<String> {
+    let Query(q) = q.map_err(|r| Error::InvalidRequest(r.body_text()))?;
+    paths::confine_file(&q.path)
+}
+
+/// Run a backend operation on its own task, so it finishes (and cleans up) even if the
+/// client disconnects and axum drops the handler future.
+async fn detached<T, F>(fut: F) -> Result<T>
+where
+    T: Send + 'static,
+    F: std::future::Future<Output = Result<T>> + Send + 'static,
+{
+    tokio::spawn(fut)
+        .await
+        .map_err(|e| Error::Backend(format!("internal task failed: {e}")))?
+}
+
+async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
+    let docker_ok = st.backend.ping().await.is_ok();
+    let runtime = st.backend.runtime();
+    Json(json!({
+        "status": if docker_ok { "ok" } else { "degraded" },
+        "version": crate::version(),
+        "runtime": runtime.as_str(),
+        "isolated": runtime.isolated(),
+        "docker": if docker_ok { "ok" } else { "unreachable" },
+    }))
+}
+
+async fn create(
+    State(st): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: std::result::Result<ApiJson<CreateRequest>, Error>,
+) -> Result<(StatusCode, Json<SandboxInfo>)> {
+    let ApiJson(req) = body?;
+    let spec = req.to_spec(&st.cfg)?;
+    let key = match headers.get("idempotency-key") {
+        Some(v) => {
+            let k = v
+                .to_str()
+                .map_err(|_| Error::InvalidRequest("Idempotency-Key must be ASCII".into()))?;
+            validate_key(k)?;
+            Some(k.to_string())
+        }
+        None => None,
+    };
+    let backend = st.backend.clone();
+    let make = move || detached(async move { backend.create(spec).await });
+    let info = match key {
+        Some(k) => st.idempotency.get_or_create(&k, &req, make).await?,
+        None => make().await?,
+    };
+    if st.backend.runtime().isolated() {
+        tracing::info!(id = %info.id, start_ms = info.start_ms, runtime = info.runtime, "sandbox created");
+    } else {
+        tracing::warn!(id = %info.id, start_ms = info.start_ms, runtime = info.runtime, "sandbox created on runc: NOT ISOLATED");
+    }
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+async fn exec(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<ApiJson<ExecRequest>, Error>,
+) -> Result<Json<ExecResult>> {
+    let id = path_id(id)?;
+    let ApiJson(req) = body?;
+    let spec = req.to_spec(&st.cfg)?;
+    let backend = st.backend.clone();
+    let result = detached(async move { backend.exec(&id, spec).await }).await?;
+    Ok(Json(result))
+}
+
+async fn read_file(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    q: std::result::Result<Query<FileQuery>, QueryRejection>,
+) -> Result<Response> {
+    let id = path_id(id)?;
+    let rel = file_query(q)?;
+    let max = st.cfg.max_file_bytes;
+    let backend = st.backend.clone();
+    let data = detached(async move { backend.read_file(&id, &rel, max).await }).await?;
+    Ok(([(header::CONTENT_TYPE, "application/octet-stream")], data).into_response())
+}
+
+async fn write_file(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    q: std::result::Result<Query<FileQuery>, QueryRejection>,
+    body: std::result::Result<Bytes, BytesRejection>,
+) -> Result<StatusCode> {
+    let id = path_id(id)?;
+    let rel = file_query(q)?;
+    let data = body.map_err(bytes_rejection)?;
+    if data.len() > st.cfg.max_file_bytes {
+        return Err(Error::TooLarge(format!(
+            "file is larger than the {}-byte limit",
+            st.cfg.max_file_bytes
+        )));
+    }
+    let backend = st.backend.clone();
+    detached(async move { backend.write_file(&id, &rel, data).await }).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+async fn destroy(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<StatusCode> {
+    let id = path_id(id)?;
+    let backend = st.backend.clone();
+    detached(async move { backend.destroy(&id).await }).await?;
+    tracing::info!("sandbox destroyed");
+    Ok(StatusCode::NO_CONTENT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::backend::{Backend, BoxFut, ExecSpec, SandboxSpec};
+    use crate::config::{Config, Runtime};
+    use axum::body::Body;
+    use std::sync::Mutex;
+    use tower::ServiceExt;
+
+    /// In-memory backend: lets the HTTP layer be tested without Docker.
+    #[derive(Default)]
+    struct FakeBackend {
+        created: Mutex<Vec<SandboxSpec>>,
+        files: Mutex<std::collections::HashMap<String, Bytes>>,
+    }
+
+    impl Backend for FakeBackend {
+        fn runtime(&self) -> Runtime {
+            Runtime::Runc
+        }
+        fn ping(&self) -> BoxFut<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
+        fn create(&self, spec: SandboxSpec) -> BoxFut<'_, SandboxInfo> {
+            Box::pin(async move {
+                let mut c = self.created.lock().expect("lock");
+                c.push(spec);
+                Ok(SandboxInfo {
+                    id: format!("asbx-{:032x}", c.len()),
+                    source: "cold",
+                    start_ms: 1,
+                    runtime: "runc",
+                })
+            })
+        }
+        fn exec<'a>(&'a self, _id: &'a str, spec: ExecSpec) -> BoxFut<'a, ExecResult> {
+            Box::pin(async move {
+                Ok(ExecResult {
+                    exit_code: Some(0),
+                    stdout: spec.cmd.join(" "),
+                    stderr: String::new(),
+                    truncated: false,
+                    duration_ms: 0,
+                    killed: None,
+                })
+            })
+        }
+        fn read_file<'a>(&'a self, _id: &'a str, rel: &'a str, _m: usize) -> BoxFut<'a, Bytes> {
+            Box::pin(async move {
+                self.files
+                    .lock()
+                    .expect("lock")
+                    .get(rel)
+                    .cloned()
+                    .ok_or_else(|| Error::NotFound("no file".into()))
+            })
+        }
+        fn write_file<'a>(&'a self, _id: &'a str, rel: &'a str, data: Bytes) -> BoxFut<'a, ()> {
+            Box::pin(async move {
+                self.files.lock().expect("lock").insert(rel.into(), data);
+                Ok(())
+            })
+        }
+        fn destroy<'a>(&'a self, _id: &'a str) -> BoxFut<'a, ()> {
+            Box::pin(async { Ok(()) })
+        }
+    }
+
+    fn app_with(cfg: Config) -> (Router, Arc<FakeBackend>) {
+        let fake = Arc::new(FakeBackend::default());
+        let st = Arc::new(AppState::new(fake.clone(), Arc::new(cfg)));
+        (router(st), fake)
+    }
+
+    fn app() -> (Router, Arc<FakeBackend>) {
+        app_with(Config::default())
+    }
+
+    async fn call(app: &Router, req: axum::http::Request<Body>) -> (StatusCode, Bytes) {
+        let resp = app.clone().oneshot(req).await.expect("infallible");
+        let status = resp.status();
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, body)
+    }
+
+    fn post_json(uri: &str, v: Value) -> axum::http::Request<Body> {
+        axum::http::Request::post(uri)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(v.to_string()))
+            .expect("request")
+    }
+
+    fn code(body: &Bytes) -> String {
+        let v: Value = serde_json::from_slice(body).expect("json error body");
+        v["code"].as_str().unwrap_or_default().to_string()
+    }
+
+    #[tokio::test]
+    async fn create_returns_201_with_id() {
+        let (app, _) = app();
+        let (s, b) = call(&app, post_json("/v1/sandboxes", json!({"image": "img"}))).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let v: Value = serde_json::from_slice(&b).expect("json");
+        assert!(v["id"].as_str().expect("id").starts_with("asbx-"));
+        assert_eq!(v["source"], "cold");
+    }
+
+    #[tokio::test]
+    async fn malformed_json_is_invalid_request() {
+        let (app, _) = app();
+        let req = axum::http::Request::post("/v1/sandboxes")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from("{not json"))
+            .expect("request");
+        let (s, b) = call(&app, req).await;
+        assert_eq!(s, StatusCode::BAD_REQUEST);
+        assert_eq!(code(&b), "invalid_request");
+    }
+
+    #[tokio::test]
+    async fn idempotency_key_over_http_returns_same_sandbox() {
+        let (app, fake) = app();
+        let mk = || {
+            axum::http::Request::post("/v1/sandboxes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("Idempotency-Key", "retry-1")
+                .body(Body::from(json!({"image": "img"}).to_string()))
+                .expect("request")
+        };
+        let (_, a) = call(&app, mk()).await;
+        let (_, b) = call(&app, mk()).await;
+        assert_eq!(a, b);
+        assert_eq!(fake.created.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn file_paths_are_confined_before_reaching_backend() {
+        let (app, _) = app();
+        for path in ["../etc/passwd", "/etc/passwd", "a/../../x", ""] {
+            let uri = format!(
+                "/v1/sandboxes/asbx-{:032x}/files?path={}",
+                1,
+                path.replace('/', "%2F")
+            );
+            let req = axum::http::Request::get(&uri)
+                .body(Body::empty())
+                .expect("request");
+            let (s, b) = call(&app, req).await;
+            assert_eq!(s, StatusCode::BAD_REQUEST, "{path}");
+            assert_eq!(code(&b), "invalid_path", "{path}");
+        }
+    }
+
+    #[tokio::test]
+    async fn file_round_trip_through_http() {
+        let (app, _) = app();
+        let uri = format!("/v1/sandboxes/asbx-{:032x}/files?path=dir%2Fa.txt", 1);
+        let put = axum::http::Request::put(&uri)
+            .body(Body::from("hello"))
+            .expect("request");
+        assert_eq!(call(&app, put).await.0, StatusCode::NO_CONTENT);
+        let get = axum::http::Request::get(&uri)
+            .body(Body::empty())
+            .expect("request");
+        let (s, b) = call(&app, get).await;
+        assert_eq!(s, StatusCode::OK);
+        assert_eq!(&b[..], b"hello");
+    }
+
+    #[tokio::test]
+    async fn oversized_file_is_limit_exceeded() {
+        let cfg = Config {
+            max_file_bytes: 8,
+            ..Config::default()
+        };
+        let (app, _) = app_with(cfg);
+        let uri = format!("/v1/sandboxes/asbx-{:032x}/files?path=a", 1);
+        let req = axum::http::Request::put(&uri)
+            .body(Body::from(vec![b'x'; 9]))
+            .expect("request");
+        let (s, b) = call(&app, req).await;
+        assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
+        assert_eq!(code(&b), "limit_exceeded");
+    }
+
+    #[tokio::test]
+    async fn unknown_route_is_typed_not_found() {
+        let (app, _) = app();
+        let req = axum::http::Request::get("/v2/nope")
+            .body(Body::empty())
+            .expect("request");
+        let (s, b) = call(&app, req).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(code(&b), "not_found");
+    }
+
+    #[tokio::test]
+    async fn tcp_mode_requires_bearer_token() {
+        let cfg = Config {
+            listen: Listen::parse("tcp://127.0.0.1:7070").expect("valid"),
+            token: Some("0123456789abcdef".into()),
+            ..Config::default()
+        };
+        let (app, _) = app_with(cfg);
+        let get = |auth: Option<&str>| {
+            let mut b = axum::http::Request::get("/health");
+            if let Some(a) = auth {
+                b = b.header(header::AUTHORIZATION, a);
+            }
+            b.body(Body::empty()).expect("request")
+        };
+        let (s, b) = call(&app, get(None)).await;
+        assert_eq!(s, StatusCode::UNAUTHORIZED);
+        assert_eq!(code(&b), "unauthorized");
+        assert_eq!(
+            call(&app, get(Some("Bearer wrong-token-000000"))).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            call(&app, get(Some("Bearer 0123456789abcdef"))).await.0,
+            StatusCode::OK
+        );
+    }
+
+    #[tokio::test]
+    async fn unix_mode_needs_no_token() {
+        let (app, _) = app();
+        let req = axum::http::Request::get("/health")
+            .body(Body::empty())
+            .expect("request");
+        let (s, b) = call(&app, req).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&b).expect("json");
+        assert_eq!(v["runtime"], "runc");
+        assert_eq!(v["isolated"], false);
+    }
+
+    #[test]
+    fn constant_time_eq_works() {
+        assert!(constant_time_eq(b"abc", b"abc"));
+        assert!(!constant_time_eq(b"abc", b"abd"));
+        assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+}

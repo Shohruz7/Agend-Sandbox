@@ -1,6 +1,6 @@
 # 0002. sandboxd API: transport, Docker client and contracts
 
-Status: proposed
+Status: accepted
 Date: 2026-12-08
 
 ## Context

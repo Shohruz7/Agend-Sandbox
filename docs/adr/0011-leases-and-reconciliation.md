@@ -1,6 +1,6 @@
 # 0011. Leases and reconciliation for leak-free cleanup
 
-Status: proposed
+Status: accepted
 Date: 2026-12-08
 
 ## Context

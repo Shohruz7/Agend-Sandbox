@@ -1,0 +1,241 @@
+//! Daemon configuration: CLI flags with `ASBX_*` environment fallbacks.
+
+use std::net::SocketAddr;
+use std::path::PathBuf;
+
+use clap::{Parser, ValueEnum};
+
+/// OCI runtime used for sandbox containers (ADR 0001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Runtime {
+    /// Plain containers. Development only: **not an isolation boundary**.
+    Runc,
+    /// gVisor user-space kernel. The default on Linux from M2.
+    Runsc,
+}
+
+impl Runtime {
+    /// The runtime name Docker knows it by.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Runtime::Runc => "runc",
+            Runtime::Runsc => "runsc",
+        }
+    }
+
+    /// Whether this runtime is an isolation boundary for hostile code (ADR 0001).
+    pub fn isolated(self) -> bool {
+        matches!(self, Runtime::Runsc)
+    }
+}
+
+/// Where the API listens (ADR 0002).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Listen {
+    /// Unix socket (default); access controlled by file permissions.
+    Unix(PathBuf),
+    /// Loopback TCP; requires a bearer token.
+    Tcp(SocketAddr),
+}
+
+impl Listen {
+    /// Parse `unix:///path` or `tcp://127.0.0.1:PORT`. Non-loopback addresses are refused.
+    pub fn parse(s: &str) -> Result<Self, String> {
+        if let Some(path) = s.strip_prefix("unix://") {
+            if path.is_empty() {
+                return Err("unix:// needs a socket path".into());
+            }
+            return Ok(Listen::Unix(PathBuf::from(path)));
+        }
+        if let Some(addr) = s.strip_prefix("tcp://") {
+            let addr: SocketAddr = addr
+                .parse()
+                .map_err(|e| format!("invalid tcp address {addr:?}: {e}"))?;
+            if !addr.ip().is_loopback() {
+                return Err(format!(
+                    "refusing to listen on non-loopback address {addr}; sandboxd never binds a public interface"
+                ));
+            }
+            return Ok(Listen::Tcp(addr));
+        }
+        Err(format!(
+            "listen address must start with unix:// or tcp:// (got {s:?})"
+        ))
+    }
+}
+
+/// All daemon settings. `Config::default()` is the same as running with no flags and no env.
+#[derive(Debug, Clone, Parser)]
+#[command(name = "sandboxd", version, about = "Sandbox daemon for Agent-Sandbox")]
+pub struct Config {
+    /// `unix:///path/to.sock` (default) or `tcp://127.0.0.1:PORT` (needs ASBX_TOKEN).
+    #[arg(long, env = "ASBX_LISTEN", default_value = "unix:///tmp/asbx/sandboxd.sock", value_parser = Listen::parse)]
+    pub listen: Listen,
+
+    /// Bearer token required in TCP mode.
+    #[arg(long, env = "ASBX_TOKEN", hide_env_values = true)]
+    pub token: Option<String>,
+
+    /// OCI runtime for sandbox containers.
+    #[arg(long, env = "ASBX_RUNTIME", value_enum, default_value = "runc")]
+    pub runtime: Runtime,
+
+    /// Docker endpoint; defaults to DOCKER_HOST / the current docker context.
+    #[arg(long, env = "ASBX_DOCKER_HOST")]
+    pub docker_host: Option<String>,
+
+    /// Numeric uid:gid that sandbox processes run as (never root).
+    #[arg(long, env = "ASBX_SANDBOX_UID", default_value_t = 1000)]
+    pub sandbox_uid: u32,
+    #[arg(long, env = "ASBX_SANDBOX_GID", default_value_t = 1000)]
+    pub sandbox_gid: u32,
+
+    // Default limits, applied when a create request leaves a field out.
+    #[arg(long, default_value_t = 1.0)]
+    pub default_cpus: f64,
+    #[arg(long, default_value_t = 1024)]
+    pub default_mem_mb: u64,
+    #[arg(long, default_value_t = 256)]
+    pub default_pids: u64,
+    #[arg(long, default_value_t = 1024)]
+    pub default_disk_mb: u64,
+
+    // Upper bounds a create request may ask for (`limit_exceeded` beyond them).
+    #[arg(long, default_value_t = 8.0)]
+    pub max_cpus: f64,
+    #[arg(long, default_value_t = 16384)]
+    pub max_mem_mb: u64,
+    #[arg(long, default_value_t = 4096)]
+    pub max_pids: u64,
+    #[arg(long, default_value_t = 16384)]
+    pub max_disk_mb: u64,
+
+    /// Size of the per-sandbox `/tmp` tmpfs.
+    #[arg(long, default_value_t = 256)]
+    pub tmp_mb: u64,
+
+    /// Default and maximum lease TTL (labels only in M1; the reaper is M3).
+    #[arg(long, default_value_t = 120)]
+    pub default_ttl_s: u64,
+    #[arg(long, default_value_t = 86_400)]
+    pub max_ttl_s: u64,
+
+    /// Exec defaults and bounds.
+    #[arg(long, default_value_t = 60)]
+    pub default_timeout_s: u64,
+    #[arg(long, default_value_t = 3600)]
+    pub max_timeout_s: u64,
+    #[arg(long, default_value_t = 64 * 1024)]
+    pub default_max_output_bytes: usize,
+    #[arg(long, default_value_t = 16 * 1024 * 1024)]
+    pub max_output_bytes_cap: usize,
+
+    /// Largest file the file API reads or writes.
+    #[arg(long, env = "ASBX_MAX_FILE_BYTES", default_value_t = 10 * 1024 * 1024)]
+    pub max_file_bytes: usize,
+
+    /// How long an Idempotency-Key is remembered.
+    #[arg(long, default_value_t = 600)]
+    pub idempotency_ttl_s: u64,
+}
+
+impl Default for Config {
+    fn default() -> Self {
+        // Parse defaults only: ignore the process's own args and ASBX_* env.
+        let mut cfg = Config::parse_from(["sandboxd"]);
+        cfg.listen = Listen::Unix(PathBuf::from("/tmp/asbx/sandboxd.sock"));
+        cfg.token = None;
+        cfg.runtime = Runtime::Runc;
+        cfg.docker_host = None;
+        cfg.max_file_bytes = 10 * 1024 * 1024;
+        cfg
+    }
+}
+
+impl Config {
+    /// Cross-field checks that clap can't express.
+    pub fn validate(&self) -> Result<(), String> {
+        if matches!(self.listen, Listen::Tcp(_)) && self.token.as_deref().unwrap_or("").len() < 16 {
+            return Err("TCP mode needs ASBX_TOKEN of at least 16 characters".into());
+        }
+        if self.sandbox_uid == 0 || self.sandbox_gid == 0 {
+            return Err("sandboxes never run as root (uid/gid 0)".into());
+        }
+        if self.default_cpus > self.max_cpus
+            || self.default_mem_mb > self.max_mem_mb
+            || self.default_pids > self.max_pids
+            || self.default_disk_mb > self.max_disk_mb
+            || self.default_ttl_s > self.max_ttl_s
+            || self.default_timeout_s > self.max_timeout_s
+            || self.default_max_output_bytes > self.max_output_bytes_cap
+        {
+            return Err("a default limit is larger than its maximum".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn default_listens_on_unix_socket_with_runc() {
+        let c = Config::default();
+        assert_eq!(c.listen, Listen::Unix("/tmp/asbx/sandboxd.sock".into()));
+        assert_eq!(c.runtime, Runtime::Runc);
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn parses_unix_and_loopback_tcp() {
+        assert_eq!(
+            Listen::parse("unix:///run/x.sock"),
+            Ok(Listen::Unix("/run/x.sock".into()))
+        );
+        assert!(matches!(
+            Listen::parse("tcp://127.0.0.1:7070"),
+            Ok(Listen::Tcp(_))
+        ));
+        assert!(matches!(
+            Listen::parse("tcp://[::1]:7070"),
+            Ok(Listen::Tcp(_))
+        ));
+    }
+
+    #[test]
+    fn refuses_public_interfaces_and_garbage() {
+        assert!(Listen::parse("tcp://0.0.0.0:7070").is_err());
+        assert!(Listen::parse("tcp://10.0.0.5:7070").is_err());
+        assert!(Listen::parse("http://127.0.0.1:1").is_err());
+        assert!(Listen::parse("unix://").is_err());
+    }
+
+    #[test]
+    fn tcp_requires_a_real_token() {
+        let mut c = Config {
+            listen: Listen::parse("tcp://127.0.0.1:7070").expect("valid"),
+            ..Config::default()
+        };
+        assert!(c.validate().is_err());
+        c.token = Some("short".into());
+        assert!(c.validate().is_err());
+        c.token = Some("0123456789abcdef".into());
+        assert!(c.validate().is_ok());
+    }
+
+    #[test]
+    fn refuses_root_sandbox_user() {
+        let c = Config {
+            sandbox_uid: 0,
+            ..Config::default()
+        };
+        assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn only_runsc_counts_as_isolated() {
+        assert!(!Runtime::Runc.isolated());
+        assert!(Runtime::Runsc.isolated());
+    }
+}

@@ -9,4 +9,35 @@ description = "Sandbox daemon: isolated, resource-limited containers for agent c
 workspace = true
 
 [dependencies]
-# Added in M1 (each with a one-line reason in the PR): tokio, axum, bollard, serde, tracing, thiserror.
+# HTTP API; serves unix sockets natively (ADR 0002). Alt: hyper directly (more boilerplate)
+axum = "0.8.9"
+# typed async Docker Engine API (ADR 0002). Alt: shelling out to the docker CLI
+bollard = "0.22.0"
+# zero-copy file/stdin bodies shared with axum and bollard
+bytes = "1.12.2"
+# CLI flags with ASBX_* env fallbacks. Alt: hand-rolled env parsing
+clap = { version = "4.6.10", features = ["derive", "env"] }
+# StreamExt over bollard's exec output stream
+futures-util = "0.3.34"
+# request/response (de)serialisation
+serde = { version = "1.0.230", features = ["derive"] }
+# JSON bodies
+serde_json = "1.0.157"
+# typed error enum with stable codes
+thiserror = "2.0.21"
+# async runtime (timers, unix sockets, signals)
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "time", "sync", "fs"] }
+# structured logging
+tracing = "0.1.44"
+# JSON log output
+tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
+# random sandbox and exec ids
+uuid = { version = "1.29.3", features = ["v4"] }
+
+[dev-dependencies]
+# read response bodies in router tests
+http-body-util = "0.1.5"
+# temporary socket dirs in tests
+tempfile = "3.27.0"
+# Router::oneshot in tests (no network needed)
+tower = { version = "0.5.3", features = ["util"] }

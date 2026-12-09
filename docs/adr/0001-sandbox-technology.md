@@ -1,6 +1,6 @@
 # 0001. Sandbox technology and the backend trait
 
-Status: proposed
+Status: accepted
 Date: 2026-12-08
 
 ## Context

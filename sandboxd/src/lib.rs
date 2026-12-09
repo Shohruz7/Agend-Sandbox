@@ -1,6 +1,16 @@
-//! sandboxd: creates, pools, snapshots, limits and reaps isolated sandboxes.
+//! sandboxd: creates, limits and destroys isolated sandboxes over a small HTTP API.
 //!
-//! Scaffold only. M1 (`docs/tasks/M1.md`) builds the API and the Docker backend.
+//! M1 scope: Docker backend (runc), exec with timeouts/OOM/output caps, confined file API,
+//! idempotent create. Pools, snapshots and the lease reaper arrive in M3.
+
+pub mod api;
+pub mod backend;
+pub mod config;
+pub mod error;
+pub mod limits;
+pub mod output;
+pub mod paths;
+pub mod state;
 
 /// Label put on every container sandboxd manages, used by the reaper and by tests
 /// to prove nothing leaked (SPEC §6.5).
