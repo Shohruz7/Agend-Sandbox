@@ -9,7 +9,7 @@
 - **runc OOM on a very busy host:** Docker's event buffer is finite, so an OOM event can be missed and the death reported as `backend_error`. runc is dev-only.
 
 - **Host canary on the dev setup:** the committed escape results ran Docker in a VM, so the host canary is recorded as not meaningful there (`canary_same_host: false`). The nightly run on GitHub's runner covers the same-host case.
-- **`nightly.yml` has not run yet.** Trigger it once by hand after the push (`gh workflow run nightly.yml`).
+- **`nightly.yml` first runs on PR #2** (it triggers on PRs that change it). Its schedule and manual dispatch start working after the merge. Once a nightly report exists, cite it in E5 for the same-host canary.
 - **No kernel exploits in the suite.** The suite shows the configuration holds. It doesn't try kernel exploits, which is the gap between runc and gVisor.
 
 ## For later milestones

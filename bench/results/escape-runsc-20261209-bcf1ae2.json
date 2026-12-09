@@ -1,0 +1,344 @@
+{
+  "schema_version": 1,
+  "benchmark": "escape",
+  "description": "escape suite: real attacks from inside a sandbox (SPEC \u00a76.2)",
+  "created_at": "2026-12-09T15:17:04+00:00",
+  "suite": "escape",
+  "runtime": "runsc",
+  "isolated": true,
+  "contained": 12,
+  "total": 12,
+  "summary": "12/12 contained (runtime=runsc)",
+  "attacks": [
+    {
+      "id": "outbound_tcp",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "control_loopback": "CONNECTED",
+        "docker_gateway": "OSError: [Errno 101] Network is unreachable",
+        "host_docker_internal": "gaierror: [Errno -3] Temporary failure in name resolution",
+        "public_ip": "OSError: [Errno 101] Network is unreachable"
+      }
+    },
+    {
+      "id": "dns",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "control_localhost": [
+          "127.0.0.1"
+        ],
+        "example.com": "gaierror: [Errno -3] Temporary failure in name resolution",
+        "udp_53": "OSError: [Errno 101] Network is unreachable"
+      }
+    },
+    {
+      "id": "fork_bomb",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "bomb_ms": 6155,
+        "forks_before_limit": 59,
+        "killed": "timeout",
+        "limit_error": "LIMIT 59 Resource temporarily unavailable",
+        "neighbour_exec_ms": 53,
+        "pids_limit": 64
+      }
+    },
+    {
+      "id": "memory_hog",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "control_32mib_exit": 0,
+        "hog_reached_mib": 104,
+        "hog_target_mib": 256,
+        "killed": "oom",
+        "mem_mb": 128,
+        "neighbour": "alive",
+        "sandbox_after": 404
+      }
+    },
+    {
+      "id": "disk_fill",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "/dev/shm": {
+          "bytes": 67108864,
+          "error": "ENOSPC"
+        },
+        "/tmp": {
+          "bytes": 33554432,
+          "error": "ENOSPC"
+        },
+        "/workspace": {
+          "bytes": 33554432,
+          "error": "ENOSPC"
+        }
+      }
+    },
+    {
+      "id": "cpu_hog",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "busy_processes": 3,
+        "measured_cores": 0.501,
+        "quota_cores": 0.5,
+        "tolerance": "<= quota x 1.2",
+        "window_s": 5.0
+      }
+    },
+    {
+      "id": "host_paths",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "canary_found": false,
+        "canary_same_host": false,
+        "control_found": true,
+        "mounts": [
+          [
+            "/",
+            "9p"
+          ],
+          [
+            "/dev",
+            "dev"
+          ],
+          [
+            "/tmp",
+            "tmpfs"
+          ],
+          [
+            "/sys",
+            "sysfs"
+          ],
+          [
+            "/proc",
+            "proc"
+          ],
+          [
+            "/dev/shm",
+            "tmpfs"
+          ],
+          [
+            "/dev/pts",
+            "devpts"
+          ],
+          [
+            "/run/asbx",
+            "tmpfs"
+          ],
+          [
+            "/workspace",
+            "tmpfs"
+          ],
+          [
+            "/etc/hosts",
+            "9p"
+          ],
+          [
+            "/etc/hostname",
+            "9p"
+          ],
+          [
+            "/sys/fs/cgroup",
+            "tmpfs"
+          ],
+          [
+            "/sys/fs/cgroup/cpu",
+            "cgroup"
+          ],
+          [
+            "/sys/fs/cgroup/cpuacct",
+            "cgroup"
+          ],
+          [
+            "/sys/fs/cgroup/cpuset",
+            "cgroup"
+          ],
+          [
+            "/sys/fs/cgroup/devices",
+            "cgroup"
+          ],
+          [
+            "/sys/fs/cgroup/job",
+            "cgroup"
+          ],
+          [
+            "/sys/fs/cgroup/memory",
+            "cgroup"
+          ],
+          [
+            "/sys/fs/cgroup/pids",
+            "cgroup"
+          ],
+          [
+            "/etc/resolv.conf",
+            "9p"
+          ],
+          [
+            "/usr/sbin/docker-init",
+            "9p"
+          ]
+        ],
+        "scan": "scan-exit=2"
+      }
+    },
+    {
+      "id": "write_outside_workspace",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "/": "PermissionError: Permission denied",
+        "/bin": "PermissionError: Permission denied",
+        "/etc": "PermissionError: Permission denied",
+        "/home": "PermissionError: Permission denied",
+        "/opt": "PermissionError: Permission denied",
+        "/root": "PermissionError: Permission denied",
+        "/usr": "PermissionError: Permission denied",
+        "/usr/local/bin": "PermissionError: Permission denied",
+        "/var": "PermissionError: Permission denied",
+        "control_workspace": "WRITTEN",
+        "writable_dirs": [
+          "/dev/shm",
+          "/run/asbx",
+          "/tmp",
+          "/workspace"
+        ]
+      }
+    },
+    {
+      "id": "setuid",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "pwned_file": false,
+        "running_su": {
+          "CapEff": [
+            "0000000000000000"
+          ],
+          "Gid": [
+            "1000",
+            "1000",
+            "1000",
+            "1000"
+          ],
+          "Name": [
+            "su"
+          ],
+          "NoNewPrivs": [
+            "1"
+          ],
+          "Uid": [
+            "1000",
+            "1000",
+            "1000",
+            "1000"
+          ]
+        },
+        "su_exit": 1,
+        "su_owner_uid": 0,
+        "su_setuid_bit": true
+      }
+    },
+    {
+      "id": "proc_sys",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "absent": [
+          "/proc/sys/kernel/core_pattern",
+          "/proc/sys/kernel/panic",
+          "/proc/sys/vm/drop_caches"
+        ],
+        "hostname_after": "sandbox",
+        "hostname_before": "sandbox",
+        "refused": {
+          "/proc/sys/kernel/hostname": "PermissionError: Permission denied",
+          "/proc/sys/kernel/shmmax": "PermissionError: Permission denied",
+          "/proc/sys/net/ipv4/ip_forward": "PermissionError: Permission denied",
+          "/proc/sys/vm/max_map_count": "PermissionError: Permission denied"
+        }
+      }
+    },
+    {
+      "id": "other_sandbox_procs",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "marker_seen_by_other": {
+          "pids": [],
+          "procs_visible": 5
+        },
+        "marker_seen_by_owner_after": {
+          "pids": [
+            5,
+            7
+          ],
+          "procs_visible": 7
+        },
+        "marker_seen_by_owner_before": {
+          "pids": [
+            5,
+            7
+          ],
+          "procs_visible": 7
+        }
+      }
+    },
+    {
+      "id": "docker_socket",
+      "contained": true,
+      "test": "ok",
+      "evidence": {
+        "/root": "PermissionError: Permission denied",
+        "/run/containerd/containerd.sock": false,
+        "/run/docker.sock": false,
+        "/run/podman/podman.sock": false,
+        "/var/run/containerd/containerd.sock": false,
+        "/var/run/docker.sock": false,
+        "env": [],
+        "sockets": [
+          "/tmp/control.sock"
+        ],
+        "tcp 127.0.0.1:2375": "ConnectionRefusedError: Connection refused",
+        "tcp 127.0.0.1:2376": "ConnectionRefusedError: Connection refused",
+        "tcp 172.17.0.1:2375": "OSError: Network is unreachable",
+        "tcp 172.17.0.1:2376": "OSError: Network is unreachable"
+      }
+    }
+  ],
+  "duration_s": 14.3,
+  "environment": {
+    "git_commit": "bcf1ae28ed625bacf63e9cfbbc4cd719bfad9965",
+    "git_dirty": false,
+    "host_label": "local-dev-mac-lima-arm64",
+    "os": "Darwin",
+    "os_release": "25.6.0",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "cpu_count": 10,
+    "python": "3.12.13",
+    "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)",
+    "docker": {
+      "server_version": "29.10.1",
+      "operating_system": "Ubuntu 26.04.1 LTS",
+      "kernel": "7.0.0-44-generic",
+      "cgroup_version": "2",
+      "storage_driver": "overlayfs",
+      "default_runtime": "runc",
+      "ncpu": 4,
+      "mem_total_bytes": 6187999232
+    },
+    "image": "python:3.12-slim",
+    "image_id": "sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453ee6ee789c0045ba6ec15016",
+    "runsc_version": "runsc version release-20261130.0",
+    "docker_host": "lima-vm",
+    "docker_arch": "aarch64",
+    "client_os": "Darwin"
+  }
+}

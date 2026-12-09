@@ -52,7 +52,7 @@
 **Spike before the suite (both runtimes):**
 - `su` is setuid-root in the image. Run as uid 1000 it starts, but stays at uid 1000 (`NoNewPrivs 1`).
 - Writable directories: `/workspace`, `/tmp`, `/run/asbx`, `/dev/shm` (+ `/dev/mqueue` on runc).
-- `/proc/sys` writes fail: EROFS on runc, EACCES on gVisor.
+- `/proc/sys` writes fail: EROFS on runc. On gVisor, existing sysctls give EACCES, and some (`core_pattern`, `panic`, `drop_caches`) don't exist at all.
 - No sockets in the sandbox.
 - Docker's stats hold a 4-process hog to `--cpus`.
 
@@ -72,4 +72,23 @@
 |---|---|
 | Under gVisor, a persistent fork bomb's timeout kill failed: Docker put "OCI runtime exec failed … try again" on the exec's stdout, and the kill classifier only treated exit 128 as "can't start" when stdout was empty | `classify_kill()` (pure, unit-tested) also recognises the runtime's error on stdout |
 | Flaky gVisor OOM tests (3 of 6 runs): M2a's liveness probe went through the exec setup path, which removes a stopped sandbox, so the OOM exit code was gone before it was read | The probe talks to Docker directly and never removes anything (8/8 runs green afterwards) |
+
+## Review fixes (M2b)
+| Finding | Fix |
+|---|---|
+| `other_sandbox_procs` could pass if the marker had already exited | The marker lives 120 s; B must see it before and after A's scan |
+| `host_paths` could pass on a partial scan | The scan must finish: an end marker is required, and the exec must be neither killed nor truncated |
+| The mount allowlist accepted anything under `/proc`, `/dev` or `/sys` | Rules check both the mount point and the filesystem type; a unit test rejects host binds anywhere |
+| `memory_hog` relied on the SIGKILL-counts-as-OOM rule under gVisor | The hog grows in 8 MiB steps and must stop at or below the limit |
+| CPU window used client wall time | Docker's own formula, with host CPU time as the window |
+| `/proc/sys` row overstated gVisor | Sysctls that exist on both runtimes must be refused; absent ones are recorded as absent |
+| Evidence lines could interleave | One `write(2)` per record; the report treats torn or foreign lines as missing evidence |
+| Nightly artifact could include the committed results | Report goes to `$RUNNER_TEMP`; only that file is uploaded; missing file fails the job |
+| Nightly can't be dispatched before merge | It also runs on PRs that change it or the report script |
+| No suite timeout | 20 min; on timeout the report records what finished |
+| `bench/` not linted | `make lint` runs ruff and `mypy --strict` on it |
+
+**Accepted as is:**
+- **Both CI jobs run the escape suite twice,** once in `make test` and once in `make escape` for the summary line. That costs about 15 s per job.
+- **`find` can't enter mode-0700 directories,** so a socket hidden there wouldn't show up. The agent can't enter them either; the test asserts `/root` isn't listable.
 

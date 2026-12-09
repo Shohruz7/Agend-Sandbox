@@ -52,7 +52,7 @@ Running `cargo run -p sandboxd` on the Mac with no flags exits with "runtime \"r
 
 ## Numbers
 - **Tests:**
-  - 106 Rust (70 unit, 24 Docker integration, 12 escape) and 32 Python (24 orchestrator unit, 3 round trip, 5 escape-report unit).
+  - 107 Rust (70 unit, 24 Docker integration, 12 escape attacks + 1 mount-rule unit test) and 34 Python (24 orchestrator unit, 3 round trip, 7 escape-report unit).
   - All pass under runc (Docker Desktop) and under runsc (Lima VM, arm64). Under runsc, the "refuses to start without gVisor" test skips, since gVisor is installed there.
   - 0 leaked containers on either.
 - No performance numbers in M2. gVisor start and exec overhead are E3 rows measured on the bench host (M3/M10).
