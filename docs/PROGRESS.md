@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md) (approved 2026-12-08). Session M2a first. Branch `task/M2-isolation`, stacked on M1 until PR #1 merges.
+**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md). M2a (gVisor as the default) is done locally and waiting for its first CI run; M2b (escape suite) is next. Branch `task/M2-isolation`. Details: [docs/progress/M2-isolation/](progress/M2-isolation/README.md)
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -11,9 +11,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 
 ## Next
-1. Merge PR #1 (M1). CI is green: 82 Rust + 26 Python tests on GitHub's runner
-2. `/milestone M2`, starting with M2a: ADR 0010, the Lima gVisor VM, gVisor on hosted runners, runsc as the default, the M1 suite under gVisor
-3. M2b: escape suite (12 attacks), `make escape-report`, `nightly.yml`, E5 docs
+1. Push `task/M2-isolation`; open a draft PR; check the first `test-gvisor` CI run (does gVisor work on hosted runners?)
+2. M2b: escape suite (12 attacks) under runc and runsc, `make escape` / `make escape-report`, `nightly.yml`, E5 docs
+3. Then `/wrap` M2 and the M2 PR
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -24,6 +24,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | Exec wrapper: backgrounded `setsid` + `wait`, group kill via pidfile on a private tmpfs; OOM via a per-exec cgroup `oom_kill` delta | M1 [decisions](progress/M1-sandboxd-core/decisions.md) |
 | 2026-12-08 | gVisor environments: Lima VM on the Mac for dev, GitHub hosted runners for CI and nightly, EC2 bench host deferred to M8/M10. If hosted runners can't run gVisor, decide then | [M2 task](tasks/M2.md) |
 | 2026-12-09 | ADR 0002 amended to match the implementation (image ENV, cwd, kill failure, keeper, client keys) | [0002](adr/0002-sandboxd-api.md) |
+| 2026-12-09 | No network ever in agent sandboxes (`network_mode=none`, loopback only); changes need a new ADR | [0010](adr/0010-network-policy.md) |
+| 2026-12-09 | gVisor is the default; refuse to start without it; pinned release `20261130.0` | [0001](adr/0001-sandbox-technology.md) amendment |
+| 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
 - Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)

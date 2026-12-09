@@ -42,6 +42,16 @@ The deciding reasons:
 ### The `Backend` trait boundary
 The trait speaks in sandbox terms, not Docker terms: `create(spec) -> SandboxInfo`, `exec(id, ExecSpec) -> ExecResult`, `read_file` / `write_file`, `destroy(id)` (idempotent) and `ping()`. Later milestones add `snapshot`, `restore`, `pause` / `unpause` (pool) and `list_managed` (reconciliation). HTTP handlers, the pool, leases and limits validation never touch bollard types directly. That is what keeps Firecracker a backend swap instead of a rewrite.
 
+### Amendment 2026-12-09 (M2: gVisor is the default)
+Carries out the decision above; nothing reversed.
+- **Default runtime is `runsc`.** sandboxd checks at startup that Docker has the configured runtime registered and refuses to start if it doesn't. `create` checks the same thing if Docker was down at startup. There is **no fallback**: runc only with an explicit `--runtime runc` (or `ASBX_RUNTIME=runc`), which keeps its NOT ISOLATED warning.
+- **gVisor version:** `release-20261130.0`, pinned with both architectures' SHA-512 values in `dev/gvisor/install-runsc.sh`. That one script installs it everywhere.
+- **Where gVisor runs:**
+  - on the Mac: a Lima VM (`dev/lima/gvisor.yaml`, `make vm-up`, no host folders mounted). sandboxd and the tests stay on the Mac and talk to the VM's Docker (`RUNTIME=runsc make test`).
+  - in CI: the hosted runner (`test-gvisor` job).
+  - the bench host from M8/M10 (SPEC §8.1).
+- **Limits translate per runtime.** gVisor needs its own process limit; see the ADR 0002 M2 amendment.
+
 ## Consequences
 - Easier: one code path for dev and prod; the official images run as-is; E3 can compare runc vs. gVisor by changing one flag.
 - Harder: everything we rely on inside the sandbox (process-group kill, cgroup OOM counters, tmpfs mount options) must be verified under **both** runtimes. M2 re-runs the M1 integration tests and the escape suite under runsc.
