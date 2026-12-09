@@ -39,6 +39,16 @@ Caller labels are namespaced as `asbx.user.<key>`, so callers can't spoof `asbx.
 - **Startup reconciliation:** before serving requests, sandboxd lists every container with `asbx.managed=true` and destroys **all** of them, since a freshly started daemon has an empty live table by definition. Counted as `asbx_reaped_total{reason="orphan"}`. The orchestrator treats the resulting `not_found` as "restart the step from the last snapshot" (SPEC §11).
 - **Vanished containers:** if Docker reports a sandbox gone, the daemon drops it from the table and returns `not_found`.
 
+### Amendment 2026-12-09 (M3: instance scoping, pool, capacity, volumes) — proposed
+The SPEC's rule (§6.5) stands: at startup sandboxd destroys every managed sandbox that isn't in its live table, and a fresh daemon's table is empty. This amendment narrows *whose* sandboxes that means, and covers what M3 adds.
+- **Instance scoping.** Every container and volume also carries `asbx.instance=<name>` (config, default `default`). Reconciliation and the reaper only touch their own instance; nothing without `asbx.managed=true` and the matching instance is ever touched.
+  - Why: tests and benches start many daemons against one Docker. Without this, each daemon's startup would destroy the others' sandboxes.
+  - Tests use a unique instance each. Production runs one daemon per host with the default.
+- **Pool entries** are owned by the daemon, not a client: they carry `asbx.pool=<key>` and no lease until claimed. On claim the lease starts and the caller's labels go into the live table only, because Docker labels can't change. A graceful shutdown drains the pools; after a crash, reconciliation removes them like any other sandbox.
+- **Capacity.** `max_sandboxes` and `max_mem_mb` count claimed sandboxes and pool entries. Before refusing a create (`capacity`), sandboxd destroys an idle pool entry of another pool key if that makes room.
+- **Workspace volumes** (ADR 0005) carry the same labels as their container, are removed with it, and are part of reconciliation and every leak check. Reconciliation removes containers first, then volumes.
+- **Reaping during an exec.** The reaper destroys through the normal `destroy`, so a running exec gets `backend_error` "destroyed while this command was running" (ADR 0002, M2 amendment), and later calls get `not_found`. Only `POST /lease` renews a lease; a running exec doesn't.
+
 ## Consequences
 - Easier: no leak path survives a crash of any single component; the chaos benchmark's "zero containers with the managed label" check is meaningful; tests can scope leak checks by an `asbx.user.test` label.
 - Harder: a long-running step must heartbeat (the orchestrator renews leases in the background); a slow or paused orchestrator loses its sandbox once the TTL passes, which turns into a step restart, never a leak.
