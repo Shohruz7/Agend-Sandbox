@@ -33,6 +33,9 @@ REPO = Path(__file__).resolve().parents[2]
 BINARY = REPO / "target" / "debug" / "sandboxd"
 IMAGE = os.environ.get("ASBX_TEST_IMAGE", "python:3.12-slim")
 FAKE_KEY = "sk-asbx-test-must-never-reach-a-sandbox"
+# Runtime under test (`make test RUNTIME=...`); passed to sandboxd explicitly, since its own
+# default is runsc.
+RUNTIME = os.environ.get("ASBX_TEST_RUNTIME", "runc")
 
 
 def _skip_or_fail(reason: str) -> None:
@@ -45,6 +48,16 @@ def _docker_ok() -> bool:
     if shutil.which("docker") is None:
         return False
     return subprocess.run(["docker", "info"], capture_output=True, check=False).returncode == 0
+
+
+def _docker_runtimes() -> str:
+    out = subprocess.run(
+        ["docker", "info", "--format", "{{json .Runtimes}}"],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    return out.stdout
 
 
 def _leftover(label: str) -> list[str]:
@@ -79,6 +92,7 @@ def socket_path() -> Iterator[str]:
         "ASBX_LISTEN": f"unix://{sock}",
         "ASBX_FAKE_API_KEY": FAKE_KEY,
         "ASBX_LOG": "warn",
+        "ASBX_RUNTIME": RUNTIME,
     }
     proc = subprocess.Popen([str(BINARY)], env=env)
     try:
@@ -103,7 +117,9 @@ def test_sync_round_trip(socket_path: str) -> None:
     label = uuid.uuid4().hex
     with SandboxdClient(socket_path) as c:
         health = c.health()
-        assert health.status == "ok" and health.runtime == "runc" and not health.isolated
+        assert health.status == "ok" and health.runtime == RUNTIME
+        assert health.isolated == (RUNTIME == "runsc")
+        assert health.runtime_available
 
         info = c.create(
             IMAGE, limits=Limits(mem_mb=256), labels={"test": label}, idempotency_key=f"rt-{label}"
@@ -156,3 +172,26 @@ def test_async_round_trip(socket_path: str) -> None:
 
     asyncio.run(run())
     assert _leftover(label) == []
+
+
+def test_refuses_to_start_on_a_runtime_docker_lacks() -> None:
+    """No silent fallback (ADR 0001): without gVisor installed, the default runtime fails fast."""
+    if not BINARY.exists():
+        _skip_or_fail(f"{BINARY} not built (run `cargo build -p sandboxd`)")
+    if not _docker_ok():
+        _skip_or_fail("Docker is unavailable")
+    if '"runsc"' in _docker_runtimes():
+        pytest.skip("runsc is registered here; the refusal path needs a Docker without it")
+    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
+    try:
+        env = {k: v for k, v in os.environ.items() if k != "ASBX_RUNTIME"}
+        env |= {"ASBX_LISTEN": f"unix://{tmp}/sd.sock", "ASBX_LOG": "error"}
+        proc = subprocess.run(
+            [str(BINARY)], env=env, capture_output=True, text=True, timeout=30, check=False
+        )
+        assert proc.returncode != 0
+        logs = proc.stdout + proc.stderr  # JSON logs go to stdout
+        assert '\\"runsc\\" is not registered with Docker' in logs, logs
+        assert not os.path.exists(f"{tmp}/sd.sock"), "must exit before listening"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

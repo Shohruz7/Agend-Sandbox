@@ -38,7 +38,15 @@ async fn run(cfg: Config) -> Result<(), String> {
 
     let backend = DockerBackend::connect(cfg.clone()).map_err(|e| e.to_string())?;
     match backend.ping().await {
-        Ok(()) => tracing::info!("docker reachable"),
+        Ok(()) => {
+            // Refuse to start on a runtime Docker doesn't have: never a silent downgrade.
+            backend.check_runtime().await.map_err(|e| e.to_string())?;
+            tracing::info!(
+                runtime = cfg.runtime.as_str(),
+                "docker reachable, runtime available"
+            );
+        }
+        // Started before Docker: create re-checks the runtime once Docker is up.
         Err(e) => tracing::warn!(error = %e, "docker not reachable yet; /health reports degraded"),
     }
     let state = Arc::new(AppState::new(Arc::new(backend), cfg.clone()));

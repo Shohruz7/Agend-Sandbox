@@ -91,6 +91,9 @@ class Health:
     runtime: str
     isolated: bool
     docker: str
+    # False when Docker doesn't have the configured runtime (e.g. gVisor not installed):
+    # every create would then fail with backend_error.
+    runtime_available: bool
 
     @classmethod
     def from_json(cls, data: object) -> Health:
@@ -101,6 +104,7 @@ class Health:
             runtime=_str(d, "runtime"),
             isolated=_bool(d, "isolated"),
             docker=_str(d, "docker"),
+            runtime_available=_bool(d, "runtime_available"),
         )
 
 

@@ -5,10 +5,10 @@
 
 use std::collections::HashMap;
 
-use bollard::models::HostConfig;
+use bollard::models::{HostConfig, ResourcesUlimits};
 use serde::{Deserialize, Serialize};
 
-use crate::config::Config;
+use crate::config::{Config, Runtime};
 use crate::error::{Error, Result};
 
 /// Mount point of the writable workspace inside every sandbox.
@@ -96,6 +96,37 @@ impl LimitsRequest {
 }
 
 const MIB: i64 = 1024 * 1024;
+/// `/dev/shm` size. Python `multiprocessing` needs a writable `/dev/shm`, so it stays, but its
+/// size is pinned here (Docker's default, 64 MiB) rather than left to the daemon's config.
+pub const SHM_BYTES: i64 = 64 * MIB;
+
+/// gVisor's own host threads (an idle sandbox uses ~33) plus ~3 per sandbox process,
+/// measured in the M2 spike (docs/progress/M2-isolation/decisions.md), with headroom.
+const GVISOR_HOST_PIDS_BASE: i64 = 128;
+const GVISOR_HOST_PIDS_PER_PROCESS: i64 = 4;
+
+/// How the `pids` limit is enforced for each runtime.
+///
+/// - runc: the container's pids cgroup counts sandbox processes directly.
+/// - runsc: the host pids cgroup counts gVisor's own threads, and gVisor doesn't apply it
+///   inside, so hitting it crashes the sandbox. The sandbox's process limit is instead
+///   `RLIMIT_NPROC`, which gVisor's kernel enforces per sandbox ("Cannot fork"), and the
+///   host limit becomes a generous budget for gVisor itself. Never `nproc` under runc: there
+///   it counts every uid-1000 process on the host, across all sandboxes.
+fn process_limits(pids: u64, runtime: Runtime) -> (i64, Option<Vec<ResourcesUlimits>>) {
+    let pids = pids as i64;
+    match runtime {
+        Runtime::Runc => (pids, None),
+        Runtime::Runsc => (
+            GVISOR_HOST_PIDS_BASE + GVISOR_HOST_PIDS_PER_PROCESS * pids,
+            Some(vec![ResourcesUlimits {
+                name: Some("nproc".into()),
+                soft: Some(pids),
+                hard: Some(pids),
+            }]),
+        ),
+    }
+}
 
 /// Translate limits into a hardened Docker host config. Applies to every runtime:
 /// non-root is set on the container itself; everything else is here.
@@ -122,12 +153,14 @@ pub fn host_config(l: &Limits, cfg: &Config) -> HostConfig {
             format!("rw,nosuid,nodev,noexec,size={CONTROL_DIR_SIZE},uid={uid},gid={gid},mode=0700"),
         ),
     ]);
+    let (pids_limit, ulimits) = process_limits(l.pids, cfg.runtime);
     HostConfig {
         nano_cpus: Some((l.cpus * 1e9).round() as i64),
         memory: Some(mem),
         // swap == memory means no swap: the memory limit is real.
         memory_swap: Some(mem),
-        pids_limit: Some(l.pids as i64),
+        pids_limit: Some(pids_limit),
+        ulimits,
         cap_drop: Some(vec!["ALL".into()]),
         security_opt: Some(vec!["no-new-privileges:true".into()]),
         readonly_rootfs: Some(true),
@@ -137,6 +170,7 @@ pub fn host_config(l: &Limits, cfg: &Config) -> HostConfig {
         init: Some(true),
         runtime: Some(cfg.runtime.as_str().into()),
         tmpfs: Some(tmpfs),
+        shm_size: Some(SHM_BYTES),
         // No binds, no volumes, no devices: the only writable places are the tmpfs mounts.
         binds: None,
         mounts: None,
@@ -148,7 +182,6 @@ pub fn host_config(l: &Limits, cfg: &Config) -> HostConfig {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::config::Runtime;
 
     fn limits() -> Limits {
         Limits {
@@ -232,7 +265,11 @@ mod tests {
 
     #[test]
     fn host_config_sets_every_limit() {
-        let hc = host_config(&limits(), &Config::default());
+        let cfg = Config {
+            runtime: Runtime::Runc,
+            ..Config::default()
+        };
+        let hc = host_config(&limits(), &cfg);
         assert_eq!(hc.nano_cpus, Some(1_500_000_000));
         assert_eq!(hc.memory, Some(512 * MIB));
         assert_eq!(
@@ -240,6 +277,31 @@ mod tests {
             "swap must equal memory (no swap)"
         );
         assert_eq!(hc.pids_limit, Some(128));
+    }
+
+    #[test]
+    fn runc_limits_pids_with_the_cgroup_only() {
+        let cfg = Config {
+            runtime: Runtime::Runc,
+            ..Config::default()
+        };
+        let hc = host_config(&limits(), &cfg);
+        assert_eq!(hc.pids_limit, Some(128));
+        assert_eq!(hc.ulimits, None, "nproc under runc would count host-wide");
+    }
+
+    #[test]
+    fn runsc_limits_processes_inside_gvisor_and_budgets_its_threads() {
+        let cfg = Config {
+            runtime: Runtime::Runsc,
+            ..Config::default()
+        };
+        let hc = host_config(&limits(), &cfg);
+        let u = hc.ulimits.expect("ulimits");
+        assert_eq!(u.len(), 1);
+        assert_eq!(u[0].name.as_deref(), Some("nproc"));
+        assert_eq!((u[0].soft, u[0].hard), (Some(128), Some(128)));
+        assert_eq!(hc.pids_limit, Some(128 + 4 * 128));
     }
 
     #[test]
@@ -252,6 +314,11 @@ mod tests {
             Some(vec!["no-new-privileges:true".to_string()])
         );
         assert_eq!(hc.readonly_rootfs, Some(true));
+        assert_eq!(
+            hc.shm_size,
+            Some(64 * 1024 * 1024),
+            "/dev/shm capped explicitly"
+        );
         assert_eq!(hc.network_mode.as_deref(), Some("none"));
         assert_eq!(hc.privileged, Some(false));
         assert_eq!(hc.init, Some(true));
@@ -277,7 +344,10 @@ mod tests {
 
     #[test]
     fn runtime_comes_from_config() {
-        let mut cfg = Config::default();
+        let mut cfg = Config {
+            runtime: Runtime::Runc,
+            ..Config::default()
+        };
         assert_eq!(
             host_config(&limits(), &cfg).runtime.as_deref(),
             Some("runc")

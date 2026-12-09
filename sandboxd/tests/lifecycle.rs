@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{code, image};
-use sandboxd::config::Config;
+use sandboxd::config::{Config, Runtime};
 use serde_json::json;
 
 #[tokio::test]
@@ -70,17 +70,76 @@ async fn hardening_flags_are_in_effect() {
     assert!(status.contains("CapPrm:\t0000000000000000"), "{status}");
     assert!(status.contains("NoNewPrivs:\t1"), "{status}");
 
-    let v = h
-        .run(
-            &id,
-            &[
-                "sh",
-                "-c",
-                "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max",
-            ],
-        )
-        .await;
-    assert_eq!(v["stdout"], format!("{}\n100\n", 128 * 1024 * 1024));
+    // Limits as the sandbox sees them. runc: the cgroup v2 files. gVisor: its own cgroupfs
+    // (v1 layout) for memory, and RLIMIT_NPROC for processes (decisions.md, M2 spike).
+    let (cmd, want) = match h.runtime {
+        Runtime::Runc => (
+            "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max",
+            format!("{}\n100\n", 128 * 1024 * 1024),
+        ),
+        Runtime::Runsc => (
+            "cat /sys/fs/cgroup/memory/memory.limit_in_bytes; \
+             python3 -c 'import resource; print(resource.getrlimit(resource.RLIMIT_NPROC)[0])'",
+            format!("{}\n100\n", 128 * 1024 * 1024),
+        ),
+    };
+    let v = h.run(&id, &["sh", "-c", cmd]).await;
+    assert_eq!(v["stdout"], want, "{v}");
+
+    // The same flags read back from Docker, for every runtime (SPEC §6.2).
+    let hc = h
+        .docker
+        .inspect_container(&id, None)
+        .await
+        .expect("inspect")
+        .host_config
+        .expect("host config");
+    assert_eq!(hc.runtime.as_deref(), Some(h.runtime.as_str()));
+    assert_eq!(hc.cap_drop, Some(vec!["ALL".to_string()]));
+    assert!(
+        hc.cap_add.unwrap_or_default().is_empty(),
+        "no capabilities added"
+    );
+    let sec = hc.security_opt.unwrap_or_default();
+    assert!(
+        sec.iter().any(|o| o.starts_with("no-new-privileges")),
+        "{sec:?}"
+    );
+    assert!(
+        !sec.iter().any(|o| o.contains("unconfined")),
+        "seccomp/AppArmor must not be disabled: {sec:?}"
+    );
+    assert_eq!(hc.readonly_rootfs, Some(true));
+    assert_eq!(hc.network_mode.as_deref(), Some("none"));
+    assert_eq!(hc.privileged, Some(false));
+    assert_eq!(hc.memory, Some(128 * 1024 * 1024));
+    assert_eq!(hc.memory_swap, hc.memory, "no swap");
+    assert_eq!(hc.shm_size, Some(64 * 1024 * 1024), "/dev/shm capped");
+    assert!(hc.nano_cpus.unwrap_or(0) > 0, "cpu limit set");
+    // Process limit per runtime (ADR 0002 M2 amendment). Under runc, never an nproc ulimit:
+    // it would count uid 1000's processes across every sandbox on the host.
+    let nproc: Vec<(Option<String>, Option<i64>, Option<i64>)> = hc
+        .ulimits
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| (u.name, u.soft, u.hard))
+        .collect();
+    match h.runtime {
+        Runtime::Runc => {
+            assert_eq!(hc.pids_limit, Some(100));
+            assert!(nproc.is_empty(), "no ulimits under runc: {nproc:?}");
+        }
+        Runtime::Runsc => {
+            assert_eq!(hc.pids_limit, Some(128 + 4 * 100));
+            assert_eq!(nproc, [(Some("nproc".into()), Some(100), Some(100))]);
+        }
+    }
+    assert!(hc.binds.unwrap_or_default().is_empty(), "no host mounts");
+    assert!(hc.mounts.unwrap_or_default().is_empty(), "no volumes");
+    assert!(hc.devices.unwrap_or_default().is_empty(), "no devices");
+    let mut tmpfs: Vec<String> = hc.tmpfs.unwrap_or_default().into_keys().collect();
+    tmpfs.sort();
+    assert_eq!(tmpfs, ["/run/asbx", "/tmp", "/workspace"]);
 
     let v = h
         .run(
@@ -111,7 +170,7 @@ async fn hardening_flags_are_in_effect() {
     let labels = info.config.and_then(|c| c.labels).expect("labels");
     assert_eq!(labels["asbx.managed"], "true");
     assert_eq!(labels["asbx.ttl_s"], "120");
-    assert_eq!(labels["asbx.runtime"], "runc");
+    assert_eq!(labels["asbx.runtime"], h.runtime.as_str());
     assert!(labels["asbx.expires_at"].parse::<u64>().is_ok());
     assert_eq!(labels["asbx.user.test"], h.test_label);
 
@@ -261,7 +320,7 @@ async fn docker_unreachable_is_backend_error() {
     // A socket path that doesn't exist at all fails when the client is built.
     let missing = Config {
         docker_host: Some("unix:///nonexistent/asbx-test/docker.sock".into()),
-        ..Config::default()
+        ..common::test_config()
     };
     let err = sandboxd::backend::docker::DockerBackend::connect(Arc::new(missing))
         .err()
@@ -273,7 +332,7 @@ async fn docker_unreachable_is_backend_error() {
     drop(std::os::unix::net::UnixListener::bind(&sock).expect("bind"));
     let cfg = Config {
         docker_host: Some(format!("unix://{}", sock.display())),
-        ..Config::default()
+        ..common::test_config()
     };
     let cfg = Arc::new(cfg);
     let backend = sandboxd::backend::docker::DockerBackend::connect(cfg.clone()).expect("client");
@@ -285,6 +344,7 @@ async fn docker_unreachable_is_backend_error() {
         app,
         docker: h.docker.clone(),
         test_label: h.test_label.clone(),
+        runtime: h.runtime,
     };
     let (s, v) = bad.create_raw(json!({"image": image()}), None).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
@@ -303,6 +363,124 @@ async fn docker_unreachable_is_backend_error() {
     h.assert_no_leaks().await;
 }
 
+/// Pids of the keeper's `sleep` (the only `sleep 2147483647` in the sandbox).
+const KEEPER_SLEEP: &str = r#"for p in /proc/[0-9]*; do c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null); [ "$c" = "sleep 2147483647 " ] && echo "${p#/proc/}"; done; true"#;
+
+async fn keeper_sleep(h: &common::Harness, id: &str) -> String {
+    let v = h.run(id, &["sh", "-c", KEEPER_SLEEP]).await;
+    v["stdout"].as_str().unwrap_or("").trim().to_string()
+}
+
+#[tokio::test]
+async fn keeper_restarts_its_sleep_and_usr1_kills_running_execs() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    // SIGKILL on the keeper's sleep: the keeper starts a new one and the sandbox lives on.
+    let before = keeper_sleep(&h, &id).await;
+    assert!(!before.is_empty(), "keeper sleep not found");
+    h.run(&id, &["sh", "-c", &format!("kill -9 {before}")])
+        .await;
+    let mut after = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        after = keeper_sleep(&h, &id).await;
+        if !after.is_empty() && after != before {
+            break;
+        }
+    }
+    assert!(
+        !after.is_empty() && after != before,
+        "sleep not restarted ({before} → {after})"
+    );
+
+    // USR1 with no exec registered: the trap's glob matches nothing; the sandbox lives on.
+    let usr1 = bollard::query_parameters::KillContainerOptionsBuilder::default()
+        .signal("USR1")
+        .build();
+    h.docker
+        .kill_container(&id, Some(usr1.clone()))
+        .await
+        .expect("USR1");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n");
+    assert_eq!(keeper_sleep(&h, &id).await, after, "sleep ignores USR1");
+
+    // USR1 during a long exec: the keeper kills its group at once (exit 137, not a timeout),
+    // and the sandbox keeps working.
+    let t0 = std::time::Instant::now();
+    let ((s, v), ()) = tokio::join!(
+        h.exec(&id, json!({"cmd": ["sleep", "30"], "timeout_s": 60})),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            h.docker
+                .kill_container(&id, Some(usr1.clone()))
+                .await
+                .expect("USR1");
+        }
+    );
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["exit_code"], 137, "{v}");
+    assert_eq!(v["killed"], serde_json::Value::Null, "{v}");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t0.elapsed()
+    );
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n");
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+/// A sandbox that dies during an exec for a reason other than SIGKILL is reported as
+/// backend_error on both runtimes (never as OOM), then removed.
+#[tokio::test]
+async fn non_sigkill_death_during_exec_is_a_backend_error() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+    // SIGALRM to the keeper (not trapped) ends it, and docker-init exits 128+14.
+    let (s, v) = h
+        .exec(
+            &id,
+            json!({"cmd": ["sh", "-c", "kill -ALRM $(cat /proc/1/task/1/children); sleep 10"], "timeout_s": 30}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(v["code"], "backend_error", "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("died during exec"),
+        "{v}"
+    );
+    let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    h.assert_no_leaks().await;
+}
+
+/// `destroy` while an exec runs: the exec is told the sandbox was destroyed, not OOM (under
+/// gVisor removal is a SIGKILL death, which would otherwise count as OOM).
+#[tokio::test]
+async fn destroy_during_exec_is_not_reported_as_oom() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+    let ((s, v), d) = tokio::join!(
+        h.exec(&id, json!({"cmd": ["sleep", "30"], "timeout_s": 60})),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            h.destroy(&id).await
+        }
+    );
+    assert_eq!(d, StatusCode::NO_CONTENT);
+    assert_ne!(v["killed"], "oom", "{s}: {v}");
+    assert_eq!(v["code"], "backend_error", "{s}: {v}");
+    h.assert_no_leaks().await;
+}
+
 #[tokio::test]
 async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
     let Some(h) = docker_or_skip!() else { return };
@@ -318,10 +496,28 @@ async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
     let v = h.run(&id, &["echo", "still here"]).await;
     assert_eq!(v["stdout"], "still here\n");
 
-    // Deliberately killing the keeper stops the container. sandboxd then reports not_found
-    // and removes the stopped container, so nothing lingers.
-    h.run(&id, &["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"])
+    // Deliberately killing the keeper stops the container, and the stopped container is
+    // removed. The exec that did it sees one of exactly three outcomes:
+    // - it finished before the sandbox went down: 200, exit 0;
+    // - runsc: the sandbox died by SIGKILL, which gVisor rules count as OOM: 200, killed:"oom";
+    // - runc: a death without an OOM event: backend_error "died during exec".
+    let (s, v) = h
+        .exec(
+            &id,
+            json!({"cmd": ["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"]}),
+        )
         .await;
+    let finished_first = s == StatusCode::OK && v["exit_code"] == 0 && v["killed"].is_null();
+    let runsc_oom = s == StatusCode::OK && h.runtime == Runtime::Runsc && v["killed"] == "oom";
+    let died = v["code"] == "backend_error"
+        && v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("died during exec");
+    assert!(
+        finished_first || runsc_oom || died,
+        "unexpected outcome {s}: {v}"
+    );
     let mut gone = false;
     for _ in 0..50 {
         let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
@@ -332,5 +528,23 @@ async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
     }
     assert!(gone, "exec on a stopped sandbox must be not_found");
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn runtime_is_really_in_effect() {
+    // A misconfigured daemon must not pass as isolated: check from inside the sandbox.
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+    let v = h.run(&id, &["uname", "-r"]).await;
+    let release = v["stdout"].as_str().expect("stdout").trim().to_string();
+    match h.runtime {
+        Runtime::Runsc => assert!(release.ends_with("-gvisor"), "not gVisor: {release:?}"),
+        Runtime::Runc => assert!(
+            !release.contains("gvisor"),
+            "unexpected gVisor: {release:?}"
+        ),
+    }
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
     h.assert_no_leaks().await;
 }

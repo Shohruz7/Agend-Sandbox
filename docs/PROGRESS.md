@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M1 done, awaiting review/merge. Next: `docs/tasks/M2.md` (not written yet; run `/task M2`).
+**Current task:** none. M2 is wrapped (PR #2 ready for review); next is M3, see **Next**.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -9,11 +9,11 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 |---|---|---|---|
 | Starter kit | 2026-12-05 | agent setup, SPEC, compiling scaffold | — |
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
+| M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 
 ## Next
-1. Review and push `task/M1-sandboxd-core`; check the first CI run
-2. Delete the untracked smoke file `bench/results/sandbox-start-20261209-1c6b2d7.json`
-3. `/adr` for 0010 (network policy) if wanted before M2, then `/task M2` (gVisor + escape suite)
+1. Review and merge PR #2 (M2)
+2. `/task M3`: warm pools, snapshots, leases (SPEC M3; ADR 0005 workspace storage, incl. whether the workspace allows exec)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -22,11 +22,17 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-08 | HTTP/JSON over unix socket (TCP + token opt-in), bollard, stable error codes, Idempotency-Key, tmpfs workspace (interim) | [0002](adr/0002-sandboxd-api.md) |
 | 2026-12-08 | Managed/TTL labels on every container; reaper + startup reconciliation in M3 | [0011](adr/0011-leases-and-reconciliation.md) |
 | 2026-12-09 | Exec wrapper: backgrounded `setsid` + `wait`, group kill via pidfile on a private tmpfs; OOM via a per-exec cgroup `oom_kill` delta | M1 [decisions](progress/M1-sandboxd-core/decisions.md) |
+| 2026-12-08 | gVisor environments: Lima VM on the Mac for dev, GitHub hosted runners for CI and nightly, EC2 bench host deferred to M8/M10. If hosted runners can't run gVisor, decide then | [M2 task](tasks/M2.md) |
 | 2026-12-09 | ADR 0002 amended to match the implementation (image ENV, cwd, kill failure, keeper, client keys) | [0002](adr/0002-sandboxd-api.md) |
+| 2026-12-09 | No network ever in agent sandboxes (`network_mode=none`, loopback only); changes need a new ADR | [0010](adr/0010-network-policy.md) |
+| 2026-12-09 | gVisor is the default; refuse to start without it; pinned release `20261130.0` | [0001](adr/0001-sandbox-technology.md) amendment |
+| 2026-12-09 | Escape suite: contained = test passed and evidence recorded; `/dev/shm` capped at 64 MiB; results files only from deliberate local runs, nightly uploads artifacts | M2 [decisions](progress/M2-isolation/decisions.md) |
+| 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
 - Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
-- Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have?
+- Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
+- Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 
 ## Later / ideas (not in scope yet)
 - Export the exec kill reasons and start latency as Prometheus metrics (M9)

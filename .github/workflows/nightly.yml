@@ -1,0 +1,67 @@
+name: nightly
+
+# Escape suite under gVisor (SPEC §8.3). The report is uploaded as a workflow artifact; results
+# files are committed only from deliberate runs, never by CI. The chaos run and the toy suite
+# join this workflow in later milestones.
+on:
+  schedule:
+    - cron: "17 4 * * *"
+  workflow_dispatch:
+  # schedule and workflow_dispatch only work once this file is on main, so a PR that changes
+  # the nightly (or the report script) runs it once to prove it.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - bench/escape_report.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
+  ASBX_REQUIRE_DOCKER: "1"
+  ASBX_TEST_IMAGE: python:3.12-slim
+
+jobs:
+  escape-gvisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - name: Install gVisor (pinned, checksum-verified)
+        run: sudo dev/gvisor/install-runsc.sh
+
+      - name: Pull test image
+        run: docker pull "$ASBX_TEST_IMAGE"
+
+      # Written to the runner's temp dir, not bench/results: only this run's report is uploaded,
+      # never the committed files from the checkout.
+      - name: Escape suite and report (runsc)
+        run: make escape-report RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/escape"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: escape-runsc-${{ github.run_id }}
+          path: ${{ runner.temp }}/escape/escape-*.json
+          if-no-files-found: error
+
+      - name: No leaked sandboxes
+        if: always()
+        run: |
+          left="$(docker ps -aq --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; exit 1; fi

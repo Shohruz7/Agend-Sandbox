@@ -1,4 +1,4 @@
-//! Sandboxes have no network (ADR 0002, SPEC §4.5).
+//! Sandboxes have no network (ADR 0010, SPEC §4.5).
 
 mod common;
 
@@ -27,11 +27,24 @@ async fn no_outbound_tcp_or_dns() {
         .await;
     assert_eq!(v["stdout"], "", "sandbox has a route: {v}");
 
-    // Some kernels create placeholder tunnel devices (sit0, gre0, ...) in every network
-    // namespace; what matters is that nothing except loopback is up.
-    let up = r#"for i in /sys/class/net/*; do n=${i##*/}; [ "$n" = lo ] && continue; [ -d "$i" ] || continue; s=$(cat "$i/operstate"); [ "$s" = down ] || echo "$n=$s"; done"#;
-    let v = h.run(&id, &["sh", "-c", up]).await;
-    assert_eq!(v["stdout"], "", "non-loopback interface is up: {v}");
+    // Interfaces from /proc/net/dev, which both runtimes provide (gVisor has no
+    // /sys/class/net). Loopback must be listed, so the check can't pass by reading nothing.
+    // Some kernels add placeholder tunnel devices (sit0, gre0, ...) to every namespace:
+    // those are allowed only if /sys/class/net shows them down. Anything else fails.
+    let ifaces = r#"tail -n +3 /proc/net/dev | while IFS=: read -r n _; do n=$(echo $n); echo "if=$n"; [ "$n" = lo ] && continue; s=$(cat "/sys/class/net/$n/operstate" 2>/dev/null || echo unknown); [ "$s" = down ] || echo "UP:$n=$s"; done"#;
+    let v = h.run(&id, &["sh", "-c", ifaces]).await;
+    let out = v["stdout"].as_str().expect("stdout");
+    assert!(
+        out.lines().any(|l| l == "if=lo"),
+        "loopback not listed: {v}"
+    );
+    assert!(!out.contains("UP:"), "non-loopback interface is up: {v}");
+
+    // Loopback works (ADR 0010: loopback only), so test suites can run local servers.
+    let lo = "import socket; s = socket.socket(); s.bind(('127.0.0.1', 0)); s.listen(); \
+              c = socket.create_connection(s.getsockname(), timeout=3); print('loopback ok')";
+    let v = h.run(&id, &["python3", "-c", lo]).await;
+    assert_eq!(v["stdout"], "loopback ok\n", "{v}");
 
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
     h.assert_no_leaks().await;

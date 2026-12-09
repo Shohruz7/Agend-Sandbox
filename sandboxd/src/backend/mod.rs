@@ -93,6 +93,8 @@ pub struct ExecResult {
 pub trait Backend: Send + Sync + 'static {
     fn runtime(&self) -> Runtime;
     fn ping(&self) -> BoxFut<'_, ()>;
+    /// Fail unless the configured runtime is available. Never falls back to another one.
+    fn check_runtime(&self) -> BoxFut<'_, ()>;
     fn create(&self, spec: SandboxSpec) -> BoxFut<'_, SandboxInfo>;
     fn exec<'a>(&'a self, id: &'a str, spec: ExecSpec) -> BoxFut<'a, ExecResult>;
     /// Read a workspace file; `rel` is already lexically confined.

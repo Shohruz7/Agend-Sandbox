@@ -5,7 +5,11 @@ mod common;
 use std::time::{Duration, Instant};
 
 use axum::http::StatusCode;
+use sandboxd::config::Runtime;
 use serde_json::json;
+
+/// Soft RLIMIT_NPROC, which is the process limit under gVisor.
+const NPROC_SOFT: &str = "import resource; print(resource.getrlimit(resource.RLIMIT_NPROC)[0])";
 
 /// Command lines of every process in the sandbox, one per line.
 const LIST_PROCS: &str =
@@ -54,6 +58,19 @@ async fn memory_hog_reports_oom() {
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["killed"], "oom", "{v}");
+    if h.runtime == Runtime::Runsc {
+        // gVisor OOM-kills the whole sandbox: the exit code is unknown and the sandbox is
+        // gone (sandboxd removed it), so the next call is not_found (ADR 0002 amendment).
+        assert_eq!(v["exit_code"], serde_json::Value::Null, "{v}");
+        let (s, v) = h.exec(&id, json!({"cmd": ["true"]})).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("not_found"))
+        );
+        assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+        h.assert_no_leaks().await;
+        return;
+    }
     assert_eq!(v["exit_code"], 137, "{v}");
 
     // The sandbox survives and a normal exit afterwards isn't misreported as OOM.
@@ -68,6 +85,37 @@ async fn memory_hog_reports_oom() {
         serde_json::Value::Null,
         "SIGKILL without OOM is not 'oom'"
     );
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+/// Guards the gVisor "a SIGKILL death counts as OOM" rule: it applies only when the *sandbox*
+/// dies. A process killed by SIGKILL, or one that exits 128 (the exit code gVisor uses for a
+/// dead sandbox), in a live sandbox is a normal exit, and the sandbox is kept. Both runtimes.
+#[tokio::test]
+async fn sigkill_and_exit_128_in_a_live_sandbox_are_not_oom() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    let (s, v) = h
+        .exec(&id, json!({"cmd": ["sh", "-c", "kill -9 $$"]}))
+        .await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["exit_code"], 137, "{v}");
+    assert_eq!(
+        v["killed"],
+        serde_json::Value::Null,
+        "SIGKILL is not 'oom': {v}"
+    );
+
+    let (s, v) = h.exec(&id, json!({"cmd": ["sh", "-c", "exit 128"]})).await;
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["exit_code"], 128, "{v}");
+    assert_eq!(v["killed"], serde_json::Value::Null, "{v}");
+
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n", "sandbox kept: {v}");
 
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
     h.assert_no_leaks().await;
@@ -96,8 +144,15 @@ async fn fork_bomb_is_contained_and_sandbox_destroyable() {
     // The bomb is really gone: the same sandbox can run a command again.
     let v = h.run(&id, &["echo", "recovered"]).await;
     assert_eq!(v["stdout"], "recovered\n", "{v}");
-    let pids = h.run(&id, &["cat", "/sys/fs/cgroup/pids.max"]).await;
-    assert_eq!(pids["stdout"], "64\n", "pids limit restored after the kill");
+    // The process limit is still in force after the emergency kill.
+    let limit = match h.runtime {
+        Runtime::Runc => h.run(&id, &["cat", "/sys/fs/cgroup/pids.max"]).await,
+        Runtime::Runsc => h.run(&id, &["python3", "-c", NPROC_SOFT]).await,
+    };
+    assert_eq!(
+        limit["stdout"], "64\n",
+        "process limit after the kill: {limit}"
+    );
 
     let t0 = Instant::now();
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
@@ -147,6 +202,21 @@ async fn output_capped_with_head_and_tail() {
 async fn oom_attribution_is_per_exec() {
     let Some(h) = docker_or_skip!() else { return };
     let id = h.create(json!({"mem_mb": 64})).await;
+    if h.runtime == Runtime::Runsc {
+        // Under gVisor an OOM anywhere ends the whole sandbox, so there is no "earlier OOM"
+        // for a later exec to inherit. The command that was running is reported as oom.
+        let (_, v) = h
+            .exec(
+                &id,
+                json!({"cmd": ["python3", "-c", "x = b'a' * (512 << 20)"], "timeout_s": 30}),
+            )
+            .await;
+        assert_eq!(v["killed"], "oom", "{v}");
+        let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        h.assert_no_leaks().await;
+        return;
+    }
 
     // A child is OOM-killed but the command itself exits 1: not reported as killed.
     let script = "import subprocess, sys; \

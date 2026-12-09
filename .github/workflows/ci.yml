@@ -19,11 +19,12 @@ env:
   ASBX_TEST_IMAGE: python:3.12-slim
 
 jobs:
+  # runc: NOT an isolation boundary (ADR 0001). Lint + the full suite.
   lint-and-test:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - uses: dtolnay/rust-toolchain@stable
         with:
@@ -31,7 +32,7 @@ jobs:
 
       - uses: Swatinem/rust-cache@v2
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
         with:
           enable-cache: true
 
@@ -49,8 +50,50 @@ jobs:
       - name: Lint
         run: make lint
 
-      - name: Test
-        run: make test
+      - name: Test (runc)
+        run: make test RUNTIME=runc
+
+      - name: Escape suite (runc, not an isolation boundary)
+        run: make escape RUNTIME=runc
+
+      - name: No leaked sandboxes
+        if: always()
+        run: |
+          left="$(docker ps -aq --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; exit 1; fi
+
+  # gVisor (runsc): the isolated runtime (ADR 0001, M2). Same suite, x86_64.
+  test-gvisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - name: Install gVisor (pinned, checksum-verified)
+        run: sudo dev/gvisor/install-runsc.sh
+
+      - name: Install Python environment
+        run: cd orchestrator && uv sync
+
+      - name: Pull test image
+        run: docker pull "$ASBX_TEST_IMAGE"
+
+      - name: Build sandboxd
+        run: cargo build -p sandboxd
+
+      - name: Test (runsc)
+        run: make test RUNTIME=runsc
+
+      - name: Escape suite (runsc)
+        run: make escape RUNTIME=runsc
 
       - name: No leaked sandboxes
         if: always()

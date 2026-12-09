@@ -134,7 +134,7 @@ async fn binary_round_trip_and_overwrite() {
 async fn size_limits_are_enforced() {
     let cfg = Config {
         max_file_bytes: 64 * 1024,
-        ..Config::default()
+        ..common::test_config()
     };
     let Some(h) = docker_or_skip!(cfg) else {
         return;
