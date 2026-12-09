@@ -13,6 +13,12 @@ _(cost per resolved task per config; reviewer precision/recall vs. official grad
 ## E3: Sandbox performance
 _(start latency cold runc / cold gVisor / warm pool; exec overhead; density; snapshot latency)_
 
+| Row | Host | Runtime | Load | p50 | p99 | Results file |
+|---|---|---|---|---|---|---|
+| Cold start (dev baseline) | M5 Mac, Docker Desktop 29.10.1 arm64 | runc (not isolated) | closed loop, c=1, 3 × 200 | 199.6 ms | 271.0 ms | `bench/results/sandbox-start-20261209-9e137b1.json` |
+
+Median of 3 runs shown. The p50 spread across runs was 174.4 to 209.0 ms. Not a bench-host number.
+
 ## E4: Chaos
 _(injections, recovery rate, mean recovery time, wasted steps, leaked sandboxes)_
 

@@ -1,24 +1,40 @@
 # Progress: Agent-Sandbox
 
-**Current task:** `docs/tasks/M1.md` (status: not started)
+**Current task:** M1 done, awaiting review/merge. Next: `docs/tasks/M2.md` (not written yet; run `/task M2`).
+
+Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
 ## Done
-- Starter kit committed (agent setup, SPEC, CI skeleton, compiling scaffold)
+| Milestone | Date | Summary | Details |
+|---|---|---|---|
+| Starter kit | 2026-12-05 | agent setup, SPEC, compiling scaffold | — |
+| M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 
 ## Next
-1. Write ADRs 0001 (sandbox technology), 0002 (sandboxd API) and 0011 (leases) with `/adr`; accept them
-2. Run `/task M1` to review the pre-written task, then `/milestone M1`
+1. Review and push `task/M1-sandboxd-core`; check the first CI run
+2. Delete the untracked smoke file `bench/results/sandbox-start-20261209-1c6b2d7.json`
+3. `/adr` for 0010 (network policy) if wanted before M2, then `/task M2` (gVisor + escape suite)
 
 ## Decisions log
 | Date | Decision | ADR |
 |---|---|---|
+| 2026-12-08 | Docker backend, runtime as config; runc dev-only (not isolated), runsc default from M2 | [0001](adr/0001-sandbox-technology.md) |
+| 2026-12-08 | HTTP/JSON over unix socket (TCP + token opt-in), bollard, stable error codes, Idempotency-Key, tmpfs workspace (interim) | [0002](adr/0002-sandboxd-api.md) |
+| 2026-12-08 | Managed/TTL labels on every container; reaper + startup reconciliation in M3 | [0011](adr/0011-leases-and-reconciliation.md) |
+| 2026-12-09 | Exec wrapper: backgrounded `setsid` + `wait`, group kill via pidfile; OOM via cgroup `oom_kill` delta | M1 [decisions](progress/M1-sandboxd-core/decisions.md) |
 
 ## Open questions for the human
 - Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have?
 
 ## Later / ideas (not in scope yet)
--
+- Export the exec kill reasons and start latency as Prometheus metrics (M9)
+- Test sandboxd against an Alpine/busybox image (image requirements are documented, untested there)
+
+## Measured so far
+| What | p50 | p99 | Results file | Date |
+|---|---|---|---|---|
+| Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated) | 199.6 ms | 271.0 ms | `bench/results/sandbox-start-20261209-9e137b1.json` | 2026-12-09 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.
@@ -28,5 +44,5 @@ Placeholders on the resume until measured. Fill from results files only.
 | resolve rate X% → Y% on 50 tasks | §12.1 | | | |
 | $Z per resolved task | §12.2 | | | |
 | 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | | | |
-| sandbox start X ms → Y ms (warm pool, p50) | §12.3 | | | |
+| sandbox start X ms → Y ms (warm pool, p50) | §12.3 | (needs gVisor + warm pool on the bench host) | | |
 | reviewer precision vs. official grader (backup metric) | §12.2 | | | |
