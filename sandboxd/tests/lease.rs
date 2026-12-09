@@ -19,6 +19,9 @@ fn fast_reaper() -> sandboxd::config::Config {
 /// Destroying a container takes longer under gVisor; leave room for it, nothing more.
 const DESTROY_SLACK: Duration = Duration::from_secs(3);
 
+/// Scheduling slack on a loaded CI runner, well under one reaper interval.
+const SCHED_SLACK: Duration = Duration::from_millis(150);
+
 #[tokio::test]
 async fn unrenewed_sandbox_is_reaped_within_ttl_plus_one_interval() {
     let Some(h) = docker_or_skip!(fast_reaper()) else {
@@ -32,17 +35,31 @@ async fn unrenewed_sandbox_is_reaped_within_ttl_plus_one_interval() {
     let t0 = Instant::now();
     assert_eq!(h.run(&id, &["true"]).await["exit_code"], 0);
 
-    // Gone from Docker within ttl + one reaper interval (+ the destroy itself).
-    let bound = Duration::from_secs(2) + Duration::from_millis(200) + DESTROY_SLACK;
+    // The acceptance criterion: the reaper takes it within ttl + one interval (plus a little
+    // scheduling slack). Timed on the reaper's decision, not on Docker's removal.
+    let reap_bound = Duration::from_secs(2) + Duration::from_millis(200) + SCHED_SLACK;
+    while h.state.registry.stats().live > 0 {
+        assert!(
+            t0.elapsed() < reap_bound,
+            "not reaped after {:?}",
+            t0.elapsed()
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    let reaped_at = t0.elapsed();
+    assert!(
+        reaped_at >= Duration::from_millis(1900),
+        "reaped before its lease ended: {reaped_at:?}"
+    );
+    // Then gone from Docker once the destroy itself finishes.
     while !h.remaining().await.is_empty() {
-        assert!(t0.elapsed() < bound, "not reaped after {:?}", t0.elapsed());
+        assert!(
+            t0.elapsed() < reaped_at + DESTROY_SLACK,
+            "container still there {:?} after the reaper took it",
+            t0.elapsed() - reaped_at
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
-    assert!(
-        t0.elapsed() >= Duration::from_millis(1900),
-        "reaped before its lease ended: {:?}",
-        t0.elapsed()
-    );
     let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
     assert_eq!(s, StatusCode::NOT_FOUND);
     assert_eq!(h.renew(&id, 10).await.0, StatusCode::NOT_FOUND);

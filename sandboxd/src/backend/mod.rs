@@ -46,6 +46,14 @@ pub struct SandboxSpec {
     pub labels: BTreeMap<String, String>,
 }
 
+/// Outcome of [`Backend::reconcile`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    pub removed: usize,
+    /// Sandboxes that couldn't be removed (reconciliation is retried).
+    pub failed: Vec<String>,
+}
+
 /// What `create` returns (`POST /v1/sandboxes`).
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SandboxInfo {
@@ -86,6 +94,10 @@ pub struct ExecResult {
     pub truncated: bool,
     pub duration_ms: u64,
     pub killed: Option<Killed>,
+    /// The sandbox itself died during this exec (gVisor OOM) and has been removed. Not part
+    /// of the wire format; the API uses it to drop the sandbox from the live table.
+    #[serde(skip)]
+    pub sandbox_gone: bool,
 }
 
 /// Sandbox operations. Every method that takes an id returns `not_found` for an unknown or
@@ -103,9 +115,9 @@ pub trait Backend: Send + Sync + 'static {
     fn write_file<'a>(&'a self, id: &'a str, rel: &'a str, data: Bytes) -> BoxFut<'a, ()>;
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
     /// Destroy every sandbox of this daemon's instance that exists in the backend (startup
-    /// reconciliation, ADR 0011). Returns how many were destroyed. Never touches sandboxes
-    /// of other instances or containers sandboxd didn't create.
-    fn reconcile(&self) -> BoxFut<'_, usize>;
+    /// reconciliation, ADR 0011). Tries all of them, even if some fail. Never touches
+    /// sandboxes of other instances or containers sandboxd didn't create.
+    fn reconcile(&self) -> BoxFut<'_, Reconciled>;
 }
 
 #[cfg(test)]

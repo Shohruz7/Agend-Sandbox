@@ -126,11 +126,18 @@ class SandboxdClient:
             headers={"Content-Type": "application/octet-stream"},
         )
 
-    def lease(self, sandbox_id: str, ttl_s: int | None = None) -> Lease:
+    def lease(
+        self, sandbox_id: str, ttl_s: int | None = None, *, http_timeout_s: float | None = None
+    ) -> Lease:
         """Renew a sandbox's lease (the heartbeat, ADR 0011). Without `ttl_s` the daemon's
         default TTL is used. Raises `NotFound` once the lease has run out: the sandbox is
-        gone, restart the step from its last snapshot."""
-        resp = self._request("POST", c.sandbox_path(sandbox_id, "/lease"), json=c.lease_body(ttl_s))
+        gone, restart the step from its last snapshot. `http_timeout_s` overrides the client's."""
+        resp = self._request(
+            "POST",
+            c.sandbox_path(sandbox_id, "/lease"),
+            json=c.lease_body(ttl_s),
+            timeout=http_timeout_s if http_timeout_s is not None else self._timeout,
+        )
         return Lease.from_json(c.json_of(resp))
 
     def destroy(self, sandbox_id: str) -> None:
@@ -195,11 +202,15 @@ class _Heartbeat:
 
     def _run(self) -> None:
         interval = c.heartbeat_interval(self._ttl_s)
+        per_call = c.heartbeat_timeout(self._ttl_s, self._client._timeout)
         while not self._stop.wait(interval):
             try:
-                self._client.lease(self._id, self._ttl_s)
+                self._client.lease(self._id, self._ttl_s, http_timeout_s=per_call)
             except NotFound:
                 log.warning("sandbox %s lost its lease; heartbeat stopped", self._id)
                 return
             except SandboxdError as e:  # transient: keep trying until the TTL runs out
                 log.warning("heartbeat for sandbox %s failed: %s", self._id, e)
+            except Exception:  # a bug or a closed client: say so instead of dying silently
+                log.exception("heartbeat for sandbox %s stopped on an unexpected error", self._id)
+                return

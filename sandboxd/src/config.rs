@@ -156,6 +156,11 @@ pub struct Config {
     /// How often the reaper looks for expired leases.
     #[arg(long, env = "ASBX_REAPER_INTERVAL_MS", default_value_t = 2000)]
     pub reaper_interval_ms: u64,
+
+    /// Directory for the per-instance lock file: a second daemon of the same instance on
+    /// this host refuses to start instead of reconciling away the first one's sandboxes.
+    #[arg(long, env = "ASBX_LOCK_DIR", default_value = "/tmp/asbx")]
+    pub lock_dir: std::path::PathBuf,
 }
 
 /// Whether `s` is a valid instance name: 1-63 of `[a-z0-9-]`.
@@ -178,6 +183,7 @@ impl Default for Config {
         cfg.capacity_sandboxes = 32;
         cfg.capacity_mem_mb = 32768;
         cfg.reaper_interval_ms = 2000;
+        cfg.lock_dir = "/tmp/asbx".into();
         cfg
     }
 }
@@ -207,8 +213,13 @@ impl Config {
                 self.instance
             ));
         }
-        if self.capacity_sandboxes == 0 || self.capacity_mem_mb < self.default_mem_mb {
-            return Err("capacity must fit at least one sandbox with the default limits".into());
+        // A request the limits allow must be able to fit on an empty host; otherwise it
+        // would get `capacity` (which means "queue and retry") forever.
+        if self.capacity_sandboxes == 0 || self.capacity_mem_mb < self.max_mem_mb {
+            return Err(format!(
+                "capacity must fit one sandbox of the largest allowed size: capacity_mem_mb {} < max_mem_mb {}",
+                self.capacity_mem_mb, self.max_mem_mb
+            ));
         }
         if self.reaper_interval_ms == 0 {
             return Err("reaper_interval_ms must be > 0".into());
@@ -310,7 +321,7 @@ mod tests {
                 ..Config::default()
             },
             Config {
-                capacity_mem_mb: c.default_mem_mb - 1,
+                capacity_mem_mb: c.max_mem_mb - 1,
                 ..Config::default()
             },
             Config {

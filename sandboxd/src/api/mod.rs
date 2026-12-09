@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use crate::backend::{ExecResult, SandboxInfo};
 use crate::config::Listen;
 use crate::error::{Error, Result};
+use crate::lease::Begin;
 use crate::paths;
 use crate::state::{validate_key, AppState};
 use types::{CreateRequest, ExecRequest, FileQuery, LeaseRequest};
@@ -121,16 +122,18 @@ async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
     // If sandboxd started before Docker, the runtime was never checked: check it here too,
     // so /health can't say ok while every create would fail.
     let runtime_ok = docker_ok && st.backend.check_runtime().await.is_ok();
+    // Same for reconciliation: while leftovers can't be removed, every create fails.
+    let reconciled = runtime_ok && st.ensure_reconciled().await.is_ok();
     let runtime = st.backend.runtime();
     Json(json!({
-        "status": if runtime_ok { "ok" } else { "degraded" },
+        "status": if reconciled { "ok" } else { "degraded" },
         "version": crate::version(),
         "runtime": runtime.as_str(),
         "runtime_available": runtime_ok,
         "isolated": runtime.isolated(),
         "docker": if docker_ok { "ok" } else { "unreachable" },
         "instance": st.cfg.instance,
-        "reconciled": st.reconciled(),
+        "reconciled": reconciled,
         "sandboxes": st.registry.stats(),
         "reaped": {
             "lease": st.reaped_lease.load(Ordering::Relaxed),
@@ -200,10 +203,15 @@ async fn exec(
     let shared = st.clone();
     let result = detached(async move {
         let r = shared.backend.exec(&id, spec).await;
-        // The backend says the container is gone (stopped or removed): forget it, so the
-        // capacity is freed and later calls fail fast.
-        if matches!(r, Err(Error::NotFound(_))) {
-            shared.registry.remove(&id);
+        // The container is gone or dying: hide the sandbox at once, and let the reaper
+        // confirm the removal before its capacity is freed (it retries until Docker says so).
+        let gone = match &r {
+            Ok(res) => res.sandbox_gone,
+            Err(Error::NotFound(_) | Error::SandboxDied(_)) => true,
+            Err(_) => false,
+        };
+        if gone {
+            shared.registry.mark_gone(&id);
         }
         r
     })
@@ -289,21 +297,19 @@ async fn destroy(
     id: std::result::Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode> {
     let id = path_id(id)?;
-    // Not in the table: nothing of ours to destroy (already gone, reaped, or another
-    // instance's). Idempotent success, and the backend is never asked to touch it.
-    if !st.registry.begin_destroy(&id) {
-        return Ok(StatusCode::NO_CONTENT);
+    match st.registry.begin_destroy(&id) {
+        // Not in this daemon's table (already gone, or another instance's): idempotent
+        // success, and the backend is never asked to touch it.
+        Begin::NotOurs => return Ok(StatusCode::NO_CONTENT),
+        // The reaper (or another DELETE) is destroying it right now; if that fails, the
+        // reaper retries. Either way it's on its way out.
+        Begin::InFlight => return Ok(StatusCode::NO_CONTENT),
+        Begin::Started => {}
     }
     let shared = st.clone();
     let log_id = id.clone();
-    detached(async move {
-        shared.backend.destroy(&id).await?;
-        // Only now is the capacity free. If destroy failed, the entry stays marked and the
-        // reaper retries it.
-        shared.registry.remove(&id);
-        Ok(())
-    })
-    .await?;
+    // On failure the entry goes back to the reaper, which retries until Docker confirms.
+    detached(async move { crate::lease::finish_destroy(&shared, &id).await }).await?;
     tracing::info!(id = %log_id, "sandbox destroyed");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -332,8 +338,13 @@ mod tests {
         fail_destroy: std::sync::atomic::AtomicBool,
         execs: std::sync::atomic::AtomicUsize,
         destroyed: Mutex<Vec<String>>,
+        destroy_calls: std::sync::atomic::AtomicUsize,
+        /// Simulated slow removal (gVisor).
+        destroy_delay: std::time::Duration,
         /// Leftover sandboxes `reconcile` reports.
         orphans: usize,
+        /// How many reconcile attempts fail on one leftover that won't go away.
+        stuck_orphans: usize,
         reconciles: std::sync::atomic::AtomicUsize,
     }
 
@@ -376,13 +387,17 @@ mod tests {
                 if spec.cmd == ["vanish"] {
                     return Err(Error::NotFound("container is gone".into()));
                 }
+                if spec.cmd == ["die"] {
+                    return Err(Error::SandboxDied("sandbox died during exec".into()));
+                }
                 Ok(ExecResult {
-                    exit_code: Some(0),
+                    exit_code: if spec.cmd == ["oom"] { None } else { Some(0) },
                     stdout: spec.cmd.join(" "),
                     stderr: String::new(),
                     truncated: false,
                     duration_ms: 0,
-                    killed: None,
+                    killed: (spec.cmd == ["oom"]).then_some(crate::backend::Killed::Oom),
+                    sandbox_gone: spec.cmd == ["oom"],
                 })
             })
         }
@@ -402,15 +417,27 @@ mod tests {
                 Ok(())
             })
         }
-        fn reconcile(&self) -> BoxFut<'_, usize> {
+        fn reconcile(&self) -> BoxFut<'_, crate::backend::Reconciled> {
             Box::pin(async move {
-                self.reconciles
+                let n = self
+                    .reconciles
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Ok(self.orphans)
+                Ok(crate::backend::Reconciled {
+                    removed: self.orphans,
+                    // The first `stuck_orphans` attempts can't remove one leftover.
+                    failed: if n < self.stuck_orphans {
+                        vec!["asbx-stuck".into()]
+                    } else {
+                        vec![]
+                    },
+                })
             })
         }
         fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
             Box::pin(async move {
+                self.destroy_calls
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                tokio::time::sleep(self.destroy_delay).await;
                 if self.fail_destroy.load(std::sync::atomic::Ordering::SeqCst) {
                     return Err(Error::Backend("remove container: boom".into()));
                 }
@@ -702,7 +729,12 @@ mod tests {
         let exec = format!("/v1/sandboxes/{id}/exec");
         let (s, _) = call(&app, post_json(&exec, json!({"cmd": ["vanish"]}))).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
-        assert_eq!(st.registry.stats().used, 0, "capacity freed");
+        assert_eq!(st.registry.stats().live, 0, "hidden at once");
+        assert_eq!(
+            st.registry.stats().used,
+            1,
+            "capacity held until Docker confirms"
+        );
         let (s, _) = call(&app, post_json(&exec, json!({"cmd": ["true"]}))).await;
         assert_eq!(s, StatusCode::NOT_FOUND);
         assert_eq!(
@@ -710,6 +742,71 @@ mod tests {
             1,
             "second call fails fast"
         );
+        // The reaper confirms the removal and frees the slot; it isn't a lease expiry.
+        assert_eq!(crate::lease::reap_once(&st).await, 0);
+        assert_eq!(st.registry.stats().used, 0);
+        assert_eq!(*fake.destroyed.lock().expect("lock"), vec![id]);
+    }
+
+    #[tokio::test]
+    async fn a_sandbox_that_died_during_exec_is_handed_to_the_reaper() {
+        let (app, _, st) = app_state(Config::default(), FakeBackend::default());
+        for cmd in ["die", "oom"] {
+            let id = create_id(&app, json!({"image": "img"})).await;
+            let exec = format!("/v1/sandboxes/{id}/exec");
+            call(&app, post_json(&exec, json!({"cmd": [cmd]}))).await;
+            assert_eq!(
+                st.registry.stats().live,
+                0,
+                "{cmd}: dead sandbox still live"
+            );
+            assert_eq!(
+                call(
+                    &app,
+                    post_json(&format!("/v1/sandboxes/{id}/lease"), json!({}))
+                )
+                .await
+                .0,
+                StatusCode::NOT_FOUND,
+                "{cmd}: a heartbeat can't keep a dead sandbox's capacity"
+            );
+            crate::lease::reap_once(&st).await;
+            assert_eq!(st.registry.stats().used, 0, "{cmd}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_reaper_never_races_a_delete_in_flight() {
+        let fake = FakeBackend {
+            destroy_delay: Duration::from_millis(300),
+            ..FakeBackend::default()
+        };
+        let (app, fake, st) = app_state(Config::default(), fake);
+        let id = create_id(&app, json!({"image": "img", "ttl_s": 1})).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await; // lease expired, not reaped
+        let del = {
+            let app = app.clone();
+            let uri = format!("/v1/sandboxes/{id}");
+            tokio::spawn(async move { call(&app, delete(&uri)).await.0 })
+        };
+        tokio::time::sleep(Duration::from_millis(50)).await; // DELETE is now in flight
+        assert_eq!(
+            crate::lease::reap_once(&st).await,
+            0,
+            "nothing for the reaper"
+        );
+        assert_eq!(st.registry.stats().used, 1, "held while the DELETE runs");
+        // A second DELETE while the first runs: 204, no second removal.
+        assert_eq!(
+            call(&app, delete(&format!("/v1/sandboxes/{id}"))).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(del.await.expect("join"), StatusCode::NO_CONTENT);
+        assert_eq!(
+            fake.destroy_calls.load(std::sync::atomic::Ordering::SeqCst),
+            1
+        );
+        assert_eq!(st.registry.stats().used, 0);
     }
 
     #[tokio::test]
@@ -868,12 +965,12 @@ mod tests {
     #[tokio::test]
     async fn renewal_keeps_a_sandbox_past_its_first_ttl() {
         let (app, _, st) = app_state(Config::default(), FakeBackend::default());
-        let id = create_id(&app, json!({"image": "img", "ttl_s": 1})).await;
+        let id = create_id(&app, json!({"image": "img", "ttl_s": 2})).await;
         let lease = format!("/v1/sandboxes/{id}/lease");
-        for _ in 0..3 {
+        for _ in 0..4 {
             tokio::time::sleep(Duration::from_millis(600)).await;
             assert_eq!(
-                call(&app, post_json(&lease, json!({"ttl_s": 1}))).await.0,
+                call(&app, post_json(&lease, json!({"ttl_s": 2}))).await.0,
                 StatusCode::OK
             );
             assert_eq!(crate::lease::reap_once(&st).await, 0);
@@ -886,7 +983,7 @@ mod tests {
             ),
         )
         .await;
-        assert_eq!(s, StatusCode::OK, "alive after 1.8 s on a 1 s lease");
+        assert_eq!(s, StatusCode::OK, "alive after 2.4 s on a 2 s lease");
     }
 
     #[tokio::test]
@@ -937,6 +1034,40 @@ mod tests {
         let v: Value = serde_json::from_slice(&call(&app, req).await.1).expect("json");
         assert_eq!(v["reconciled"], true);
         assert_eq!(v["reaped"]["orphan"], 3);
+    }
+
+    #[tokio::test]
+    async fn a_stuck_leftover_blocks_creates_and_degrades_health_until_removed() {
+        let fake = FakeBackend {
+            stuck_orphans: 2,
+            ..FakeBackend::default()
+        };
+        let (app, fake, st) = app_state(Config::default(), fake);
+        let health = || {
+            let app = app.clone();
+            async move {
+                let req = axum::http::Request::get("/health")
+                    .body(Body::empty())
+                    .expect("request");
+                serde_json::from_slice::<Value>(&call(&app, req).await.1).expect("json")
+            }
+        };
+        let v = health().await; // attempt 1 fails
+        assert_eq!(
+            (v["status"].as_str(), v["reconciled"].as_bool()),
+            (Some("degraded"), Some(false))
+        );
+        let (s, b) = call(&app, post_json("/v1/sandboxes", json!({"image": "img"}))).await; // attempt 2
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::BAD_GATEWAY, "backend_error")
+        );
+        assert!(String::from_utf8_lossy(&b).contains("asbx-stuck"));
+        assert!(fake.created.lock().expect("lock").is_empty());
+        create_id(&app, json!({"image": "img"})).await; // attempt 3 succeeds
+        assert!(st.reconciled());
+        assert_eq!(health().await["status"], "ok");
+        assert_eq!(fake.reconciles.load(std::sync::atomic::Ordering::SeqCst), 3);
     }
 
     #[tokio::test]

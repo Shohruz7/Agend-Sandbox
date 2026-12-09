@@ -103,9 +103,7 @@ def _require_binary_and_docker() -> None:
         _skip_or_fail("Docker is unavailable")
 
 
-def _start(sock: str, instance: str) -> subprocess.Popen[bytes]:
-    """Start sandboxd on `sock` and wait until it answers. Every test daemon gets its own
-    instance: startup reconciliation destroys every sandbox of its instance (ADR 0011)."""
+def _spawn(sock: str, instance: str) -> subprocess.Popen[bytes]:
     env = {
         **os.environ,
         "ASBX_LISTEN": f"unix://{sock}",
@@ -115,7 +113,13 @@ def _start(sock: str, instance: str) -> subprocess.Popen[bytes]:
         "ASBX_INSTANCE": instance,
         "ASBX_REAPER_INTERVAL_MS": "200",
     }
-    proc = subprocess.Popen([str(BINARY)], env=env)
+    return subprocess.Popen([str(BINARY)], env=env)
+
+
+def _start(sock: str, instance: str) -> subprocess.Popen[bytes]:
+    """Start sandboxd on `sock` and wait until it answers. Every test daemon gets its own
+    instance: startup reconciliation destroys every sandbox of its instance (ADR 0011)."""
+    proc = _spawn(sock, instance)
     deadline = time.monotonic() + 15
     while True:
         try:
@@ -227,17 +231,28 @@ def test_heartbeat_keeps_a_sandbox_and_an_unrenewed_one_is_reaped(socket_path: s
     assert _leftover(label) == []
 
 
-def test_sigkill_then_restart_reconciles_the_instance() -> None:
-    """sandboxd killed with SIGKILL leaves its sandboxes; the next start removes them."""
-    _require_binary_and_docker()
+def test_sigkill_then_restart_reconciles_the_instance(socket_path: str) -> None:
+    """sandboxd killed with SIGKILL leaves its sandboxes; the next start removes them, and
+    leaves another instance's alone."""
     instance = f"py-{uuid.uuid4().hex[:12]}"
     tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
     sock = os.path.join(tmp, "sd.sock")
     proc = _start(sock, instance)
+    with SandboxdClient(socket_path) as other:
+        bystander = other.create(IMAGE, ttl_s=600)  # the module daemon: another instance
     try:
         with SandboxdClient(sock) as c:
             for _ in range(2):
                 c.create(IMAGE, ttl_s=600)
+
+        # A second daemon of the same instance refuses to start (it would reconcile away
+        # the first one's sandboxes), and leaves the running one's socket alone.
+        second = _spawn(os.path.join(tmp, "second.sock"), instance)
+        assert second.wait(timeout=15) != 0
+        assert len(_instance_leftover(instance)) == 2
+        with SandboxdClient(sock) as c:
+            assert c.health().instance == instance
+
         proc.kill()  # SIGKILL: no graceful drain
         proc.wait(timeout=10)
         assert len(_instance_leftover(instance)) == 2, "SIGKILL should leave them behind"
@@ -247,7 +262,11 @@ def test_sigkill_then_restart_reconciles_the_instance() -> None:
         with SandboxdClient(sock) as c:
             h = c.health()
         assert h.reconciled is True and h.reaped_orphan == 2 and h.instance == instance
+        with SandboxdClient(socket_path) as other:
+            assert other.exec(bystander.id, ["true"], timeout_s=10).ok, "another instance's"
     finally:
+        with SandboxdClient(socket_path) as other:
+            other.destroy(bystander.id)
         proc.kill()
         proc.wait(timeout=10)
         shutil.rmtree(tmp, ignore_errors=True)

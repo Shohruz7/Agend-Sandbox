@@ -1,13 +1,20 @@
 //! The live table, leases and capacity (SPEC §6.5, ADR 0011).
 //!
-//! sandboxd only touches sandboxes in this table. Each entry has a lease that the owner
-//! renews with `POST /v1/sandboxes/{id}/lease`; the reaper destroys entries whose lease ran
-//! out. The table also does capacity accounting: a create first takes a [`Reservation`], so
-//! two concurrent creates can't both get the last slot.
+//! sandboxd only touches sandboxes in this table. Each claimed sandbox has a lease that the
+//! owner renews with `POST /v1/sandboxes/{id}/lease`; the reaper destroys entries whose lease
+//! ran out. Warm-pool entries (M3b) live here too, owned by the daemon and without a lease
+//! until claimed. The table also does capacity accounting: a create first takes a
+//! [`Reservation`], so two concurrent creates can't both get the last slot, and a sandbox
+//! keeps its share until Docker has really removed it.
+//!
+//! **One destroy at a time per sandbox.** `DELETE`, the reaper, the shutdown drain and pool
+//! eviction all go through [`Registry::begin_destroy`] / [`Registry::take_expired`], which
+//! hand a sandbox to exactly one destroyer. A failed destroy goes back to the reaper
+//! ([`Registry::destroy_failed`]), which retries it until Docker confirms it's gone.
 //!
 //! Time is passed in (`now`) so the logic is testable without sleeping.
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -18,6 +25,10 @@ use tokio::task::JoinSet;
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+/// How long one destroy may take before the reaper gives up on it for this tick. Bollard's
+/// own timeout is 120 s; one hung call must not stall reaping for everyone.
+pub const DESTROY_TIMEOUT: Duration = Duration::from_secs(30);
+
 /// Host capacity limits (config `capacity_sandboxes`, `capacity_mem_mb`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capacity {
@@ -25,13 +36,16 @@ pub struct Capacity {
     pub mem_mb: u64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum State {
-    /// In use; reachable through the API while its lease is valid.
+    /// Claimed by a client; reachable through the API while its lease is valid.
     Live,
-    /// Being destroyed. Not reachable, but still holds its capacity until the container
-    /// is really gone, so the host is never over-committed.
-    Destroying(Why),
+    /// An idle warm-pool entry of the named pool: owned by the daemon, no lease, not
+    /// reachable through the API until claimed.
+    Pooled(String),
+    /// Being destroyed, or waiting for the reaper to retry. Not reachable, but it keeps its
+    /// capacity until the container is really gone, so the host is never over-committed.
+    Destroying { why: Why, in_flight: bool },
 }
 
 /// Why a sandbox is being destroyed.
@@ -39,7 +53,7 @@ enum State {
 pub enum Why {
     /// Its lease ran out (counted as reaped).
     Lease,
-    /// `DELETE` or shutdown.
+    /// `DELETE`, shutdown, pool eviction, or the container was found gone.
     Delete,
 }
 
@@ -50,11 +64,24 @@ pub struct Due {
     pub why: Why,
 }
 
+/// What [`Registry::begin_destroy`] decided.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Begin {
+    /// Not in the table: nothing of ours to destroy.
+    NotOurs,
+    /// The caller now owns the destroy and must call `remove` or `destroy_failed`.
+    Started,
+    /// Someone else is destroying it right now.
+    InFlight,
+}
+
 #[derive(Debug, Clone)]
 struct Entry {
     expires: Instant,
     mem_mb: u64,
     state: State,
+    /// Caller labels of a claimed pool sandbox (its Docker labels can't change).
+    labels: BTreeMap<String, String>,
 }
 
 #[derive(Debug, Default)]
@@ -63,6 +90,8 @@ struct Inner {
     /// Slots and memory held by entries plus reservations for creates in flight.
     used_sandboxes: u64,
     used_mem_mb: u64,
+    /// Set at shutdown: no new reservations.
+    closed: bool,
 }
 
 impl Inner {
@@ -72,12 +101,14 @@ impl Inner {
     }
 }
 
-/// Counters for `/health`.
+/// Counters for `/health` and `GET /v1/pool`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub struct Stats {
-    /// Sandboxes reachable through the API.
+    /// Claimed sandboxes reachable through the API.
     pub live: u64,
-    /// Slots in use: live, being destroyed, and creates in flight.
+    /// Idle warm-pool entries.
+    pub pooled: u64,
+    /// Slots in use: live, pooled, being destroyed, and creates in flight.
     pub used: u64,
     pub mem_mb_reserved: u64,
     pub capacity_sandboxes: u64,
@@ -105,7 +136,7 @@ fn lock(m: &Mutex<Inner>) -> MutexGuard<'_, Inner> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-/// The live table. Cheap to share: clone the `Arc` around it.
+/// The live table.
 #[derive(Debug)]
 pub struct Registry {
     cap: Capacity,
@@ -123,6 +154,23 @@ impl Registry {
     /// Hold one slot and `mem_mb` for a create, or fail with `capacity`.
     pub fn reserve(&self, mem_mb: u64) -> Result<Reservation> {
         let mut g = lock(&self.inner);
+        if g.closed {
+            return Err(Error::Capacity("sandboxd is shutting down".into()));
+        }
+        self.check_fits(&g, mem_mb)?;
+        g.used_sandboxes += 1;
+        g.used_mem_mb += mem_mb;
+        Ok(self.reservation(mem_mb))
+    }
+
+    fn check_fits(&self, g: &Inner, mem_mb: u64) -> Result<()> {
+        // Can never fit, even on an empty host: not a retryable `capacity`.
+        if mem_mb > self.cap.mem_mb {
+            return Err(Error::LimitExceeded(format!(
+                "mem_mb={mem_mb} is above this host's total capacity of {} MiB",
+                self.cap.mem_mb
+            )));
+        }
         if g.used_sandboxes + 1 > self.cap.sandboxes {
             return Err(Error::Capacity(format!(
                 "host is at capacity: {} of {} sandboxes in use",
@@ -135,30 +183,79 @@ impl Registry {
                 g.used_mem_mb, self.cap.mem_mb
             )));
         }
-        g.used_sandboxes += 1;
-        g.used_mem_mb += mem_mb;
-        Ok(Reservation {
+        Ok(())
+    }
+
+    fn reservation(&self, mem_mb: u64) -> Reservation {
+        Reservation {
             mem_mb,
             inner: self.inner.clone(),
             committed: false,
-        })
+        }
+    }
+
+    /// Stop handing out reservations (shutdown).
+    pub fn close(&self) {
+        lock(&self.inner).closed = true;
+    }
+
+    fn insert(&self, mut r: Reservation, id: String, entry: Entry) {
+        let mut g = lock(&self.inner);
+        r.committed = true;
+        // Ids are random; a duplicate would double-count. Keep the books right anyway.
+        if let Some(old) = g.entries.insert(id, entry) {
+            g.release(old.mem_mb);
+        }
     }
 
     /// Turn a reservation into a live sandbox whose lease ends at `now + ttl`.
-    pub fn commit(&self, mut r: Reservation, id: String, ttl: Duration, now: Instant) {
-        let mut g = lock(&self.inner);
-        r.committed = true;
-        let previous = g.entries.insert(
+    pub fn commit(&self, r: Reservation, id: String, ttl: Duration, now: Instant) {
+        let mem_mb = r.mem_mb;
+        self.insert(
+            r,
             id,
             Entry {
                 expires: now + ttl,
-                mem_mb: r.mem_mb,
+                mem_mb,
                 state: State::Live,
+                labels: BTreeMap::new(),
             },
         );
-        // Ids are random; a duplicate would double-count. Keep the books right anyway.
-        if let Some(old) = previous {
-            g.release(old.mem_mb);
+    }
+
+    /// Turn a reservation into an idle entry of warm pool `pool`.
+    pub fn commit_pooled(&self, r: Reservation, id: String, pool: &str, now: Instant) {
+        let mem_mb = r.mem_mb;
+        self.insert(
+            r,
+            id,
+            Entry {
+                expires: now,
+                mem_mb,
+                state: State::Pooled(pool.to_string()),
+                labels: BTreeMap::new(),
+            },
+        );
+    }
+
+    /// Hand an idle pool entry to a client: it becomes live with a lease ending at
+    /// `now + ttl`. False if `id` isn't an idle entry (e.g. evicted meanwhile).
+    pub fn claim(
+        &self,
+        id: &str,
+        ttl: Duration,
+        labels: BTreeMap<String, String>,
+        now: Instant,
+    ) -> bool {
+        let mut g = lock(&self.inner);
+        match g.entries.get_mut(id) {
+            Some(e) if matches!(e.state, State::Pooled(_)) => {
+                e.state = State::Live;
+                e.expires = now + ttl;
+                e.labels = labels;
+                true
+            }
+            _ => false,
         }
     }
 
@@ -168,6 +265,11 @@ impl Registry {
             .entries
             .get(id)
             .is_some_and(|e| e.state == State::Live && now < e.expires)
+    }
+
+    /// Caller labels of a claimed sandbox (pool sandboxes keep them only here).
+    pub fn labels(&self, id: &str) -> Option<BTreeMap<String, String>> {
+        lock(&self.inner).entries.get(id).map(|e| e.labels.clone())
     }
 
     /// Extend a lease to `now + ttl`. An unknown, destroyed or already expired sandbox is
@@ -183,23 +285,60 @@ impl Registry {
         }
     }
 
-    /// Mark `id` as being destroyed. Returns false if it isn't in the table (then there is
-    /// nothing of ours to destroy). It keeps its capacity until [`Registry::remove`].
-    pub fn begin_destroy(&self, id: &str) -> bool {
+    /// Take over destroying `id`. On [`Begin::Started`] the caller must finish with
+    /// [`Registry::remove`] (container gone) or [`Registry::destroy_failed`].
+    pub fn begin_destroy(&self, id: &str) -> Begin {
         let mut g = lock(&self.inner);
-        match g.entries.get_mut(id) {
-            Some(e) => {
-                // A lease expiry already under way keeps its reason.
-                if e.state == State::Live {
-                    e.state = State::Destroying(Why::Delete);
-                }
-                true
+        let Some(e) = g.entries.get_mut(id) else {
+            return Begin::NotOurs;
+        };
+        match e.state {
+            State::Destroying {
+                in_flight: true, ..
+            } => Begin::InFlight,
+            State::Destroying { why, .. } => {
+                e.state = State::Destroying {
+                    why,
+                    in_flight: true,
+                };
+                Begin::Started
             }
-            None => false,
+            State::Live | State::Pooled(_) => {
+                e.state = State::Destroying {
+                    why: Why::Delete,
+                    in_flight: true,
+                };
+                Begin::Started
+            }
         }
     }
 
-    /// Forget `id` and free its capacity. Call once its container is gone.
+    /// A destroy didn't complete: give the entry back to the reaper, which retries it.
+    pub fn destroy_failed(&self, id: &str) {
+        if let Some(e) = lock(&self.inner).entries.get_mut(id) {
+            if let State::Destroying { why, .. } = e.state {
+                e.state = State::Destroying {
+                    why,
+                    in_flight: false,
+                };
+            }
+        }
+    }
+
+    /// The container looks gone (Docker says so during an exec). Hide the sandbox and let
+    /// the reaper confirm the removal before its capacity is freed.
+    pub fn mark_gone(&self, id: &str) {
+        if let Some(e) = lock(&self.inner).entries.get_mut(id) {
+            if matches!(e.state, State::Live | State::Pooled(_)) {
+                e.state = State::Destroying {
+                    why: Why::Delete,
+                    in_flight: false,
+                };
+            }
+        }
+    }
+
+    /// Forget `id` and free its capacity. Call only once its container is gone.
     pub fn remove(&self, id: &str) -> bool {
         let mut g = lock(&self.inner);
         match g.entries.remove(id) {
@@ -211,31 +350,74 @@ impl Registry {
         }
     }
 
-    /// Ids the reaper must destroy: live entries whose lease ended (now marked as being
-    /// destroyed) plus entries whose earlier destroy hasn't finished or failed.
+    /// Ids the reaper must destroy now: live entries whose lease ended, plus destroys that
+    /// failed or were handed back. Each returned id is marked in flight; ids someone else is
+    /// destroying right now are skipped.
     pub fn take_expired(&self, now: Instant) -> Vec<Due> {
         let mut g = lock(&self.inner);
-        let mut due: Vec<(Instant, Due)> = g
-            .entries
-            .iter_mut()
-            .filter_map(|(id, e)| {
-                if e.state == State::Live && now >= e.expires {
-                    e.state = State::Destroying(Why::Lease);
-                }
-                match e.state {
-                    State::Destroying(why) => Some((
-                        e.expires,
-                        Due {
-                            id: id.clone(),
-                            why,
-                        },
-                    )),
-                    State::Live => None,
-                }
-            })
-            .collect();
+        let mut due: Vec<(Instant, Due)> = Vec::new();
+        for (id, e) in g.entries.iter_mut() {
+            let why = match e.state {
+                State::Live if now >= e.expires => Why::Lease,
+                State::Destroying {
+                    why,
+                    in_flight: false,
+                } => why,
+                _ => continue,
+            };
+            e.state = State::Destroying {
+                why,
+                in_flight: true,
+            };
+            due.push((
+                e.expires,
+                Due {
+                    id: id.clone(),
+                    why,
+                },
+            ));
+        }
         due.sort_by(|a, b| (a.0, &a.1.id).cmp(&(b.0, &b.1.id)));
         due.into_iter().map(|(_, d)| d).collect()
+    }
+
+    /// The idle pool entry to evict to make room for a create, oldest first, never one of
+    /// `keep` (the pool the request itself would use). The entry is handed to the caller as
+    /// a destroy (`begin_destroy` semantics).
+    pub fn take_evictable(&self, keep: Option<&str>) -> Option<String> {
+        let mut g = lock(&self.inner);
+        let id = g
+            .entries
+            .iter()
+            .filter_map(|(id, e)| match &e.state {
+                State::Pooled(p) if Some(p.as_str()) != keep => Some((e.expires, id.clone())),
+                _ => None,
+            })
+            .min()?
+            .1;
+        if let Some(e) = g.entries.get_mut(&id) {
+            e.state = State::Destroying {
+                why: Why::Delete,
+                in_flight: true,
+            };
+        }
+        Some(id)
+    }
+
+    /// Atomically forget a destroyed entry and reserve for a create in its place, so a
+    /// background refill can't take the freed slot in between.
+    pub fn swap(&self, removed: &str, mem_mb: u64) -> Result<Reservation> {
+        let mut g = lock(&self.inner);
+        if let Some(e) = g.entries.remove(removed) {
+            g.release(e.mem_mb);
+        }
+        if g.closed {
+            return Err(Error::Capacity("sandboxd is shutting down".into()));
+        }
+        self.check_fits(&g, mem_mb)?;
+        g.used_sandboxes += 1;
+        g.used_mem_mb += mem_mb;
+        Ok(self.reservation(mem_mb))
     }
 
     /// Every id in the table, for the shutdown drain.
@@ -245,12 +427,11 @@ impl Registry {
 
     pub fn stats(&self) -> Stats {
         let g = lock(&self.inner);
+        let count =
+            |f: &dyn Fn(&State) -> bool| g.entries.values().filter(|e| f(&e.state)).count() as u64;
         Stats {
-            live: g
-                .entries
-                .values()
-                .filter(|e| e.state == State::Live)
-                .count() as u64,
+            live: count(&|s| *s == State::Live),
+            pooled: count(&|s| matches!(s, State::Pooled(_))),
             used: g.used_sandboxes,
             mem_mb_reserved: g.used_mem_mb,
             capacity_sandboxes: self.cap.sandboxes,
@@ -263,6 +444,25 @@ fn not_found(id: &str) -> Error {
     Error::NotFound(format!("sandbox {id:?} not found"))
 }
 
+/// Destroy `id`, which the caller owns through `begin_destroy` or `take_expired`, and settle
+/// the table: removed when Docker confirms, handed back to the reaper otherwise. Bounded by
+/// [`DESTROY_TIMEOUT`].
+pub async fn finish_destroy(st: &AppState, id: &str) -> Result<()> {
+    let r = match tokio::time::timeout(DESTROY_TIMEOUT, st.backend.destroy(id)).await {
+        Ok(r) => r,
+        Err(_) => Err(Error::Backend(format!(
+            "destroying sandbox {id} took longer than {DESTROY_TIMEOUT:?}; it will be retried"
+        ))),
+    };
+    match &r {
+        Ok(()) => {
+            st.registry.remove(id);
+        }
+        Err(_) => st.registry.destroy_failed(id),
+    }
+    r
+}
+
 /// One reaper pass: destroy every expired sandbox (and retry destroys that failed before).
 /// Returns how many sandboxes were reaped for an expired lease.
 pub async fn reap_once(st: &Arc<AppState>) -> u64 {
@@ -271,7 +471,7 @@ pub async fn reap_once(st: &Arc<AppState>) -> u64 {
     for d in due {
         let st = st.clone();
         set.spawn(async move {
-            let r = st.backend.destroy(&d.id).await;
+            let r = finish_destroy(&st, &d.id).await;
             (d, r)
         });
     }
@@ -279,8 +479,7 @@ pub async fn reap_once(st: &Arc<AppState>) -> u64 {
     while let Some(joined) = set.join_next().await {
         let Ok((d, r)) = joined else { continue };
         match r {
-            // `remove` is true only once, even if a DELETE raced the reaper.
-            Ok(()) if st.registry.remove(&d.id) && d.why == Why::Lease => {
+            Ok(()) if d.why == Why::Lease => {
                 st.reaped_lease.fetch_add(1, Ordering::Relaxed);
                 reaped += 1;
                 tracing::warn!(id = %d.id, "lease expired: sandbox destroyed");
@@ -307,31 +506,37 @@ pub fn spawn_reaper(st: Arc<AppState>) -> tokio::task::JoinHandle<()> {
     })
 }
 
-/// Destroy every sandbox in the table (graceful shutdown), giving up after `limit`.
-/// Returns how many were destroyed. Anything left is removed by the next start's
-/// reconciliation (ADR 0011).
+/// Graceful shutdown: refuse new creates, then destroy everything in the table (claimed
+/// sandboxes and pool entries), including creates that commit while this runs. Gives up
+/// after `limit`; anything left is removed by the next start's reconciliation (ADR 0011).
+/// Returns how many sandboxes were destroyed.
 pub async fn drain(st: &Arc<AppState>, limit: Duration) -> usize {
-    let mut set = JoinSet::new();
-    for id in st.registry.all() {
-        st.registry.begin_destroy(&id);
-        let st = st.clone();
-        set.spawn(async move {
-            let ok = st.backend.destroy(&id).await.is_ok();
-            if ok {
-                st.registry.remove(&id);
-            }
-            ok
-        });
-    }
+    st.registry.close();
+    let deadline = Instant::now() + limit;
     let mut done = 0;
-    let _ = tokio::time::timeout(limit, async {
-        while let Some(r) = set.join_next().await {
-            if matches!(r, Ok(true)) {
-                done += 1;
+    while Instant::now() < deadline {
+        let mut set = JoinSet::new();
+        for id in st.registry.all() {
+            if st.registry.begin_destroy(&id) == Begin::Started {
+                let st = st.clone();
+                set.spawn(async move { finish_destroy(&st, &id).await.is_ok() });
             }
         }
-    })
-    .await;
+        let left = deadline.saturating_duration_since(Instant::now());
+        let _ = tokio::time::timeout(left, async {
+            while let Some(r) = set.join_next().await {
+                if matches!(r, Ok(true)) {
+                    done += 1;
+                }
+            }
+        })
+        .await;
+        // Done once nothing is held: no entries, and no create still holding a reservation.
+        if st.registry.stats().used == 0 {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
     done
 }
 
@@ -380,6 +585,11 @@ mod tests {
 
         let e = reg.reserve(901).expect_err("memory");
         assert_eq!(e.code(), "capacity");
+        assert_eq!(
+            reg.reserve(1001).expect_err("never fits").code(),
+            "limit_exceeded",
+            "a request that can't fit even on an empty host isn't retryable"
+        );
         assert!(e.to_string().contains("MiB"), "{e}");
         assert!(reg.reserve(900).is_ok(), "exactly at the limit fits");
     }
@@ -404,6 +614,13 @@ mod tests {
         assert_eq!(reg.stats().used, 5);
         drop(held);
         assert_eq!(reg.stats().used, 0);
+    }
+
+    #[test]
+    fn closed_registry_refuses_reservations() {
+        let reg = Registry::new(CAP);
+        reg.close();
+        assert_eq!(reg.reserve(1).expect_err("closed").code(), "capacity");
     }
 
     #[test]
@@ -439,8 +656,8 @@ mod tests {
         live(&reg, "early", 200, t0);
 
         assert!(reg.take_expired(t0 + Duration::from_secs(9)).is_empty());
-        let ids = ids(reg.take_expired(t0 + Duration::from_secs(20)));
-        assert_eq!(ids, vec!["early", "late"], "oldest first");
+        let got = ids(reg.take_expired(t0 + Duration::from_secs(20)));
+        assert_eq!(got, vec!["early", "late"], "oldest first");
         assert!(!reg.contains("early", t0));
         assert_eq!(reg.stats().live, 0);
         assert_eq!(
@@ -448,15 +665,20 @@ mod tests {
             2,
             "capacity held until the container is gone"
         );
+        assert!(
+            reg.take_expired(t0 + Duration::from_secs(21)).is_empty(),
+            "in-flight destroys are not handed out twice"
+        );
 
-        // A destroy that failed is returned again on the next tick.
         assert!(reg.remove("early"));
+        reg.destroy_failed("late");
         assert_eq!(
-            reg.take_expired(t0 + Duration::from_secs(21)),
+            reg.take_expired(t0 + Duration::from_secs(22)),
             vec![Due {
                 id: "late".into(),
                 why: Why::Lease
-            }]
+            }],
+            "a failed destroy is retried, still counted as a lease expiry"
         );
         assert!(reg.remove("late"));
         assert_eq!((reg.stats().used, reg.stats().mem_mb_reserved), (0, 0));
@@ -464,19 +686,26 @@ mod tests {
     }
 
     #[test]
-    fn begin_destroy_hides_the_sandbox_but_holds_capacity() {
+    fn one_destroyer_at_a_time() {
         let reg = Registry::new(CAP);
         let t0 = Instant::now();
         live(&reg, "a", 300, t0);
-        assert!(reg.begin_destroy("a"));
+        assert_eq!(reg.begin_destroy("a"), Begin::Started);
         assert!(!reg.contains("a", t0));
         assert_eq!(
             reg.renew("a", TTL, t0).expect_err("gone").code(),
             "not_found"
         );
+        assert_eq!(reg.begin_destroy("a"), Begin::InFlight, "a second DELETE");
+        assert!(
+            reg.take_expired(t0 + Duration::from_secs(60)).is_empty(),
+            "the reaper doesn't race a DELETE in flight"
+        );
         assert_eq!(reg.stats().mem_mb_reserved, 300);
-        assert!(!reg.begin_destroy("unknown"));
-        // Not yet removed (e.g. the destroy failed): the reaper retries it.
+        assert_eq!(reg.begin_destroy("unknown"), Begin::NotOurs);
+
+        // The DELETE failed: the reaper takes over.
+        reg.destroy_failed("a");
         assert_eq!(
             reg.take_expired(t0 + Duration::from_secs(60)),
             vec![Due {
@@ -485,5 +714,76 @@ mod tests {
             }],
             "a failed DELETE is retried, not counted as a reap"
         );
+    }
+
+    #[test]
+    fn mark_gone_hides_and_hands_to_the_reaper() {
+        let reg = Registry::new(CAP);
+        let t0 = Instant::now();
+        live(&reg, "a", 100, t0);
+        reg.mark_gone("a");
+        assert!(!reg.contains("a", t0));
+        assert_eq!(reg.stats().used, 1, "freed only once the reaper confirms");
+        assert_eq!(ids(reg.take_expired(t0)), vec!["a"]);
+    }
+
+    #[test]
+    fn pool_entries_claim_and_evict() {
+        let reg = Registry::new(Capacity {
+            sandboxes: 3,
+            mem_mb: 1000,
+        });
+        let t0 = Instant::now();
+        reg.commit_pooled(reg.reserve(100).expect("r"), "p1".into(), "py", t0);
+        reg.commit_pooled(
+            reg.reserve(100).expect("r"),
+            "p2".into(),
+            "node",
+            t0 + Duration::from_secs(1),
+        );
+        let s = reg.stats();
+        assert_eq!((s.live, s.pooled, s.used), (0, 2, 2));
+        assert!(
+            !reg.contains("p1", t0),
+            "idle pool entries aren't reachable"
+        );
+        assert!(
+            reg.take_expired(t0 + Duration::from_secs(999)).is_empty(),
+            "no lease"
+        );
+
+        let labels = BTreeMap::from([("test".to_string(), "x".to_string())]);
+        assert!(reg.claim("p1", TTL, labels.clone(), t0));
+        assert!(!reg.claim("p1", TTL, labels.clone(), t0), "claimed once");
+        assert!(reg.contains("p1", t0));
+        assert_eq!(reg.labels("p1"), Some(labels));
+
+        assert_eq!(
+            reg.take_evictable(Some("node")),
+            None,
+            "never the request's own pool"
+        );
+        assert_eq!(reg.take_evictable(Some("py")).as_deref(), Some("p2"));
+        assert!(
+            !reg.claim("p2", TTL, BTreeMap::new(), t0),
+            "evicted entries can't be claimed"
+        );
+        let r = reg.swap("p2", 900).expect("room after eviction");
+        assert_eq!(reg.stats().used, 2, "one freed, one reserved, atomically");
+        drop(r);
+    }
+
+    #[test]
+    fn swap_still_respects_capacity() {
+        let reg = Registry::new(Capacity {
+            sandboxes: 2,
+            mem_mb: 300,
+        });
+        let t0 = Instant::now();
+        reg.commit_pooled(reg.reserve(100).expect("r"), "p".into(), "py", t0);
+        live(&reg, "a", 200, t0);
+        assert_eq!(reg.take_evictable(None).as_deref(), Some("p"));
+        assert_eq!(reg.swap("p", 101).expect_err("too big").code(), "capacity");
+        assert_eq!(reg.stats().used, 1, "the evicted entry is still freed");
     }
 }

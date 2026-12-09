@@ -51,6 +51,9 @@ async fn run(cfg: Config) -> Result<(), String> {
         // Started before Docker: create re-checks the runtime once Docker is up.
         Err(e) => tracing::warn!(error = %e, "docker not reachable yet; /health reports degraded"),
     }
+    // One daemon per instance per host (ADR 0011): held until the process exits, so a crash
+    // releases it and the restart can reconcile.
+    let _lock = lock_instance(&cfg)?;
     let state = Arc::new(AppState::new(Arc::new(backend), cfg.clone()));
     // Startup reconciliation before serving: destroy this instance's sandboxes left by an
     // earlier process (ADR 0011). If Docker isn't reachable yet, the first create does it.
@@ -83,10 +86,14 @@ async fn serve(cfg: &Config, app: axum::Router) -> Result<(), String> {
             if let Some(dir) = path.parent() {
                 secure_socket_dir(dir)?;
             }
-            // Remove a stale socket from a previous run, but never a regular file.
+            // Remove a stale socket from a previous run, but never a regular file, and never
+            // one something is still listening on.
             if let Ok(meta) = std::fs::symlink_metadata(path) {
                 if !meta.file_type().is_socket() {
                     return Err(format!("{path:?} exists and is not a socket"));
+                }
+                if std::os::unix::net::UnixStream::connect(path).is_ok() {
+                    return Err(format!("{path:?} is in use by another process"));
                 }
                 std::fs::remove_file(path).map_err(|e| format!("remove stale {path:?}: {e}"))?;
             }
@@ -117,6 +124,27 @@ async fn serve(cfg: &Config, app: axum::Router) -> Result<(), String> {
 /// Create the socket's directory as 0700, or accept an existing one only if no other user
 /// can write to it. Otherwise another local user could swap the socket for their own and
 /// receive (and forge) the orchestrator's sandbox traffic.
+/// Take the exclusive per-instance lock, or fail if another daemon holds it. Uses std's
+/// `flock`-based `File::try_lock`; no new dependency.
+fn lock_instance(cfg: &Config) -> Result<std::fs::File, String> {
+    secure_socket_dir(&cfg.lock_dir)?;
+    let path = cfg.lock_dir.join(format!("instance-{}.lock", cfg.instance));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("open {path:?}: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "another sandboxd is running with instance {:?} on this host ({path:?} is locked)",
+            cfg.instance
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {path:?}: {e}")),
+    }
+}
+
 fn secure_socket_dir(dir: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {

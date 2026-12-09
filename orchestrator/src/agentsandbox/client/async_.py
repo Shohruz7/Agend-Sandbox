@@ -125,19 +125,25 @@ class AsyncSandboxdClient:
             headers={"Content-Type": "application/octet-stream"},
         )
 
-    async def lease(self, sandbox_id: str, ttl_s: int | None = None) -> Lease:
+    async def lease(
+        self, sandbox_id: str, ttl_s: int | None = None, *, http_timeout_s: float | None = None
+    ) -> Lease:
         """Renew a sandbox's lease; see `SandboxdClient.lease`."""
         resp = await self._request(
-            "POST", c.sandbox_path(sandbox_id, "/lease"), json=c.lease_body(ttl_s)
+            "POST",
+            c.sandbox_path(sandbox_id, "/lease"),
+            json=c.lease_body(ttl_s),
+            timeout=http_timeout_s if http_timeout_s is not None else self._timeout,
         )
         return Lease.from_json(c.json_of(resp))
 
     async def _heartbeat(self, sandbox_id: str, ttl_s: int) -> None:
         interval = c.heartbeat_interval(ttl_s)
+        per_call = c.heartbeat_timeout(ttl_s, self._timeout)
         while True:
             await asyncio.sleep(interval)
             try:
-                await self.lease(sandbox_id, ttl_s)
+                await self.lease(sandbox_id, ttl_s, http_timeout_s=per_call)
             except NotFound:
                 log.warning("sandbox %s lost its lease; heartbeat stopped", sandbox_id)
                 return
@@ -175,10 +181,17 @@ class AsyncSandboxdClient:
                 beat = asyncio.create_task(self._heartbeat(info.id, ttl))
             yield info
         finally:
-            if beat is not None:
-                beat.cancel()
-                try:
-                    await beat
-                except asyncio.CancelledError:
-                    pass
-            await self.destroy(info.id)
+            try:
+                if beat is not None:
+                    beat.cancel()
+                    try:
+                        await beat
+                    except asyncio.CancelledError:
+                        # Ours (the cancel above) is expected; one aimed at this task isn't.
+                        me = asyncio.current_task()
+                        if me is not None and me.cancelling():
+                            raise
+                    except Exception:
+                        log.exception("heartbeat for sandbox %s failed", info.id)
+            finally:
+                await self.destroy(info.id)

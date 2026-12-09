@@ -23,8 +23,8 @@ use tokio::sync::OnceCell;
 use tokio::time::Instant;
 
 use super::{
-    is_sandbox_id, new_sandbox_id, Backend, BoxFut, ExecResult, ExecSpec, Killed, SandboxInfo,
-    SandboxSpec,
+    is_sandbox_id, new_sandbox_id, Backend, BoxFut, ExecResult, ExecSpec, Killed, Reconciled,
+    SandboxInfo, SandboxSpec,
 };
 use crate::config::{Config, Runtime};
 use crate::error::{Error, Result};
@@ -231,7 +231,7 @@ impl DockerBackend {
             .map(|_| ())
     }
 
-    async fn reconcile_impl(&self) -> Result<usize> {
+    async fn reconcile_impl(&self) -> Result<Reconciled> {
         let filters = HashMap::from([(
             "label".to_string(),
             vec![
@@ -248,7 +248,7 @@ impl DockerBackend {
             .list_containers(Some(opts))
             .await
             .map_err(|e| Error::Backend(format!("list containers: {e}")))?;
-        let mut removed = 0;
+        let mut out = Reconciled::default();
         for c in found {
             // Belt and braces: only names sandboxd generates, so a hand-made container that
             // copied our labels is still never touched.
@@ -262,10 +262,15 @@ impl DockerBackend {
                 continue;
             };
             self.mark_destroying(&name);
-            self.remove(&name).await?;
-            removed += 1;
+            match self.remove(&name).await {
+                Ok(()) => out.removed += 1,
+                Err(e) => {
+                    tracing::warn!(id = %name, error = %e, "reconciliation: could not remove");
+                    out.failed.push(name);
+                }
+            }
         }
-        Ok(removed)
+        Ok(out)
     }
 
     async fn create_impl(&self, spec: SandboxSpec) -> Result<SandboxInfo> {
@@ -329,11 +334,18 @@ impl DockerBackend {
             .build();
         match self.docker.remove_container(id, Some(opts)).await {
             Ok(()) => Ok(()),
-            // Already gone, or someone else is removing it: destroy is idempotent.
+            // Already gone: destroy is idempotent.
             Err(DockerError::DockerResponseServerError {
-                status_code: 404 | 409,
-                ..
+                status_code: 404, ..
             }) => Ok(()),
+            // Someone else's removal is in progress. Not gone yet: report it, so the caller
+            // keeps the sandbox's capacity and the reaper retries until Docker says 404.
+            Err(DockerError::DockerResponseServerError {
+                status_code: 409,
+                message,
+            }) => Err(Error::Backend(format!(
+                "remove container: still being removed ({message})"
+            ))),
             Err(e) => Err(Error::Backend(format!("remove container: {e}"))),
         }
     }
@@ -588,6 +600,7 @@ impl DockerBackend {
             stderr: err.text,
             duration_ms: t0.elapsed().as_millis() as u64,
             killed,
+            sandbox_gone: false,
         })
     }
 
@@ -811,7 +824,7 @@ impl DockerBackend {
             tracing::error!(%id, error = %e, "could not remove dead sandbox");
         }
         if !death.oom_killed {
-            return Err(Error::Backend(format!(
+            return Err(Error::SandboxDied(format!(
                 "sandbox {id} died during exec (container exit {:?}); it has been removed",
                 death.exit_code
             )));
@@ -823,6 +836,7 @@ impl DockerBackend {
             stderr: err.text,
             duration_ms: t0.elapsed().as_millis() as u64,
             killed: Some(Killed::Oom),
+            sandbox_gone: true,
         })
     }
 
@@ -1035,7 +1049,7 @@ impl Backend for DockerBackend {
         })
     }
 
-    fn reconcile(&self) -> BoxFut<'_, usize> {
+    fn reconcile(&self) -> BoxFut<'_, Reconciled> {
         Box::pin(self.reconcile_impl())
     }
 

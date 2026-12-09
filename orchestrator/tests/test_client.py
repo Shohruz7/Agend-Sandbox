@@ -333,8 +333,10 @@ def test_sandbox_heartbeat_renews_while_the_block_runs() -> None:
         assert rec.requests[-1].method == "DELETE"
         time.sleep(0.5)
         assert _lease_count(rec) == renewals, "heartbeat kept running after the block"
-    bodies = [json.loads(r.content) for r in rec.requests if r.url.path.endswith("/lease")]
-    assert all(b == {"ttl_s": 1} for b in bodies)
+    leases = [r for r in rec.requests if r.url.path.endswith("/lease")]
+    assert all(json.loads(r.content) == {"ttl_s": 1} for r in leases)
+    # Renewals are bounded by the gap between them (ttl/3), not the client's 30 s timeout.
+    assert leases[-1].extensions["timeout"]["read"] == pytest.approx(1 / 3)
 
 
 def test_sandbox_without_heartbeat_never_renews() -> None:
@@ -392,6 +394,63 @@ def test_async_heartbeat_renews_and_stops() -> None:
             return n
 
     assert asyncio.run(run()) >= 3
+
+
+def test_async_unexpected_heartbeat_error_still_destroys() -> None:
+    short = httpx.Response(200, json={"id": SB, "ttl_s": 1, "expires_at": 1})
+    leases = 0
+    rec = Recorder(
+        {
+            ("POST", "/v1/sandboxes"): httpx.Response(201, json=CREATED),
+            ("DELETE", f"/v1/sandboxes/{SB}"): httpx.Response(204),
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal leases
+        if request.url.path.endswith("/lease"):
+            leases += 1
+            if leases > 1:
+                raise RuntimeError("not a SandboxdError")
+            return short
+        return rec(request)
+
+    async def run() -> None:
+        async with AsyncSandboxdClient(transport=httpx.MockTransport(handler)) as c:
+            with pytest.raises(ValueError, match="body"):
+                async with c.sandbox("img", ttl_s=1):
+                    await asyncio.sleep(0.6)  # the heartbeat has died by now
+                    raise ValueError("body")
+
+    asyncio.run(run())
+    assert leases >= 2
+    assert rec.requests[-1].method == "DELETE", "destroy must run, and the body's error win"
+
+
+def test_sync_unexpected_heartbeat_error_stops_the_thread() -> None:
+    short = httpx.Response(200, json={"id": SB, "ttl_s": 1, "expires_at": 1})
+    leases = 0
+    rec = Recorder(
+        {
+            ("POST", "/v1/sandboxes"): httpx.Response(201, json=CREATED),
+            ("DELETE", f"/v1/sandboxes/{SB}"): httpx.Response(204),
+        }
+    )
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        nonlocal leases
+        if request.url.path.endswith("/lease"):
+            leases += 1
+            if leases > 1:
+                raise RuntimeError("not a SandboxdError")
+            return short
+        return rec(request)
+
+    with SandboxdClient(transport=httpx.MockTransport(handler)) as c:
+        with c.sandbox("img", ttl_s=1):
+            time.sleep(1.1)
+    assert leases == 2, "stopped after the unexpected error instead of looping"
+    assert rec.requests[-1].method == "DELETE"
 
 
 def test_health_parses_m3_fields_and_tolerates_older_daemons() -> None:

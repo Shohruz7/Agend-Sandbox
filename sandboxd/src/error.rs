@@ -32,6 +32,10 @@ pub enum Error {
     Capacity(String),
     #[error("{0}")]
     Backend(String),
+    /// The sandbox died (and was removed) while serving the request. Same wire code as
+    /// `Backend`; the variant lets the API drop it from the live table.
+    #[error("{0}")]
+    SandboxDied(String),
 }
 
 /// Result alias used across the crate.
@@ -48,7 +52,7 @@ impl Error {
             Error::ImageNotFound(_) => "image_not_found",
             Error::LimitExceeded(_) | Error::TooLarge(_) => "limit_exceeded",
             Error::Capacity(_) => "capacity",
-            Error::Backend(_) => "backend_error",
+            Error::Backend(_) | Error::SandboxDied(_) => "backend_error",
         }
     }
 
@@ -61,7 +65,7 @@ impl Error {
             Error::LimitExceeded(_) => StatusCode::UNPROCESSABLE_ENTITY,
             Error::TooLarge(_) => StatusCode::PAYLOAD_TOO_LARGE,
             Error::Capacity(_) => StatusCode::SERVICE_UNAVAILABLE,
-            Error::Backend(_) => StatusCode::BAD_GATEWAY,
+            Error::Backend(_) | Error::SandboxDied(_) => StatusCode::BAD_GATEWAY,
         }
     }
 }
@@ -75,7 +79,7 @@ pub struct ErrorBody<'a> {
 
 impl IntoResponse for Error {
     fn into_response(self) -> Response {
-        if matches!(self, Error::Backend(_)) {
+        if matches!(self, Error::Backend(_) | Error::SandboxDied(_)) {
             tracing::warn!(code = self.code(), error = %self, "request failed");
         }
         let body = ErrorBody {
@@ -102,6 +106,7 @@ mod tests {
             (Error::TooLarge("x".into()), "limit_exceeded", 413),
             (Error::Capacity("x".into()), "capacity", 503),
             (Error::Backend("x".into()), "backend_error", 502),
+            (Error::SandboxDied("x".into()), "backend_error", 502),
         ];
         for (err, code, status) in cases {
             assert_eq!(err.code(), code);

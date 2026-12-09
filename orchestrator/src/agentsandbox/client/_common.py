@@ -114,6 +114,12 @@ def heartbeat_interval(ttl_s: int) -> float:
     return max(ttl_s / HEARTBEATS_PER_TTL, MIN_HEARTBEAT_S)
 
 
+def heartbeat_timeout(ttl_s: int, client_timeout: float) -> float:
+    """One renewal may not take longer than the gap between renewals: a hung call must not
+    block the next ones past the TTL, nor delay the block's exit by the client timeout."""
+    return min(client_timeout, heartbeat_interval(ttl_s))
+
+
 def check(resp: httpx.Response) -> httpx.Response:
     if resp.is_success:
         return resp

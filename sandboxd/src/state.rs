@@ -53,9 +53,19 @@ impl AppState {
     pub async fn ensure_reconciled(&self) -> Result<()> {
         self.reconciled
             .get_or_try_init(|| async {
-                let n = self.backend.reconcile().await?;
+                let r = self.backend.reconcile().await?;
+                let n = r.removed;
                 self.reaped_orphan
                     .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                if !r.failed.is_empty() {
+                    // Not done: an orphan still holds resources. Every create (and /health)
+                    // retries until it's gone.
+                    return Err(Error::Backend(format!(
+                        "reconciliation: could not remove {} leftover sandbox(es) of this instance: {}",
+                        r.failed.len(),
+                        r.failed.join(", ")
+                    )));
+                }
                 if n > 0 {
                     tracing::warn!(
                         destroyed = n,
