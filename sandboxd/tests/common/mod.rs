@@ -98,14 +98,25 @@ impl Harness {
         let docker = backend.docker().clone();
         ensure_image(&docker, &image()).await;
         let state = Arc::new(AppState::new(Arc::new(backend), cfg));
-        Some(Self {
+        let label = uuid::Uuid::new_v4().simple().to_string();
+        Some(Self::from_parts(state, docker, label, runtime))
+    }
+
+    /// A harness around an existing daemon state (e.g. one pointed at a broken Docker).
+    pub fn from_parts(
+        state: Arc<AppState>,
+        docker: Docker,
+        test_label: String,
+        runtime: Runtime,
+    ) -> Self {
+        Self {
             app: sandboxd::api::router(state.clone()),
             docker,
-            test_label: uuid::Uuid::new_v4().simple().to_string(),
+            test_label,
             runtime,
             reaper: sandboxd::lease::spawn_reaper(state.clone()),
             state,
-        })
+        }
     }
 
     pub async fn call(&self, req: Request<Body>) -> (StatusCode, Bytes) {

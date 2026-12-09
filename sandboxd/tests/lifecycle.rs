@@ -336,16 +336,8 @@ async fn docker_unreachable_is_backend_error() {
     };
     let cfg = Arc::new(cfg);
     let backend = sandboxd::backend::docker::DockerBackend::connect(cfg.clone()).expect("client");
-    let app = sandboxd::api::router(Arc::new(sandboxd::state::AppState::new(
-        Arc::new(backend),
-        cfg,
-    )));
-    let bad = common::Harness {
-        app,
-        docker: h.docker.clone(),
-        test_label: h.test_label.clone(),
-        runtime: h.runtime,
-    };
+    let state = Arc::new(sandboxd::state::AppState::new(Arc::new(backend), cfg));
+    let bad = common::Harness::from_parts(state, h.docker.clone(), h.test_label.clone(), h.runtime);
     let (s, v) = bad.create_raw(json!({"image": image()}), None).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
     assert_eq!(v["code"], "backend_error");
