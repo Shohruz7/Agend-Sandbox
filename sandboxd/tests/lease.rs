@@ -114,7 +114,10 @@ async fn reaping_during_an_exec_ends_the_exec_cleanly() {
     // The exec ends as soon as its process is killed; the reaper's removal of the
     // container finishes a moment later. Wait for the reaper to report it, then check.
     while h.state.reaped_lease.load(Ordering::Relaxed) == 0 {
-        assert!(t0.elapsed() < Duration::from_secs(10), "reaper never finished");
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "reaper never finished"
+        );
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
     h.assert_no_leaks().await;
