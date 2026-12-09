@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md). M2a (gVisor default) and M2b (escape suite: 12/12 contained under runc and runsc) are done; waiting for CI and the first nightly run, then `/wrap`. Branch `task/M2-isolation`. Details: [docs/progress/M2-isolation/](progress/M2-isolation/README.md)
+**Current task:** none. M2 is wrapped (PR #2 ready for review); next is M3, see **Next**.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -9,11 +9,11 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 |---|---|---|---|
 | Starter kit | 2026-12-05 | agent setup, SPEC, compiling scaffold | — |
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
+| M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 
 ## Next
-1. ~~CI and first nightly~~: green on PR #2 (12/12 under runc and gVisor on x86; nightly `canary_same_host: true`)
-2. `/wrap` M2: final review, PR description, PR #2 out of draft
-3. Then M3 (warm pools, snapshots, leases)
+1. Review and merge PR #2 (M2)
+2. `/task M3`: warm pools, snapshots, leases (SPEC M3; ADR 0005 workspace storage, incl. whether the workspace allows exec)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -31,7 +31,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 
 ## Open questions for the human
 - Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
-- Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have?
+- Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
+- Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 
 ## Later / ideas (not in scope yet)
 - Export the exec kill reasons and start latency as Prometheus metrics (M9)

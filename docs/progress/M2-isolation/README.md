@@ -1,7 +1,7 @@
 # M2: Isolation
 
-**Status:**
-- **M2a** (gVisor default): done. CI is green on draft PR #2, with gVisor running on GitHub's x86 runners.
+**Status:** done (wrapped 2026-12-09). PR #2 is ready for review; CI and the first nightly run are green.
+- **M2a** (gVisor default): done.
 - **M2b** (escape suite): done. 12/12 attacks contained under both runtimes; see E5 in `docs/benchmarks.md`.
 
 Branch `task/M2-isolation` · task file `docs/tasks/M2.md`
@@ -13,6 +13,7 @@ sandboxd now runs sandboxes under gVisor (`runsc`) by default and refuses to sta
 | [decisions.md](decisions.md) | Spike findings (gVisor vs. runc) and the decisions they forced |
 | [acceptance.md](acceptance.md) | M2 acceptance criteria → evidence |
 | [followups.md](followups.md) | Known limits and later work |
+| [pr-description.md](pr-description.md) | PR #2 description |
 
 ## How to run it
 ```bash
