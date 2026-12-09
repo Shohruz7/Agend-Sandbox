@@ -36,9 +36,10 @@ fmt:
 lint:
 	cargo fmt --all -- --check
 	cargo clippy --all-targets -- -D warnings
-	$(PY) ruff format --check .
-	$(PY) ruff check .
+	$(PY) ruff format --check . ../bench
+	$(PY) ruff check . ../bench
 	$(PY) mypy
+	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py
 
 # Full suite. Docker-backed tests skip with a message when Docker is unavailable.
 test:

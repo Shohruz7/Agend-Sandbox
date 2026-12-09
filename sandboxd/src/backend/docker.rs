@@ -906,7 +906,7 @@ fn map_exec_err(e: DockerError, id: &str) -> Error {
 /// try again" under gVisor at the process limit; M2b finding), or with no output at all.
 fn classify_kill(exit: Option<i64>, stdout: &str, stderr: &str) -> KillOutcome {
     let (stdout, stderr) = (stdout.trim(), stderr.trim());
-    let why = format!("kill exited {exit:?}: {stderr}{stdout}");
+    let why = format!("kill exited {exit:?}: stderr={stderr:?} stdout={stdout:?}");
     let never_ran = stdout.is_empty() || stdout.starts_with("OCI runtime exec failed");
     match exit {
         Some(0) => KillOutcome::Killed,

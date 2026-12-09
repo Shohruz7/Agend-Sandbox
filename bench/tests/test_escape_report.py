@@ -48,9 +48,12 @@ def test_parses_failure_messages() -> None:
 
 def test_contained_needs_a_pass_and_evidence() -> None:
     results = {a: "ok" for a in er.ATTACKS} | {"fork_bomb": "FAILED"}
-    evidence = er.parse_evidence(
-        [json.dumps({"id": a, "runtime": "runsc", "evidence": {"x": 1}}) for a in er.ATTACKS] + [""]
+    evidence, problems = er.parse_evidence(
+        [json.dumps({"id": a, "runtime": "runsc", "evidence": {"x": 1}}) for a in er.ATTACKS]
+        + [""],
+        "runsc",
     )
+    assert problems == []
     del evidence["setuid"]  # passed, but recorded nothing: not counted
     r = er.build_report("runsc", results, evidence, {"fork_bomb": "boom"})
 
@@ -78,3 +81,23 @@ def test_attack_ids_match_the_suite() -> None:
         if prev.strip() == "#[tokio::test]"
     ]
     assert tests == er.ATTACKS
+
+
+def test_bad_or_foreign_evidence_counts_as_none() -> None:
+    lines = [
+        '{"id": "dns", "runtime": "runsc", "evid',  # torn line
+        json.dumps({"id": "setuid", "runtime": "runc", "evidence": {}}),  # other runtime
+        json.dumps({"id": "proc_sys", "runtime": "runsc", "evidence": {"ok": True}}),
+    ]
+    ev, problems = er.parse_evidence(lines, "runsc")
+    assert ev == {"proc_sys": {"ok": True}}
+    assert len(problems) == 2
+    assert "unreadable" in problems[0] and "recorded under runc" in problems[1]
+
+
+def test_output_path_never_overwrites(tmp_path: Path) -> None:
+    first = er.output_path(tmp_path, "runsc", "abcdef123")
+    first.write_text("{}")
+    second = er.output_path(tmp_path, "runsc", "abcdef123")
+    assert first.name.startswith("escape-runsc-") and first.name.endswith("-abcdef1.json")
+    assert second != first and second.name.endswith("-abcdef1-2.json")

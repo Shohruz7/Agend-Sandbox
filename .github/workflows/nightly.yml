@@ -7,6 +7,12 @@ on:
   schedule:
     - cron: "17 4 * * *"
   workflow_dispatch:
+  # schedule and workflow_dispatch only work once this file is on main, so a PR that changes
+  # the nightly (or the report script) runs it once to prove it.
+  pull_request:
+    paths:
+      - .github/workflows/nightly.yml
+      - bench/escape_report.py
 
 permissions:
   contents: read
@@ -41,16 +47,18 @@ jobs:
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
+      # Written to the runner's temp dir, not bench/results: only this run's report is uploaded,
+      # never the committed files from the checkout.
       - name: Escape suite and report (runsc)
-        run: make escape-report RUNTIME=runsc ARGS=--host-label=gha-ubuntu-x86
+        run: make escape-report RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/escape"
 
       - name: Upload report
         if: always()
         uses: actions/upload-artifact@v7
         with:
           name: escape-runsc-${{ github.run_id }}
-          path: bench/results/escape-*.json
-          if-no-files-found: warn
+          path: ${{ runner.temp }}/escape/escape-*.json
+          if-no-files-found: error
 
       - name: No leaked sandboxes
         if: always()

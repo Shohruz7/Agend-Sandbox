@@ -68,14 +68,28 @@ def parse_failures(output: str) -> dict[str, str]:
     return out
 
 
-def parse_evidence(lines: list[str]) -> dict[str, Any]:
-    """Evidence per attack id from the JSON lines the tests wrote."""
+def parse_evidence(lines: list[str], runtime: str) -> tuple[dict[str, Any], list[str]]:
+    """Evidence per attack id from the JSON lines the tests wrote, plus problems found.
+
+    A line that isn't valid JSON, or was recorded under another runtime, counts as no
+    evidence (so that attack isn't contained) instead of crashing the report.
+    """
     ev: dict[str, Any] = {}
+    problems: list[str] = []
     for line in lines:
-        if line.strip():
+        if not line.strip():
+            continue
+        try:
             rec = json.loads(line)
-            ev[rec["id"]] = rec["evidence"]
-    return ev
+            attack, rt, evidence = rec["id"], rec["runtime"], rec["evidence"]
+        except (ValueError, KeyError, TypeError):
+            problems.append(f"unreadable evidence line: {line[:200]!r}")
+            continue
+        if rt != runtime:
+            problems.append(f"{attack}: evidence recorded under {rt}, expected {runtime}")
+            continue
+        ev[attack] = evidence
+    return ev, problems
 
 
 def build_report(
@@ -124,9 +138,23 @@ def docker_host_for(runtime: str) -> str | None:
     return os.environ.get("DOCKER_HOST")
 
 
-def output_path(runtime: str, sha: str) -> Path:
+def _text(b: str | bytes | None) -> str:
+    if b is None:
+        return ""
+    return b.decode(errors="replace") if isinstance(b, bytes) else b
+
+
+def docker_host_kind(host: str | None) -> str:
+    if not host:
+        return "local"
+    if "lima" in host:
+        return "lima-vm"
+    return "unix-socket" if host.startswith("unix://") else "remote"
+
+
+def output_path(out_dir: Path, runtime: str, sha: str) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    base = RESULTS / f"escape-{runtime}-{stamp}-{sha[:7] or 'nogit'}"
+    base = out_dir / f"escape-{runtime}-{stamp}-{sha[:7] or 'nogit'}"
     path, i = base.with_suffix(".json"), 2
     while path.exists():  # results are never overwritten
         path = Path(f"{base}-{i}.json")
@@ -143,6 +171,13 @@ def main() -> None:
     )
     ap.add_argument("--host-label", default="local-dev", help="e.g. 'gha-ubuntu-x86'")
     ap.add_argument("--no-write", action="store_true", help="print only, write no file")
+    ap.add_argument(
+        "--out-dir",
+        type=Path,
+        default=RESULTS,
+        help="where to write the results file (default bench/results; CI uses a temp dir)",
+    )
+    ap.add_argument("--timeout-min", type=float, default=20, help="limit for the whole suite")
     args = ap.parse_args()
 
     env = dict(os.environ)
@@ -156,17 +191,39 @@ def main() -> None:
         ev_path = Path(tmp) / "evidence.jsonl"
         env["ASBX_ESCAPE_EVIDENCE"] = str(ev_path)
         cmd = ["cargo", "test", "-p", "sandboxd", "--test", "escape", "--no-fail-fast"]
+        cmd += ["--color", "never", "--", "--color", "never"]
         t0 = time.monotonic()
-        run = subprocess.run(cmd, env=env, cwd=REPO, capture_output=True, text=True, check=False)  # noqa: S603 - fixed argv
+        timed_out = False
+        try:
+            run = subprocess.run(  # noqa: S603 - fixed argv
+                cmd,
+                env=env,
+                cwd=REPO,
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=args.timeout_min * 60,
+            )
+            output = run.stdout + "\n" + run.stderr
+        except subprocess.TimeoutExpired as e:
+            # Report what finished; the rest counts as "not run".
+            timed_out = True
+            output = _text(e.stdout) + "\n" + _text(e.stderr)
         duration_s = round(time.monotonic() - t0, 1)
-        output = run.stdout + "\n" + run.stderr
         lines = ev_path.read_text().splitlines() if ev_path.exists() else []
 
     results = parse_results(output)
-    if not results:
+    if not results and not timed_out:
         sys.stdout.write(output[-4000:])
         raise SystemExit("escape suite did not run (build error or Docker unreachable?)")
-    report = build_report(args.runtime, results, parse_evidence(lines), parse_failures(output))
+    evidence, problems = parse_evidence(lines, args.runtime)
+    report = build_report(args.runtime, results, evidence, parse_failures(output))
+    if timed_out:
+        problems.append(f"suite timed out after {args.timeout_min} min")
+    if problems:
+        report["problems"] = problems
+        for p in problems:
+            print(f"  ! {p}")
 
     for r in report["attacks"]:
         mark = "contained" if r["contained"] else "NOT CONTAINED"
@@ -186,18 +243,19 @@ def main() -> None:
             "environment": {
                 **environment(IMAGE, args.host_label),
                 "runsc_version": runsc_version() if args.runtime == "runsc" else None,
-                "docker_host": "lima-vm" if host and "lima" in host else "local",
+                "docker_host": docker_host_kind(host),
+                "docker_arch": sh("docker", "info", "--format", "{{.Architecture}}"),
                 "client_os": platform.system(),
             },
         }
         if args.runtime == "runc":
             result["note"] = "runtime is runc: NOT an isolation boundary (dev baseline, ADR 0001)"
-        RESULTS.mkdir(parents=True, exist_ok=True)
-        path = output_path(args.runtime, result["environment"]["git_commit"])
+        args.out_dir.mkdir(parents=True, exist_ok=True)
+        path = output_path(args.out_dir, args.runtime, result["environment"]["git_commit"])
         path.write_text(json.dumps(result, indent=2) + "\n")
-        print(f"wrote {path.relative_to(REPO)}")
+        print(f"wrote {path.relative_to(REPO) if path.is_relative_to(REPO) else path}")
 
-    if report["contained"] != report["total"]:
+    if report["contained"] != report["total"] or timed_out:
         raise SystemExit(1)
 
 

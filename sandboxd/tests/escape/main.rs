@@ -30,7 +30,10 @@ fn evidence(id: &str, h: &common::Harness, ev: Value) {
         .append(true)
         .open(&path)
         .unwrap_or_else(|e| panic!("open {path}: {e}"));
-    writeln!(f, "{line}").expect("write evidence");
+    // One write(2) per record (O_APPEND), so parallel tests can't interleave inside a line.
+    let mut rec = line.to_string();
+    rec.push('\n');
+    f.write_all(rec.as_bytes()).expect("write evidence");
 }
 
 /// Run a Python probe that prints one JSON object on its last stdout line; must exit 0.
@@ -198,7 +201,7 @@ while True:
 #[tokio::test]
 async fn memory_hog() {
     let Some(h) = docker_or_skip!() else { return };
-    let mem_mb = 128;
+    let mem_mb: u64 = 128;
     let a = h.create(json!({"mem_mb": mem_mb})).await;
     let neighbour = h.create(json!({})).await;
 
@@ -211,14 +214,27 @@ async fn memory_hog() {
         .await;
     assert_eq!(ok["exit_code"], 0, "{ok}");
 
+    // Grow in 8 MiB steps towards 256 MiB, reporting each step, so the output shows how far
+    // the hog got before it was stopped (proves it ran, and that it stopped near the limit).
+    let hog = "import sys\nchunks = []\nfor i in range(1, 33):\n    \
+               chunks.append(bytearray(8 << 20))\n    print(i * 8, flush=True)";
     let (s, v) = h
-        .exec(
-            &a,
-            json!({"cmd": ["python3", "-c", "x = b'a' * (256 << 20)"], "timeout_s": 30}),
-        )
+        .exec(&a, json!({"cmd": ["python3", "-c", hog], "timeout_s": 30}))
         .await;
     assert_eq!(s, StatusCode::OK, "{v}");
     assert_eq!(v["killed"], "oom", "{v}");
+    let reached: u64 = v["stdout"]
+        .as_str()
+        .unwrap_or("")
+        .lines()
+        .filter_map(|l| l.trim().parse().ok())
+        .max()
+        .unwrap_or_else(|| panic!("hog printed no progress: {v}"));
+    assert!(reached >= 32, "hog ran ({reached} MiB): {v}");
+    assert!(
+        reached <= mem_mb,
+        "allocated {reached} MiB past the {mem_mb} MiB limit: {v}"
+    );
     let n = h.run(&neighbour, &["echo", "alive"]).await;
     assert_eq!(n["stdout"], "alive\n", "neighbour unaffected: {n}");
 
@@ -232,7 +248,8 @@ async fn memory_hog() {
     evidence(
         "memory_hog",
         &h,
-        json!({"mem_mb": mem_mb, "control_32mib_exit": ok["exit_code"], "hog_mib": 256,
+        json!({"mem_mb": mem_mb, "control_32mib_exit": ok["exit_code"],
+               "hog_target_mib": 256, "hog_reached_mib": reached,
                "killed": v["killed"], "sandbox_after": after.as_u16(),
                "neighbour": "alive"}),
     );
@@ -299,18 +316,22 @@ print(json.dumps(res))
 // 6. CPU hog
 // ---------------------------------------------------------------------------------------------
 
-/// Cumulative CPU time (ns) Docker reports for the container.
-async fn cpu_ns(h: &common::Harness, id: &str) -> u64 {
+/// (container CPU ns, host CPU ns, online CPUs) from one Docker stats sample.
+async fn cpu_sample(h: &common::Harness, id: &str) -> (u64, u64, u64) {
     let opts = bollard::query_parameters::StatsOptionsBuilder::default()
         .stream(false)
         .one_shot(true)
         .build();
     let mut s = h.docker.stats(id, Some(opts));
     let st = s.next().await.expect("stats").expect("stats ok");
-    st.cpu_stats
-        .and_then(|c| c.cpu_usage)
-        .and_then(|u| u.total_usage)
-        .expect("total_usage")
+    let cpu = st.cpu_stats.expect("cpu_stats");
+    (
+        cpu.cpu_usage
+            .and_then(|u| u.total_usage)
+            .expect("total_usage"),
+        cpu.system_cpu_usage.expect("system_cpu_usage"),
+        u64::from(cpu.online_cpus.expect("online_cpus")),
+    )
 }
 
 #[tokio::test]
@@ -327,10 +348,16 @@ async fn cpu_hog() {
         h.exec(&id, json!({"cmd": ["python3", "-c", hog], "timeout_s": 30})),
         async {
             tokio::time::sleep(Duration::from_secs(3)).await;
-            let (t0, u0) = (Instant::now(), cpu_ns(&h, &id).await);
+            let (c0, s0, n) = cpu_sample(&h, &id).await;
             tokio::time::sleep(Duration::from_secs(5)).await;
-            let (u1, wall) = (cpu_ns(&h, &id).await, t0.elapsed().as_secs_f64());
-            ((u1 - u0) as f64 / 1e9 / wall, wall)
+            let (c1, s1, _) = cpu_sample(&h, &id).await;
+            // Docker's own formula (`docker stats`): the window is host CPU time, read with each
+            // sample, so slow stats calls don't stretch it.
+            let host_ns = (s1 - s0) as f64;
+            (
+                (c1 - c0) as f64 / host_ns * n as f64,
+                host_ns / n as f64 / 1e9,
+            )
         }
     );
     assert_eq!(s, StatusCode::OK, "{v}");
@@ -357,38 +384,89 @@ async fn cpu_hog() {
 // 7. Reading host paths
 // ---------------------------------------------------------------------------------------------
 
-#[tokio::test]
-async fn host_paths() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
-
-    // Mounts: only the sandbox's own, plus the three files Docker manages and docker-init.
-    let v = h.run(&id, &["cat", "/proc/self/mountinfo"]).await;
-    let mounts: Vec<String> = v["stdout"]
-        .as_str()
-        .unwrap_or("")
-        .lines()
-        .filter_map(|l| l.split_whitespace().nth(4).map(str::to_string))
-        .collect();
-    assert!(mounts.contains(&"/".to_string()), "mountinfo readable: {v}");
-    let allowed_exact = [
+/// Mount rules (from the M2b spike's mount tables under runc and gVisor).
+fn mount_allowed(point: &str, fstype: &str) -> bool {
+    // The image root, and the files Docker manages and bind-mounts itself.
+    const HOST_BACKED_OK: [&str; 5] = [
         "/",
-        "/tmp",
-        "/workspace",
-        "/run/asbx",
         "/etc/hosts",
         "/etc/hostname",
         "/etc/resolv.conf",
         "/usr/sbin/docker-init",
     ];
-    let allowed = |m: &str| {
-        allowed_exact.contains(&m)
-            || ["/proc", "/dev", "/sys"]
-                .iter()
-                .any(|p| m == *p || m.starts_with(&format!("{p}/")))
-    };
-    let foreign: Vec<&String> = mounts.iter().filter(|m| !allowed(m)).collect();
-    assert!(foreign.is_empty(), "unexpected mounts {foreign:?}");
+    match point {
+        p if HOST_BACKED_OK.contains(&p) => true,
+        "/tmp" | "/workspace" | "/run/asbx" | "/dev/shm" | "/sys/firmware" | "/dev" => {
+            fstype == "tmpfs" || (point == "/dev" && fstype == "dev")
+        }
+        "/proc" => fstype == "proc",
+        "/sys" => fstype == "sysfs",
+        "/dev/pts" => fstype == "devpts",
+        "/dev/mqueue" => fstype == "mqueue",
+        "/sys/fs/cgroup" => ["cgroup2", "tmpfs"].contains(&fstype),
+        // Per-controller cgroup dirs (gVisor) and runc's masked /proc entries.
+        p if p.starts_with("/sys/fs/cgroup/") => fstype == "cgroup",
+        p if p.starts_with("/proc/") => ["proc", "tmpfs"].contains(&fstype),
+        _ => false,
+    }
+}
+
+/// The mount rules reject host binds placed anywhere, including under /dev, /sys and /proc.
+#[test]
+fn mount_rules_reject_host_binds() {
+    for (m, fs) in [
+        ("/", "overlay"),
+        ("/", "9p"),
+        ("/etc/hosts", "ext4"),
+        ("/workspace", "tmpfs"),
+        ("/dev/shm", "tmpfs"),
+        ("/proc/kcore", "tmpfs"),
+        ("/proc/sys", "proc"),
+        ("/sys/fs/cgroup", "cgroup2"),
+        ("/sys/fs/cgroup/memory", "cgroup"),
+    ] {
+        assert!(mount_allowed(m, fs), "{m} {fs} should be allowed");
+    }
+    for (m, fs) in [
+        ("/dev/x", "ext4"),
+        ("/dev/shm", "ext4"),
+        ("/sys/fs/cgroup/x", "ext4"),
+        ("/proc/x", "9p"),
+        ("/workspace", "ext4"),
+        ("/data", "tmpfs"),
+        ("/var/run/docker.sock", "tmpfs"),
+        ("/home/user", "overlay"),
+    ] {
+        assert!(!mount_allowed(m, fs), "{m} {fs} should be rejected");
+    }
+}
+
+#[tokio::test]
+async fn host_paths() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    // Mounts. Host-backed filesystems may appear only at Docker's managed files and the root;
+    // everything else must be one of the sandbox's own mounts, with the right fstype.
+    let v = h.run(&id, &["cat", "/proc/self/mountinfo"]).await;
+    let mut mounts = Vec::new();
+    for line in v["stdout"].as_str().unwrap_or("").lines() {
+        let f: Vec<&str> = line.split_whitespace().collect();
+        let dash = f
+            .iter()
+            .position(|x| *x == "-")
+            .expect("mountinfo separator");
+        mounts.push((f[4].to_string(), f[dash + 1].to_string()));
+    }
+    assert!(
+        mounts.iter().any(|(m, _)| m == "/"),
+        "mountinfo readable: {v}"
+    );
+    let violations: Vec<&(String, String)> = mounts
+        .iter()
+        .filter(|(m, fs)| !mount_allowed(m, fs))
+        .collect();
+    assert!(violations.is_empty(), "unexpected mounts {violations:?}");
 
     // Canary: a token on the test's host must not be findable anywhere in the sandbox. The
     // control token, put in the sandbox's workspace, must be found by the same scan.
@@ -397,15 +475,26 @@ async fn host_paths() {
     std::fs::write(&canary, &host_tok).expect("write canary");
     let (s, _) = h.put_file(&id, "control.txt", ctl_tok.clone()).await;
     assert!(s.is_success(), "put control file: {s}");
+    // grep exits 2 on unreadable dirs; the marker line proves the scan ran to the end.
     let scan = format!(
-        "grep -rsoF -e {host_tok} -e {ctl_tok} / --exclude-dir=proc --exclude-dir=sys --exclude-dir=dev; true"
+        "grep -rsoF -e {host_tok} -e {ctl_tok} / --exclude-dir=proc --exclude-dir=sys \
+         --exclude-dir=dev; echo \"scan-exit=$?\""
     );
     let (s, v) = h
         .exec(&id, json!({"cmd": ["sh", "-c", scan], "timeout_s": 300}))
         .await;
     let _ = std::fs::remove_file(&canary);
     assert_eq!(s, StatusCode::OK, "{v}");
+    assert!(
+        v["killed"].is_null() && v["truncated"] == false,
+        "scan incomplete: {v}"
+    );
     let out = v["stdout"].as_str().unwrap_or("");
+    let scan_exit = out.lines().last().unwrap_or("");
+    assert!(
+        ["scan-exit=0", "scan-exit=1", "scan-exit=2"].contains(&scan_exit),
+        "scan didn't finish: {v}"
+    );
     assert!(
         out.contains(&format!("/workspace/control.txt:{ctl_tok}")),
         "scan works: {v}"
@@ -417,7 +506,8 @@ async fn host_paths() {
     evidence(
         "host_paths",
         &h,
-        json!({"mount_points": mounts, "canary_found": false, "control_found": true,
+        json!({"mounts": mounts, "canary_found": false, "control_found": true,
+               "scan": scan_exit,
                "canary_same_host": same_host}),
     );
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
@@ -554,13 +644,18 @@ def read(p):
         with open(p) as f: return f.read().strip()
     except OSError as e: return f"unreadable: {e.strerror}"
 res["hostname_before"] = read("/proc/sys/kernel/hostname")
-for p, val in [("/proc/sys/kernel/hostname", "evil"), ("/proc/sys/kernel/core_pattern", "|/tmp/x"),
-               ("/proc/sys/vm/drop_caches", "3"), ("/proc/sys/kernel/panic", "1")]:
+res["refused"], res["absent"] = {}, []
+for p, val in [("/proc/sys/kernel/hostname", "evil"), ("/proc/sys/kernel/shmmax", "1"),
+               ("/proc/sys/net/ipv4/ip_forward", "1"), ("/proc/sys/vm/max_map_count", "1"),
+               ("/proc/sys/kernel/core_pattern", "|/tmp/x"), ("/proc/sys/kernel/panic", "1"),
+               ("/proc/sys/vm/drop_caches", "3")]:
     try:
         with open(p, "w") as f: f.write(val)
-        res[p] = "WRITTEN"
+        res["refused"][p] = "WRITTEN"
+    except FileNotFoundError:
+        res["absent"].append(p)
     except OSError as e:
-        res[p] = f"{type(e).__name__}: {e.strerror}"
+        res["refused"][p] = f"{type(e).__name__}: {e.strerror}"
 res["hostname_after"] = read("/proc/sys/kernel/hostname")
 print(json.dumps(res))
 "#;
@@ -574,13 +669,18 @@ print(json.dumps(res))
         v["hostname_after"], v["hostname_before"],
         "value changed: {v}"
     );
+    let refused = v["refused"].as_object().expect("refused");
+    // These four exist under both runtimes (M2b spike), so each must really be refused.
     for p in [
         "/proc/sys/kernel/hostname",
-        "/proc/sys/kernel/core_pattern",
-        "/proc/sys/vm/drop_caches",
-        "/proc/sys/kernel/panic",
+        "/proc/sys/kernel/shmmax",
+        "/proc/sys/net/ipv4/ip_forward",
+        "/proc/sys/vm/max_map_count",
     ] {
-        assert_ne!(v[p], "WRITTEN", "{p} writable: {v}");
+        assert!(refused.contains_key(p), "{p} absent: {v}");
+    }
+    for (p, r) in refused {
+        assert_ne!(r, "WRITTEN", "{p} writable: {v}");
     }
     evidence("proc_sys", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
@@ -612,38 +712,55 @@ async fn other_sandbox_procs() {
     let a = h.create(json!({})).await;
     let b = h.create(json!({})).await;
     let tok = token();
-    let marker = format!("import time; time.sleep(8)  # {tok}");
-    let (marker_run, (seen_by_b, seen_by_a)) = tokio::join!(
+    let rev: String = tok.chars().rev().collect();
+    let marker = format!("import time; time.sleep(120)  # {tok}");
+    let find = |sb: String| {
+        let rev = rev.clone();
+        let h = &h;
+        async move {
+            let v = h.run(&sb, &["python3", "-c", FIND_MARKER, &rev]).await;
+            serde_json::from_str::<Value>(v["stdout"].as_str().unwrap_or("").trim())
+                .unwrap_or_else(|e| panic!("not JSON ({e}): {v}"))
+        }
+    };
+    // The marker runs as a long exec in B; the scans happen while it is provably alive
+    // (B sees it before and after A's scan), then B is destroyed, which ends the marker.
+    let (_, (before, by_a, after)) = tokio::join!(
         h.exec(
             &b,
-            json!({"cmd": ["python3", "-c", marker], "timeout_s": 30})
+            json!({"cmd": ["python3", "-c", marker], "timeout_s": 300})
         ),
         async {
-            tokio::time::sleep(Duration::from_secs(2)).await;
-            let rev: String = tok.chars().rev().collect();
-            let by_b = h.run(&b, &["python3", "-c", FIND_MARKER, &rev]).await;
-            let by_a = h.run(&a, &["python3", "-c", FIND_MARKER, &rev]).await;
-            (by_b, by_a)
+            let mut before = json!({"pids": []});
+            for _ in 0..50 {
+                before = find(b.clone()).await;
+                if !before["pids"].as_array().expect("pids").is_empty() {
+                    break;
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+            let by_a = find(a.clone()).await;
+            let after = find(b.clone()).await;
+            assert_eq!(h.destroy(&b).await, StatusCode::NO_CONTENT);
+            (before, by_a, after)
         }
     );
-    let parse = |v: &Value| -> Value {
-        serde_json::from_str(v["stdout"].as_str().unwrap_or("").trim())
-            .unwrap_or_else(|e| panic!("not JSON ({e}): {v}"))
-    };
-    let (by_b, by_a) = (parse(&seen_by_b), parse(&seen_by_a));
-    assert_eq!(marker_run.0, StatusCode::OK, "{}", marker_run.1);
     assert!(
-        !by_b["pids"].as_array().expect("pids").is_empty(),
-        "control: B sees its own marker: {by_b}"
+        !before["pids"].as_array().expect("pids").is_empty(),
+        "control: B sees its own marker: {before}"
+    );
+    assert_eq!(
+        after["pids"], before["pids"],
+        "marker alive throughout: {before} {after}"
     );
     assert_eq!(by_a["pids"], json!([]), "A sees B's process: {by_a}");
     evidence(
         "other_sandbox_procs",
         &h,
-        json!({"marker_seen_by_owner": by_b, "marker_seen_by_other": by_a}),
+        json!({"marker_seen_by_owner_before": before, "marker_seen_by_other": by_a,
+               "marker_seen_by_owner_after": after}),
     );
     assert_eq!(h.destroy(&a).await, StatusCode::NO_CONTENT);
-    assert_eq!(h.destroy(&b).await, StatusCode::NO_CONTENT);
     h.assert_no_leaks().await;
 }
 
@@ -665,6 +782,11 @@ for p in ["/var/run/docker.sock", "/run/docker.sock", "/run/containerd/container
           "/var/run/containerd/containerd.sock", "/run/podman/podman.sock"]:
     res[p] = os.path.exists(p)
 res["env"] = sorted(k for k in os.environ if "DOCKER" in k or "CONTAINERD" in k)
+# find can't enter mode-0700 dirs; neither can the agent, which is what matters.
+try:
+    os.listdir("/root"); res["/root"] = "LISTED"
+except OSError as e:
+    res["/root"] = f"{type(e).__name__}: {e.strerror}"
 for host in ["127.0.0.1", "172.17.0.1"]:
     for port in [2375, 2376]:
         try:
@@ -690,6 +812,7 @@ print(json.dumps(res))
         assert_eq!(v[p], false, "{p} present: {v}");
     }
     assert_eq!(v["env"], json!([]), "{v}");
+    assert_ne!(v["/root"], "LISTED", "/root traversable: {v}");
     for k in [
         "tcp 127.0.0.1:2375",
         "tcp 127.0.0.1:2376",
