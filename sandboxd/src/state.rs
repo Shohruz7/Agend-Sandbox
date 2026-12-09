@@ -24,6 +24,8 @@ pub struct AppState {
     pub reaped_lease: AtomicU64,
     /// Sandboxes of this instance left over from an earlier process, destroyed at startup.
     pub reaped_orphan: AtomicU64,
+    /// Warm pools (SPEC §6.4).
+    pub pools: crate::pool::Pools,
     /// Set once startup reconciliation has run (ADR 0011).
     reconciled: OnceCell<()>,
 }
@@ -35,6 +37,7 @@ impl AppState {
             sandboxes: cfg.capacity_sandboxes,
             mem_mb: cfg.capacity_mem_mb,
         });
+        let pools = crate::pool::Pools::from_config(&cfg);
         Self {
             backend,
             cfg,
@@ -42,6 +45,7 @@ impl AppState {
             registry,
             reaped_lease: AtomicU64::new(0),
             reaped_orphan: AtomicU64::new(0),
+            pools,
             reconciled: OnceCell::new(),
         }
     }

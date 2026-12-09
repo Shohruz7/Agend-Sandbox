@@ -328,6 +328,24 @@ impl DockerBackend {
     }
 
     async fn remove(&self, id: &str) -> Result<()> {
+        // Docker can't kill a *paused* gVisor sandbox: `rm -f` waits 10 s, then fails with
+        // "PID is zombie and can not be killed" (M3b finding; unpause + rm takes ~0.1 s).
+        // Idle pool entries are paused, so under gVisor always thaw first. On a running
+        // container this is one cheap 409.
+        if self.cfg.runtime == Runtime::Runsc {
+            let _ = self.docker.unpause_container(id).await;
+        }
+        match self.remove_once(id).await {
+            // Belt and braces for any runtime: thaw and try once more.
+            Err(Error::Backend(m)) if !m.contains("still being removed") => {
+                let _ = self.docker.unpause_container(id).await;
+                self.remove_once(id).await
+            }
+            r => r,
+        }
+    }
+
+    async fn remove_once(&self, id: &str) -> Result<()> {
         let opts = RemoveContainerOptionsBuilder::default()
             .force(true)
             .v(true)
@@ -1053,6 +1071,30 @@ impl Backend for DockerBackend {
         Box::pin(self.reconcile_impl())
     }
 
+    fn pause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            if !is_sandbox_id(id) {
+                return Err(Error::NotFound(format!("sandbox {id:?} not found")));
+            }
+            self.docker
+                .pause_container(id)
+                .await
+                .map_err(|e| pause_error(id, "pause", e))
+        })
+    }
+
+    fn unpause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            if !is_sandbox_id(id) {
+                return Err(Error::NotFound(format!("sandbox {id:?} not found")));
+            }
+            self.docker
+                .unpause_container(id)
+                .await
+                .map_err(|e| pause_error(id, "unpause", e))
+        })
+    }
+
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
         Box::pin(async move {
             if !is_sandbox_id(id) {
@@ -1075,17 +1117,31 @@ fn ensure_id(id: &str) -> Result<()> {
 
 /// Docker labels of a new sandbox (ADR 0011). Caller labels are namespaced, so they can't
 /// spoof the managed, instance or lease labels.
+fn pause_error(id: &str, what: &str, e: DockerError) -> Error {
+    match e {
+        DockerError::DockerResponseServerError {
+            status_code: 404, ..
+        } => Error::NotFound(format!("sandbox {id:?} not found")),
+        e => Error::Backend(format!("{what} container {id}: {e}")),
+    }
+}
+
 fn sandbox_labels(spec: &SandboxSpec, cfg: &Config, now: u64) -> HashMap<String, String> {
     let mut labels = HashMap::from([
         (MANAGED_LABEL.to_string(), "true".to_string()),
         (INSTANCE_LABEL.to_string(), cfg.instance.clone()),
-        ("asbx.ttl_s".to_string(), spec.ttl_s.to_string()),
-        (
-            "asbx.expires_at".to_string(),
-            (now + spec.ttl_s).to_string(),
-        ),
         ("asbx.runtime".to_string(), cfg.runtime.as_str().to_string()),
     ]);
+    // A pool entry has no lease or caller yet; the table holds both once it's claimed.
+    if let Some(pool) = &spec.pool {
+        labels.insert(crate::pool::POOL_LABEL.to_string(), pool.clone());
+        return labels;
+    }
+    labels.insert("asbx.ttl_s".to_string(), spec.ttl_s.to_string());
+    labels.insert(
+        "asbx.expires_at".to_string(),
+        (now + spec.ttl_s).to_string(),
+    );
     for (k, v) in &spec.labels {
         labels.insert(format!("asbx.user.{k}"), v.clone());
     }
@@ -1120,6 +1176,7 @@ mod tests {
                 ("test".to_string(), "t1".to_string()),
                 ("managed".to_string(), "false".to_string()),
             ]),
+            pool: None,
         };
         let l = sandbox_labels(&spec, &cfg, 1000);
         assert_eq!(l["asbx.managed"], "true");
@@ -1132,6 +1189,22 @@ mod tests {
             "caller can't spoof asbx.managed"
         );
         assert_eq!(l.len(), 7);
+
+        let pooled = SandboxSpec {
+            pool: Some("img|x".into()),
+            ..spec
+        };
+        let l = sandbox_labels(&pooled, &cfg, 1000);
+        assert_eq!(l["asbx.pool"], "img|x");
+        assert_eq!(
+            l["asbx.instance"], "ci-7",
+            "pool entries are reconciled too"
+        );
+        assert!(
+            !l.keys()
+                .any(|k| k.starts_with("asbx.user.") || k.contains("expires")),
+            "no caller or lease labels on an idle entry: {l:?}"
+        );
     }
 
     #[test]

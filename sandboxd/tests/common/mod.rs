@@ -223,6 +223,36 @@ impl Harness {
         let left = self.remaining().await;
         assert!(left.is_empty(), "leaked sandboxes: {left:?}");
     }
+
+    /// Every container of this harness's instance, pool entries included.
+    pub async fn remaining_in_instance(&self) -> Vec<String> {
+        list_instance(&self.docker, &self.state.cfg.instance).await
+    }
+
+    /// Refill every pool until each holds its target (pool tests).
+    pub async fn fill_pools(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let stats = self.state.pools.stats(&self.state);
+            if stats.iter().all(|p| p.ready >= p.target) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pools not filled: {stats:?}"
+            );
+            sandboxd::pool::refill_once(&self.state);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Graceful shutdown as in the daemon: destroy everything in the table, then check
+    /// that nothing of this instance is left in Docker.
+    pub async fn shutdown_and_assert_clean(&self) {
+        sandboxd::lease::drain(&self.state, std::time::Duration::from_secs(60)).await;
+        let left = self.remaining_in_instance().await;
+        assert!(left.is_empty(), "leaked after shutdown: {left:?}");
+    }
 }
 
 impl Drop for Harness {
@@ -232,6 +262,7 @@ impl Drop for Harness {
         // throwaway runtime on a separate thread.
         let docker = self.docker.clone();
         let label = self.test_label.clone();
+        let instance = self.state.cfg.instance.clone();
         let _ = std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -240,7 +271,9 @@ impl Drop for Harness {
                 return;
             };
             rt.block_on(async move {
-                for id in list_tagged(&docker, &label).await {
+                let mut ids = list_tagged(&docker, &label).await;
+                ids.extend(list_instance(&docker, &instance).await);
+                for id in ids {
                     let opts = RemoveContainerOptionsBuilder::default().force(true).build();
                     let _ = docker.remove_container(&id, Some(opts)).await;
                 }
@@ -252,6 +285,24 @@ impl Drop for Harness {
 
 async fn list_tagged(docker: &Docker, label: &str) -> Vec<String> {
     let filters = managed_filter(&BTreeMap::from([("test".to_string(), label.to_string())]));
+    let opts = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&filters)
+        .build();
+    docker
+        .list_containers(Some(opts))
+        .await
+        .expect("list containers")
+        .into_iter()
+        .filter_map(|c| c.id)
+        .collect()
+}
+
+async fn list_instance(docker: &Docker, instance: &str) -> Vec<String> {
+    let filters = std::collections::HashMap::from([(
+        "label".to_string(),
+        vec![format!("asbx.instance={instance}")],
+    )]);
     let opts = ListContainersOptionsBuilder::default()
         .all(true)
         .filters(&filters)

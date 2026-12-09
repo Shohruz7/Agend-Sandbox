@@ -78,6 +78,7 @@ impl CreateRequest {
             limits: self.limits.resolve(cfg)?,
             ttl_s,
             labels: self.labels.clone(),
+            pool: None,
         })
     }
 }

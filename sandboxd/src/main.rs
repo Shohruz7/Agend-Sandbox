@@ -62,19 +62,21 @@ async fn run(cfg: Config) -> Result<(), String> {
     }
     let app = sandboxd::api::router(state.clone());
     let reaper = lease::spawn_reaper(state.clone());
+    let refiller = sandboxd::pool::spawn_refiller(state.clone());
 
     let served = serve(&cfg, app).await;
 
     // Graceful shutdown: destroy what this process still owns. After a crash, the next
     // start's reconciliation does it instead (ADR 0011).
     reaper.abort();
+    refiller.abort();
     let left = state.registry.all().len();
     if left > 0 {
         let done = lease::drain(&state, Duration::from_secs(10)).await;
         tracing::info!(
             destroyed = done,
             of = left,
-            "shutdown: destroyed live sandboxes"
+            "shutdown: destroyed live sandboxes and pool entries"
         );
     }
     served

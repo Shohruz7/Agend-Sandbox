@@ -40,6 +40,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sandboxes/{id}", axum::routing::delete(destroy))
         .route("/v1/sandboxes/{id}/exec", post(exec))
         .route("/v1/sandboxes/{id}/lease", post(lease))
+        .route("/v1/pool", get(pool_stats))
         .route("/v1/sandboxes/{id}/files", get(read_file).put(write_file))
         .fallback(|| async { Error::NotFound("no such endpoint".into()) })
         .layer(DefaultBodyLimit::max(body_limit))
@@ -167,11 +168,19 @@ async fn create(
         // Leftovers of an earlier process go first, so they never count as ours.
         shared.ensure_reconciled().await?;
         let st = shared.clone();
-        // Capacity is held from before the container exists until it's destroyed, so
-        // concurrent creates can't overshoot. A failed create drops the reservation.
         let make = move || async move {
-            let reservation = st.registry.reserve(spec.limits.mem_mb)?;
             let ttl = Duration::from_secs(spec.ttl_s);
+            // A warm pool for exactly this image and limits serves it if it can.
+            let pool = st.pools.find(&spec.image, &spec.limits).cloned();
+            if let Some(pool) = &pool {
+                if let Some(info) = crate::pool::claim(&st, pool, ttl, spec.labels.clone()).await {
+                    return Ok(info);
+                }
+            }
+            // Cold. Capacity is held from before the container exists until it's destroyed,
+            // so concurrent creates can't overshoot. A failed create drops the reservation.
+            let keep = pool.as_ref().map(|p| p.spec.key.clone());
+            let reservation = reserve_or_evict(&st, spec.limits.mem_mb, keep.as_deref()).await?;
             let info = st.backend.create(spec).await?;
             st.registry
                 .commit(reservation, info.id.clone(), ttl, Instant::now());
@@ -292,6 +301,48 @@ async fn write_file(
     Ok(StatusCode::NO_CONTENT)
 }
 
+/// Reserve capacity for a cold create. At capacity, evict idle pool entries of other pools
+/// (oldest first) before refusing (ADR 0011 M3 amendment).
+async fn reserve_or_evict(
+    st: &Arc<AppState>,
+    mem_mb: u64,
+    keep: Option<&str>,
+) -> Result<crate::lease::Reservation> {
+    loop {
+        let refused = match st.registry.reserve(mem_mb) {
+            Err(Error::Capacity(m)) => m,
+            other => return other,
+        };
+        let Some(victim) = st.registry.take_evictable(keep) else {
+            return Err(Error::Capacity(refused));
+        };
+        tracing::info!(id = %victim, "at capacity: evicting an idle pool entry");
+        let removed =
+            tokio::time::timeout(crate::lease::DESTROY_TIMEOUT, st.backend.destroy(&victim)).await;
+        st.pools.wake();
+        if !matches!(removed, Ok(Ok(()))) {
+            st.registry.destroy_failed(&victim); // the reaper retries it
+            return Err(Error::Capacity(refused));
+        }
+        match st.registry.swap(&victim, mem_mb) {
+            Err(Error::Capacity(_)) => continue, // still short: evict another
+            other => return other,
+        }
+    }
+}
+
+/// `GET /v1/pool`: warm-pool and capacity counters.
+async fn pool_stats(State(st): State<Arc<AppState>>) -> Json<Value> {
+    Json(json!({
+        "pools": st.pools.stats(&st),
+        "sandboxes": st.registry.stats(),
+        "reaped": {
+            "lease": st.reaped_lease.load(std::sync::atomic::Ordering::Relaxed),
+            "orphan": st.reaped_orphan.load(std::sync::atomic::Ordering::Relaxed),
+        },
+    }))
+}
+
 async fn destroy(
     State(st): State<Arc<AppState>>,
     id: std::result::Result<Path<String>, PathRejection>,
@@ -346,6 +397,9 @@ mod tests {
         /// How many reconcile attempts fail on one leftover that won't go away.
         stuck_orphans: usize,
         reconciles: std::sync::atomic::AtomicUsize,
+        paused: Mutex<std::collections::HashSet<String>>,
+        /// Ids whose unpause fails (a broken pool entry).
+        broken: Mutex<std::collections::HashSet<String>>,
     }
 
     impl Backend for FakeBackend {
@@ -445,6 +499,21 @@ mod tests {
                 Ok(())
             })
         }
+        fn pause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+            Box::pin(async move {
+                self.paused.lock().expect("lock").insert(id.to_string());
+                Ok(())
+            })
+        }
+        fn unpause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+            Box::pin(async move {
+                if self.broken.lock().expect("lock").contains(id) {
+                    return Err(Error::NotFound(format!("sandbox {id:?} not found")));
+                }
+                self.paused.lock().expect("lock").remove(id);
+                Ok(())
+            })
+        }
     }
 
     fn app_with(cfg: Config) -> (Router, Arc<FakeBackend>) {
@@ -456,6 +525,31 @@ mod tests {
         let fake = Arc::new(fake);
         let st = Arc::new(AppState::new(fake.clone(), Arc::new(cfg)));
         (router(st.clone()), fake, st)
+    }
+
+    fn pooled_cfg(pools: &[&str]) -> Config {
+        Config {
+            pools: pools.iter().map(|s| s.to_string()).collect(),
+            ..Config::default()
+        }
+    }
+
+    /// Run one refill pass and wait for its background creates.
+    async fn refill(st: &Arc<AppState>) {
+        crate::pool::refill_once(st);
+        for _ in 0..200 {
+            if st.pools.stats(st).iter().all(|p| p.creating == 0) {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        panic!("refill did not finish");
+    }
+
+    async fn create_body(app: &Router, body: Value) -> Value {
+        let (s, b) = call(app, post_json("/v1/sandboxes", body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{}", String::from_utf8_lossy(&b));
+        serde_json::from_slice(&b).expect("json")
     }
 
     /// Create a sandbox through the API and return its id.
@@ -1068,6 +1162,217 @@ mod tests {
         assert!(st.reconciled());
         assert_eq!(health().await["status"], "ok");
         assert_eq!(fake.reconciles.load(std::sync::atomic::Ordering::SeqCst), 3);
+    }
+
+    #[tokio::test]
+    async fn a_pool_hit_claims_a_paused_entry_and_refill_tops_it_up() {
+        let (app, fake, st) = app_state(
+            pooled_cfg(&["image=img,target=2,max=3"]),
+            FakeBackend::default(),
+        );
+        refill(&st).await;
+        let entries: Vec<String> = (1..=2).map(|i| format!("asbx-{i:032x}")).collect();
+        assert_eq!(st.registry.pooled(&st.pools.stats(&st)[0].key), 2);
+        assert!(fake
+            .created
+            .lock()
+            .expect("lock")
+            .iter()
+            .all(|s| s.pool.is_some() && s.labels.is_empty()));
+        for id in &entries {
+            assert!(
+                fake.paused.lock().expect("lock").contains(id),
+                "{id} not paused"
+            );
+            let (s, _) = call(
+                &app,
+                post_json(
+                    &format!("/v1/sandboxes/{id}/exec"),
+                    json!({"cmd": ["true"]}),
+                ),
+            )
+            .await;
+            assert_eq!(s, StatusCode::NOT_FOUND, "idle entries aren't reachable");
+        }
+
+        let v = create_body(
+            &app,
+            json!({"image": "img", "labels": {"step": "s1"}, "ttl_s": 60}),
+        )
+        .await;
+        assert_eq!(v["source"], "pool");
+        let id = v["id"].as_str().expect("id").to_string();
+        assert!(entries.contains(&id));
+        assert!(
+            !fake.paused.lock().expect("lock").contains(&id),
+            "claimed entry was unpaused"
+        );
+        assert_eq!(
+            st.registry.labels(&id).expect("labels")["step"],
+            "s1",
+            "caller labels live in the table"
+        );
+        let (s, _) = call(
+            &app,
+            post_json(
+                &format!("/v1/sandboxes/{id}/exec"),
+                json!({"cmd": ["true"]}),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::OK);
+
+        // Different limits: not this pool, a cold create, and not a miss.
+        let v = create_body(&app, json!({"image": "img", "limits": {"mem_mb": 512}})).await;
+        assert_eq!(v["source"], "cold");
+
+        let req = axum::http::Request::get("/v1/pool")
+            .body(Body::empty())
+            .expect("request");
+        let p: Value = serde_json::from_slice(&call(&app, req).await.1).expect("json");
+        let p0 = &p["pools"][0];
+        assert_eq!(
+            (
+                p0["ready"].as_u64(),
+                p0["hits"].as_u64(),
+                p0["misses"].as_u64()
+            ),
+            (Some(1), Some(1), Some(0))
+        );
+        assert_eq!(p["sandboxes"]["pooled"], 1);
+        assert_eq!(p["sandboxes"]["live"], 2);
+
+        refill(&st).await;
+        assert_eq!(st.pools.stats(&st)[0].ready, 2, "topped back up to target");
+        assert!(st.pools.stats(&st)[0].last_refill_ms.is_some());
+    }
+
+    #[tokio::test]
+    async fn an_empty_pool_is_a_miss_and_grows_its_goal_up_to_max() {
+        let (app, _, st) = app_state(
+            pooled_cfg(&["image=img,target=1,max=2"]),
+            FakeBackend::default(),
+        );
+        for _ in 0..3 {
+            assert_eq!(
+                create_body(&app, json!({"image": "img"})).await["source"],
+                "cold"
+            );
+        }
+        let p = &st.pools.stats(&st)[0];
+        assert_eq!((p.misses, p.goal), (3, 2));
+        refill(&st).await;
+        assert_eq!(st.pools.stats(&st)[0].ready, 2, "never over max");
+    }
+
+    #[tokio::test]
+    async fn a_broken_entry_is_destroyed_and_the_create_falls_through() {
+        let (app, fake, st) = app_state(
+            pooled_cfg(&["image=img,target=2,max=2"]),
+            FakeBackend::default(),
+        );
+        refill(&st).await;
+        let entries: Vec<String> = (1..=2).map(|i| format!("asbx-{i:032x}")).collect();
+        fake.broken
+            .lock()
+            .expect("lock")
+            .extend(entries.iter().cloned());
+        let v = create_body(&app, json!({"image": "img"})).await;
+        assert_eq!(v["source"], "cold", "fell through to a working sandbox");
+        assert!(!entries.contains(&v["id"].as_str().expect("id").to_string()));
+        let p = &st.pools.stats(&st)[0];
+        assert_eq!((p.broken, p.misses, p.hits), (2, 1, 0));
+        for _ in 0..100 {
+            if fake.destroyed.lock().expect("lock").len() == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        let mut gone = fake.destroyed.lock().expect("lock").clone();
+        gone.sort();
+        assert_eq!(gone, entries, "broken entries destroyed");
+        assert_eq!(st.registry.stats().used, 1, "their capacity freed");
+    }
+
+    #[tokio::test]
+    async fn at_capacity_a_create_evicts_idle_entries_of_other_pools() {
+        let cfg = Config {
+            capacity_sandboxes: 2,
+            ..pooled_cfg(&["image=a,target=2,max=2"])
+        };
+        let (app, fake, st) = app_state(cfg, FakeBackend::default());
+        refill(&st).await;
+        assert_eq!(st.registry.stats().used, 2);
+        let v = create_body(&app, json!({"image": "b"})).await;
+        assert_eq!(v["source"], "cold");
+        assert_eq!(
+            *fake.destroyed.lock().expect("lock"),
+            vec![format!("asbx-{:032x}", 1)],
+            "oldest evicted"
+        );
+        assert_eq!(st.registry.stats().used, 2);
+
+        refill(&st).await;
+        assert_eq!(
+            st.pools.stats(&st)[0].ready,
+            1,
+            "refill never evicts or overshoots capacity"
+        );
+        assert_eq!(
+            create_body(&app, json!({"image": "a"})).await["source"],
+            "pool"
+        );
+        let (s, b) = call(&app, post_json("/v1/sandboxes", json!({"image": "c"}))).await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "capacity"),
+            "nothing left to evict"
+        );
+    }
+
+    #[tokio::test]
+    async fn concurrent_creates_never_share_a_pool_entry() {
+        let (app, _, st) = app_state(
+            pooled_cfg(&["image=img,target=4,max=4"]),
+            FakeBackend::default(),
+        );
+        refill(&st).await;
+        let tasks: Vec<_> = (0..8)
+            .map(|_| {
+                let app = app.clone();
+                tokio::spawn(async move { create_body(&app, json!({"image": "img"})).await })
+            })
+            .collect();
+        let mut ids = std::collections::HashSet::new();
+        let mut hits = 0;
+        for t in tasks {
+            let v = t.await.expect("join");
+            hits += usize::from(v["source"] == "pool");
+            assert!(
+                ids.insert(v["id"].as_str().expect("id").to_string()),
+                "shared: {v}"
+            );
+        }
+        assert_eq!(hits, 4);
+        assert_eq!(st.registry.stats().live, 8);
+    }
+
+    #[tokio::test]
+    async fn drain_destroys_pool_entries_too() {
+        let (_, fake, st) = app_state(
+            pooled_cfg(&["image=img,target=3,max=3"]),
+            FakeBackend::default(),
+        );
+        refill(&st).await;
+        assert_eq!(crate::lease::drain(&st, Duration::from_secs(5)).await, 3);
+        assert_eq!(fake.destroyed.lock().expect("lock").len(), 3);
+        assert_eq!(st.registry.stats().used, 0);
+        crate::pool::refill_once(&st);
+        assert_eq!(
+            st.registry.stats().used,
+            0,
+            "no refill after shutdown began"
+        );
     }
 
     #[tokio::test]

@@ -44,6 +44,9 @@ pub struct SandboxSpec {
     pub ttl_s: u64,
     /// Caller labels (stored as `asbx.user.<key>`).
     pub labels: BTreeMap<String, String>,
+    /// Set for a warm-pool entry: labelled `asbx.pool=<key>`, without caller or lease labels
+    /// (those live in the table once it's claimed).
+    pub pool: Option<String>,
 }
 
 /// Outcome of [`Backend::reconcile`].
@@ -114,6 +117,10 @@ pub trait Backend: Send + Sync + 'static {
     /// Write a workspace file, creating parent directories; `rel` is already confined.
     fn write_file<'a>(&'a self, id: &'a str, rel: &'a str, data: Bytes) -> BoxFut<'a, ()>;
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
+    /// Freeze every process of a sandbox (warm-pool entries wait paused).
+    fn pause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
+    /// Thaw a paused sandbox. `not_found` if it's gone; an error if it won't run again.
+    fn unpause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
     /// Destroy every sandbox of this daemon's instance that exists in the backend (startup
     /// reconciliation, ADR 0011). Tries all of them, even if some fail. Never touches
     /// sandboxes of other instances or containers sandboxd didn't create.

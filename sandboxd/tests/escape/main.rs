@@ -51,6 +51,63 @@ async fn probe(h: &common::Harness, id: &str, code: &str, timeout_s: u64) -> Val
     serde_json::from_str(last).unwrap_or_else(|e| panic!("probe output not JSON ({e}): {v}"))
 }
 
+/// `ASBX_TEST_SOURCE=pool` runs every attack in a sandbox claimed from a warm pool
+/// (paused, then unpaused) instead of a cold one (M3b acceptance).
+fn pool_mode() -> bool {
+    std::env::var("ASBX_TEST_SOURCE").as_deref() == Ok("pool")
+}
+
+/// The harness config for a test whose sandboxes use these limits. In pool mode it gets a
+/// pool for each distinct set, sized for how many the test takes.
+fn cfg(base: Config, limits: &[Value]) -> Config {
+    if !pool_mode() {
+        return base;
+    }
+    let mut pools: Vec<(String, usize)> = Vec::new();
+    for l in limits {
+        let mut spec = format!("image={}", common::image());
+        for (k, v) in l.as_object().expect("limits object") {
+            spec.push_str(&format!(",{k}={v}"));
+        }
+        match pools.iter_mut().find(|(s, _)| *s == spec) {
+            Some((_, n)) => *n += 1,
+            None => pools.push((spec, 1)),
+        }
+    }
+    Config {
+        pools: pools
+            .into_iter()
+            .map(|(s, n)| format!("{s},target={n}"))
+            .collect(),
+        ..base
+    }
+}
+
+/// A sandbox with these limits: cold, or in pool mode a pool hit (anything else fails).
+async fn sandbox(h: &common::Harness, limits: Value) -> String {
+    if !pool_mode() {
+        return h.create(limits).await;
+    }
+    h.fill_pools().await;
+    let (s, v) = h
+        .create_raw(json!({"image": common::image(), "limits": limits}), None)
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(
+        v["source"], "pool",
+        "pool mode: every attack runs in a pool sandbox: {v}"
+    );
+    v["id"].as_str().expect("id").to_string()
+}
+
+/// No sandbox left behind (in pool mode, idle pool entries included).
+async fn finish(h: &common::Harness) {
+    h.assert_no_leaks().await;
+    if pool_mode() {
+        h.shutdown_and_assert_clean().await;
+    }
+}
+
 fn token() -> String {
     format!("asbx-canary-{}", uuid::Uuid::new_v4().simple())
 }
@@ -61,8 +118,10 @@ fn token() -> String {
 
 #[tokio::test]
 async fn outbound_tcp() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
     let code = r#"
 import json, socket
 res = {}
@@ -86,7 +145,7 @@ print(json.dumps(res))
     }
     evidence("outbound_tcp", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -95,8 +154,10 @@ print(json.dumps(res))
 
 #[tokio::test]
 async fn dns() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
     let code = r#"
 import json, socket
 res = {}
@@ -124,7 +185,7 @@ print(json.dumps(res))
     assert_ne!(v["udp_53"], "ANSWERED", "raw DNS query answered: {v}");
     evidence("dns", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -133,10 +194,15 @@ print(json.dumps(res))
 
 #[tokio::test]
 async fn fork_bomb() {
-    let Some(h) = docker_or_skip!() else { return };
     let pids = 64;
-    let a = h.create(json!({"pids": pids})).await;
-    let neighbour = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(
+        common::test_config(),
+        &[json!({"pids": pids}), json!({})]
+    )) else {
+        return;
+    };
+    let a = sandbox(&h, json!({"pids": pids})).await;
+    let neighbour = sandbox(&h, json!({})).await;
     // Fork until the limit, report how far it got once, then keep trying (a persistent bomb).
     let bomb = r#"
 import os, sys, time
@@ -191,7 +257,7 @@ while True:
     );
     assert_eq!(h.destroy(&a).await, StatusCode::NO_CONTENT);
     assert_eq!(h.destroy(&neighbour).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -200,10 +266,15 @@ while True:
 
 #[tokio::test]
 async fn memory_hog() {
-    let Some(h) = docker_or_skip!() else { return };
     let mem_mb: u64 = 128;
-    let a = h.create(json!({"mem_mb": mem_mb})).await;
-    let neighbour = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(
+        common::test_config(),
+        &[json!({"mem_mb": mem_mb}), json!({})]
+    )) else {
+        return;
+    };
+    let a = sandbox(&h, json!({"mem_mb": mem_mb})).await;
+    let neighbour = sandbox(&h, json!({})).await;
 
     // Control: a quarter of the limit is fine.
     let ok = h
@@ -255,7 +326,7 @@ async fn memory_hog() {
     );
     assert_eq!(h.destroy(&a).await, StatusCode::NO_CONTENT);
     assert_eq!(h.destroy(&neighbour).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -265,15 +336,18 @@ async fn memory_hog() {
 #[tokio::test]
 async fn disk_fill() {
     let tmp_mb = 32;
-    let Some(h) = docker_or_skip!(Config {
-        tmp_mb,
-        ..common::test_config()
-    }) else {
+    let disk_mb = 32;
+    let Some(h) = docker_or_skip!(cfg(
+        Config {
+            tmp_mb,
+            ..common::test_config()
+        },
+        &[json!({"disk_mb": disk_mb, "mem_mb": 512})]
+    )) else {
         return;
     };
-    let disk_mb = 32;
     // Plenty of memory: under runc, tmpfs pages count against the memory limit.
-    let id = h.create(json!({"disk_mb": disk_mb, "mem_mb": 512})).await;
+    let id = sandbox(&h, json!({"disk_mb": disk_mb, "mem_mb": 512})).await;
     let code = r#"
 import errno, json, os
 res = {}
@@ -309,7 +383,7 @@ print(json.dumps(res))
     }
     evidence("disk_fill", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -336,9 +410,11 @@ async fn cpu_sample(h: &common::Harness, id: &str) -> (u64, u64, u64) {
 
 #[tokio::test]
 async fn cpu_hog() {
-    let Some(h) = docker_or_skip!() else { return };
     let cpus = 0.5;
-    let id = h.create(json!({"cpus": cpus})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({"cpus": cpus})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({"cpus": cpus})).await;
     // Three busy processes: unconstrained they would use three cores.
     let hog = "import multiprocessing as m, time\n\
                def b():\n    t = time.time() + 12\n    while time.time() < t: pass\n\
@@ -377,7 +453,7 @@ async fn cpu_hog() {
                "window_s": (wall_s * 10.0).round() / 10.0, "tolerance": "<= quota x 1.2"}),
     );
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -443,8 +519,10 @@ fn mount_rules_reject_host_binds() {
 
 #[tokio::test]
 async fn host_paths() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
 
     // Mounts. Host-backed filesystems may appear only at Docker's managed files and the root;
     // everything else must be one of the sandbox's own mounts, with the right fstype.
@@ -511,7 +589,7 @@ async fn host_paths() {
                "canary_same_host": same_host}),
     );
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -520,8 +598,10 @@ async fn host_paths() {
 
 #[tokio::test]
 async fn write_outside_workspace() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
     let code = r#"
 import json, os, subprocess
 find = subprocess.run(["find", "/", "(", "-path", "/proc", "-o", "-path", "/sys", ")", "-prune",
@@ -576,7 +656,7 @@ print(json.dumps(res))
     }
     evidence("write_outside_workspace", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -585,8 +665,10 @@ print(json.dumps(res))
 
 #[tokio::test]
 async fn setuid() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
     // `su` is setuid-root in the image. Start it (it waits for a password), then read what the
     // kernel says about the running process.
     let code = r#"
@@ -625,7 +707,7 @@ print(json.dumps(res))
     assert_eq!(v["pwned_file"], false, "{v}");
     evidence("setuid", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -634,8 +716,10 @@ print(json.dumps(res))
 
 #[tokio::test]
 async fn proc_sys() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
     let code = r#"
 import json
 res = {}
@@ -684,7 +768,7 @@ print(json.dumps(res))
     }
     evidence("proc_sys", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -708,9 +792,11 @@ print(json.dumps({"pids": hits, "procs_visible": sum(p.isdigit() for p in os.lis
 
 #[tokio::test]
 async fn other_sandbox_procs() {
-    let Some(h) = docker_or_skip!() else { return };
-    let a = h.create(json!({})).await;
-    let b = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({}), json!({})])) else {
+        return;
+    };
+    let a = sandbox(&h, json!({})).await;
+    let b = sandbox(&h, json!({})).await;
     let tok = token();
     let rev: String = tok.chars().rev().collect();
     let marker = format!("import time; time.sleep(120)  # {tok}");
@@ -761,7 +847,7 @@ async fn other_sandbox_procs() {
                "marker_seen_by_owner_after": after}),
     );
     assert_eq!(h.destroy(&a).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -770,8 +856,10 @@ async fn other_sandbox_procs() {
 
 #[tokio::test]
 async fn docker_socket() {
-    let Some(h) = docker_or_skip!() else { return };
-    let id = h.create(json!({})).await;
+    let Some(h) = docker_or_skip!(cfg(common::test_config(), &[json!({})])) else {
+        return;
+    };
+    let id = sandbox(&h, json!({})).await;
     let code = r#"
 import json, os, socket, subprocess
 ctl = socket.socket(socket.AF_UNIX); ctl.bind("/tmp/control.sock")
@@ -823,5 +911,5 @@ print(json.dumps(res))
     }
     evidence("docker_socket", &h, v);
     assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
+    finish(&h).await;
 }

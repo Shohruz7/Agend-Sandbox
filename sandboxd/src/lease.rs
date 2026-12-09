@@ -238,25 +238,60 @@ impl Registry {
         );
     }
 
-    /// Hand an idle pool entry to a client: it becomes live with a lease ending at
-    /// `now + ttl`. False if `id` isn't an idle entry (e.g. evicted meanwhile).
-    pub fn claim(
+    /// Hand the oldest idle entry of pool `pool` to a client: it becomes live with a lease
+    /// ending at `now + ttl`. Atomic, so two concurrent claims never get the same entry.
+    pub fn claim_any(
         &self,
-        id: &str,
+        pool: &str,
         ttl: Duration,
         labels: BTreeMap<String, String>,
         now: Instant,
-    ) -> bool {
+    ) -> Option<String> {
         let mut g = lock(&self.inner);
-        match g.entries.get_mut(id) {
-            Some(e) if matches!(e.state, State::Pooled(_)) => {
-                e.state = State::Live;
-                e.expires = now + ttl;
-                e.labels = labels;
-                true
+        let id = g
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(&e.state, State::Pooled(p) if p == pool))
+            .map(|(id, e)| (e.expires, id.clone()))
+            .min()?
+            .1;
+        let e = g.entries.get_mut(&id)?;
+        e.state = State::Live;
+        e.expires = now + ttl;
+        e.labels = labels;
+        Some(id)
+    }
+
+    /// Idle entries of pool `pool`.
+    pub fn pooled(&self, pool: &str) -> u64 {
+        lock(&self.inner)
+            .entries
+            .values()
+            .filter(|e| matches!(&e.state, State::Pooled(p) if p == pool))
+            .count() as u64
+    }
+
+    /// Take up to `n` idle entries of pool `pool` (newest first) for destroying: the pool
+    /// shrinks back to its goal. Each is handed over like `begin_destroy`.
+    pub fn take_pooled(&self, pool: &str, n: usize) -> Vec<String> {
+        let mut g = lock(&self.inner);
+        let mut idle: Vec<(Instant, String)> = g
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(&e.state, State::Pooled(p) if p == pool))
+            .map(|(id, e)| (e.expires, id.clone()))
+            .collect();
+        idle.sort();
+        let out: Vec<String> = idle.into_iter().rev().take(n).map(|(_, id)| id).collect();
+        for id in &out {
+            if let Some(e) = g.entries.get_mut(id) {
+                e.state = State::Destroying {
+                    why: Why::Delete,
+                    in_flight: true,
+                };
             }
-            _ => false,
         }
+        out
     }
 
     /// Whether `id` is a live sandbox of this daemon with a valid lease.
@@ -752,9 +787,18 @@ mod tests {
             "no lease"
         );
 
+        assert_eq!((reg.pooled("py"), reg.pooled("node")), (1, 1));
         let labels = BTreeMap::from([("test".to_string(), "x".to_string())]);
-        assert!(reg.claim("p1", TTL, labels.clone(), t0));
-        assert!(!reg.claim("p1", TTL, labels.clone(), t0), "claimed once");
+        assert_eq!(
+            reg.claim_any("py", TTL, labels.clone(), t0).as_deref(),
+            Some("p1")
+        );
+        assert_eq!(
+            reg.claim_any("py", TTL, labels.clone(), t0),
+            None,
+            "claimed once"
+        );
+        assert_eq!(reg.pooled("py"), 0);
         assert!(reg.contains("p1", t0));
         assert_eq!(reg.labels("p1"), Some(labels));
 
@@ -764,13 +808,53 @@ mod tests {
             "never the request's own pool"
         );
         assert_eq!(reg.take_evictable(Some("py")).as_deref(), Some("p2"));
-        assert!(
-            !reg.claim("p2", TTL, BTreeMap::new(), t0),
+        assert_eq!(
+            reg.claim_any("node", TTL, BTreeMap::new(), t0),
+            None,
             "evicted entries can't be claimed"
         );
         let r = reg.swap("p2", 900).expect("room after eviction");
         assert_eq!(reg.stats().used, 2, "one freed, one reserved, atomically");
         drop(r);
+    }
+
+    #[test]
+    fn concurrent_claims_never_share_an_entry() {
+        let reg = Arc::new(Registry::new(Capacity {
+            sandboxes: 100,
+            mem_mb: 100_000,
+        }));
+        let t0 = Instant::now();
+        for i in 0..10 {
+            reg.commit_pooled(reg.reserve(1).expect("r"), format!("p{i}"), "py", t0);
+        }
+        let got: Vec<String> = (0..32)
+            .map(|_| {
+                let reg = reg.clone();
+                std::thread::spawn(move || reg.claim_any("py", TTL, BTreeMap::new(), t0))
+            })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .filter_map(|h| h.join().expect("thread"))
+            .collect();
+        let unique: std::collections::HashSet<_> = got.iter().collect();
+        assert_eq!((got.len(), unique.len()), (10, 10));
+    }
+
+    #[test]
+    fn take_pooled_trims_newest_first() {
+        let reg = Registry::new(Capacity {
+            sandboxes: 10,
+            mem_mb: 1000,
+        });
+        let t0 = Instant::now();
+        for i in 0..3u64 {
+            let t = t0 + Duration::from_secs(i);
+            reg.commit_pooled(reg.reserve(1).expect("r"), format!("p{i}"), "py", t);
+        }
+        assert_eq!(reg.take_pooled("py", 2), vec!["p2", "p1"]);
+        assert_eq!(reg.pooled("py"), 1);
+        assert_eq!(reg.stats().used, 3, "held until destroyed");
     }
 
     #[test]

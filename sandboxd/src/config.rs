@@ -161,6 +161,11 @@ pub struct Config {
     /// this host refuses to start instead of reconciling away the first one's sandboxes.
     #[arg(long, env = "ASBX_LOCK_DIR", default_value = "/tmp/asbx")]
     pub lock_dir: std::path::PathBuf,
+
+    /// Warm pool, repeatable: `image=<img>,target=N,max=M[,cpus=..,mem_mb=..,pids=..,disk_mb=..]`.
+    /// In `ASBX_POOLS`, separate pools with `;`.
+    #[arg(long = "pool", env = "ASBX_POOLS", value_delimiter = ';')]
+    pub pools: Vec<String>,
 }
 
 /// Whether `s` is a valid instance name: 1-63 of `[a-z0-9-]`.
@@ -184,6 +189,7 @@ impl Default for Config {
         cfg.capacity_mem_mb = 32768;
         cfg.reaper_interval_ms = 2000;
         cfg.lock_dir = "/tmp/asbx".into();
+        cfg.pools = Vec::new();
         cfg
     }
 }
@@ -224,6 +230,7 @@ impl Config {
         if self.reaper_interval_ms == 0 {
             return Err("reaper_interval_ms must be > 0".into());
         }
+        crate::pool::parse_all(self)?;
         Ok(())
     }
 }
