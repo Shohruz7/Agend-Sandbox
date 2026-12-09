@@ -119,6 +119,9 @@ def daemon(binary: Path, runtime: str) -> Iterator[str]:
         "ASBX_LISTEN": f"unix://{sock}",
         "ASBX_LOG": "error",
         "ASBX_RUNTIME": runtime,
+        # Own instance: startup reconciliation only removes this daemon's leftovers, never
+        # another sandboxd's sandboxes on the same Docker (ADR 0011).
+        "ASBX_INSTANCE": f"bench-{uuid.uuid4().hex[:12]}",
     }
     proc = subprocess.Popen([str(binary)], env=env)  # noqa: S603 - our own binary
     try:

@@ -78,38 +78,69 @@ def _leftover(label: str) -> list[str]:
     return out.stdout.split()
 
 
-@pytest.fixture(scope="module")
-def socket_path() -> Iterator[str]:
+def _instance_leftover(instance: str) -> list[str]:
+    out = subprocess.run(
+        [
+            "docker",
+            "ps",
+            "-aq",
+            "--filter",
+            "label=asbx.managed=true",
+            "--filter",
+            f"label=asbx.instance={instance}",
+        ],
+        capture_output=True,
+        text=True,
+        check=True,
+    )
+    return out.stdout.split()
+
+
+def _require_binary_and_docker() -> None:
     if not BINARY.exists():
         _skip_or_fail(f"{BINARY} not built (run `cargo build -p sandboxd`)")
     if not _docker_ok():
         _skip_or_fail("Docker is unavailable")
-    # Short path: unix socket paths are limited to ~104 bytes on macOS.
-    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
-    sock = os.path.join(tmp, "sd.sock")
+
+
+def _start(sock: str, instance: str) -> subprocess.Popen[bytes]:
+    """Start sandboxd on `sock` and wait until it answers. Every test daemon gets its own
+    instance: startup reconciliation destroys every sandbox of its instance (ADR 0011)."""
     env = {
         **os.environ,
         "ASBX_LISTEN": f"unix://{sock}",
         "ASBX_FAKE_API_KEY": FAKE_KEY,
         "ASBX_LOG": "warn",
         "ASBX_RUNTIME": RUNTIME,
+        "ASBX_INSTANCE": instance,
+        "ASBX_REAPER_INTERVAL_MS": "200",
     }
     proc = subprocess.Popen([str(BINARY)], env=env)
+    deadline = time.monotonic() + 15
+    while True:
+        try:
+            with SandboxdClient(sock, timeout=2) as c:
+                c.health()
+            return proc
+        except TransportError:
+            if proc.poll() is not None or time.monotonic() > deadline:
+                proc.kill()
+                pytest.fail("sandboxd did not start")
+            time.sleep(0.05)
+
+
+@pytest.fixture(scope="module")
+def socket_path() -> Iterator[str]:
+    _require_binary_and_docker()
+    # Short path: unix socket paths are limited to ~104 bytes on macOS.
+    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
+    sock = os.path.join(tmp, "sd.sock")
+    proc = _start(sock, f"py-{uuid.uuid4().hex[:12]}")
     try:
-        deadline = time.monotonic() + 15
-        while True:
-            try:
-                with SandboxdClient(sock, timeout=2) as c:
-                    c.health()
-                break
-            except TransportError:
-                if proc.poll() is not None or time.monotonic() > deadline:
-                    pytest.fail("sandboxd did not start")
-                time.sleep(0.05)
         yield sock
     finally:
         proc.terminate()
-        proc.wait(timeout=10)
+        proc.wait(timeout=20)
         shutil.rmtree(tmp, ignore_errors=True)
 
 
@@ -172,6 +203,77 @@ def test_async_round_trip(socket_path: str) -> None:
 
     asyncio.run(run())
     assert _leftover(label) == []
+
+
+def test_heartbeat_keeps_a_sandbox_and_an_unrenewed_one_is_reaped(socket_path: str) -> None:
+    label = uuid.uuid4().hex
+    with SandboxdClient(socket_path) as c:
+        with c.sandbox(IMAGE, ttl_s=2, labels={"test": label}) as sb:
+            time.sleep(5)  # 2.5 TTLs
+            assert c.exec(sb.id, ["true"], timeout_s=10).ok
+
+        info = c.create(IMAGE, ttl_s=2, labels={"test": label})
+        t0 = time.monotonic()
+        while _leftover(label):
+            assert time.monotonic() - t0 < 2 + 0.2 + 3, "unrenewed sandbox was not reaped"
+            time.sleep(0.1)
+        assert time.monotonic() - t0 >= 1.5
+        with pytest.raises(NotFound):
+            c.exec(info.id, ["true"])
+        with pytest.raises(NotFound):
+            c.lease(info.id)
+        h = c.health()
+        assert h.reaped_lease is not None and h.reaped_lease >= 1
+    assert _leftover(label) == []
+
+
+def test_sigkill_then_restart_reconciles_the_instance() -> None:
+    """sandboxd killed with SIGKILL leaves its sandboxes; the next start removes them."""
+    _require_binary_and_docker()
+    instance = f"py-{uuid.uuid4().hex[:12]}"
+    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
+    sock = os.path.join(tmp, "sd.sock")
+    proc = _start(sock, instance)
+    try:
+        with SandboxdClient(sock) as c:
+            for _ in range(2):
+                c.create(IMAGE, ttl_s=600)
+        proc.kill()  # SIGKILL: no graceful drain
+        proc.wait(timeout=10)
+        assert len(_instance_leftover(instance)) == 2, "SIGKILL should leave them behind"
+
+        proc = _start(sock, instance)
+        assert _instance_leftover(instance) == []
+        with SandboxdClient(sock) as c:
+            h = c.health()
+        assert h.reconciled is True and h.reaped_orphan == 2 and h.instance == instance
+    finally:
+        proc.kill()
+        proc.wait(timeout=10)
+        shutil.rmtree(tmp, ignore_errors=True)
+        for cid in _instance_leftover(instance):
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
+    assert _instance_leftover(instance) == []
+
+
+def test_sigterm_destroys_live_sandboxes() -> None:
+    """A graceful shutdown leaves nothing for reconciliation."""
+    _require_binary_and_docker()
+    instance = f"py-{uuid.uuid4().hex[:12]}"
+    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
+    sock = os.path.join(tmp, "sd.sock")
+    proc = _start(sock, instance)
+    try:
+        with SandboxdClient(sock) as c:
+            c.create(IMAGE, ttl_s=600)
+        proc.terminate()
+        assert proc.wait(timeout=20) == 0
+        assert _instance_leftover(instance) == []
+    finally:
+        proc.kill()
+        shutil.rmtree(tmp, ignore_errors=True)
+        for cid in _instance_leftover(instance):
+            subprocess.run(["docker", "rm", "-f", cid], capture_output=True, check=False)
 
 
 def test_refuses_to_start_on_a_runtime_docker_lacks() -> None:

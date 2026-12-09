@@ -101,6 +101,19 @@ def sandbox_path(sandbox_id: str, suffix: str = "") -> str:
     return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
 
 
+def lease_body(ttl_s: int | None) -> dict[str, int]:
+    return {} if ttl_s is None else {"ttl_s": ttl_s}
+
+
+# Renew a lease three times per TTL, so one or two lost heartbeats don't lose the sandbox.
+HEARTBEATS_PER_TTL = 3
+MIN_HEARTBEAT_S = 0.2
+
+
+def heartbeat_interval(ttl_s: int) -> float:
+    return max(ttl_s / HEARTBEATS_PER_TTL, MIN_HEARTBEAT_S)
+
+
 def check(resp: httpx.Response) -> httpx.Response:
     if resp.is_success:
         return resp

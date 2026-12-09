@@ -85,6 +85,42 @@ class ExecResult:
 
 
 @dataclass(frozen=True)
+class Lease:
+    """A renewed lease: the sandbox lives until `expires_at` (unix seconds) unless renewed."""
+
+    id: str
+    ttl_s: int
+    expires_at: int
+
+    @classmethod
+    def from_json(cls, data: object) -> Lease:
+        d = _obj(data)
+        return cls(id=_str(d, "id"), ttl_s=_int(d, "ttl_s"), expires_at=_int(d, "expires_at"))
+
+
+@dataclass(frozen=True)
+class SandboxStats:
+    """Live table and host capacity (`/health` `sandboxes`)."""
+
+    live: int
+    used: int
+    mem_mb_reserved: int
+    capacity_sandboxes: int
+    capacity_mem_mb: int
+
+    @classmethod
+    def from_json(cls, data: object) -> SandboxStats:
+        d = _obj(data)
+        return cls(
+            live=_int(d, "live"),
+            used=_int(d, "used"),
+            mem_mb_reserved=_int(d, "mem_mb_reserved"),
+            capacity_sandboxes=_int(d, "capacity_sandboxes"),
+            capacity_mem_mb=_int(d, "capacity_mem_mb"),
+        )
+
+
+@dataclass(frozen=True)
 class Health:
     status: str
     version: str
@@ -94,10 +130,17 @@ class Health:
     # False when Docker doesn't have the configured runtime (e.g. gVisor not installed):
     # every create would then fail with backend_error.
     runtime_available: bool
+    # From M3. None when talking to an older daemon.
+    instance: str | None = None
+    reconciled: bool | None = None
+    sandboxes: SandboxStats | None = None
+    reaped_lease: int | None = None
+    reaped_orphan: int | None = None
 
     @classmethod
     def from_json(cls, data: object) -> Health:
         d = _obj(data)
+        reaped = _obj(d["reaped"]) if "reaped" in d else None
         return cls(
             status=_str(d, "status"),
             version=_str(d, "version"),
@@ -105,6 +148,11 @@ class Health:
             isolated=_bool(d, "isolated"),
             docker=_str(d, "docker"),
             runtime_available=_bool(d, "runtime_available"),
+            instance=_str(d, "instance") if "instance" in d else None,
+            reconciled=_bool(d, "reconciled") if "reconciled" in d else None,
+            sandboxes=SandboxStats.from_json(d["sandboxes"]) if "sandboxes" in d else None,
+            reaped_lease=_int(reaped, "lease") if reaped is not None else None,
+            reaped_orphan=_int(reaped, "orphan") if reaped is not None else None,
         )
 
 

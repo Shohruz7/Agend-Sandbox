@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from collections.abc import AsyncIterator, Mapping
 from contextlib import asynccontextmanager
 from types import TracebackType
@@ -10,8 +12,10 @@ from typing import Any
 import httpx
 
 from agentsandbox.client import _common as c
-from agentsandbox.client.errors import NotFound, TransportError
-from agentsandbox.client.types import ExecResult, Health, Limits, SandboxInfo
+from agentsandbox.client.errors import NotFound, SandboxdError, TransportError
+from agentsandbox.client.types import ExecResult, Health, Lease, Limits, SandboxInfo
+
+log = logging.getLogger(__name__)
 
 
 class AsyncSandboxdClient:
@@ -121,6 +125,25 @@ class AsyncSandboxdClient:
             headers={"Content-Type": "application/octet-stream"},
         )
 
+    async def lease(self, sandbox_id: str, ttl_s: int | None = None) -> Lease:
+        """Renew a sandbox's lease; see `SandboxdClient.lease`."""
+        resp = await self._request(
+            "POST", c.sandbox_path(sandbox_id, "/lease"), json=c.lease_body(ttl_s)
+        )
+        return Lease.from_json(c.json_of(resp))
+
+    async def _heartbeat(self, sandbox_id: str, ttl_s: int) -> None:
+        interval = c.heartbeat_interval(ttl_s)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await self.lease(sandbox_id, ttl_s)
+            except NotFound:
+                log.warning("sandbox %s lost its lease; heartbeat stopped", sandbox_id)
+                return
+            except SandboxdError as e:  # transient: keep trying until the TTL runs out
+                log.warning("heartbeat for sandbox %s failed: %s", sandbox_id, e)
+
     async def destroy(self, sandbox_id: str) -> None:
         """Destroy a sandbox. Idempotent: destroying a missing sandbox succeeds."""
         try:
@@ -137,12 +160,25 @@ class AsyncSandboxdClient:
         ttl_s: int | None = None,
         labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
+        heartbeat: bool = True,
     ) -> AsyncIterator[SandboxInfo]:
-        """Create a sandbox for the duration of an `async with` block; always destroyed."""
+        """Create a sandbox for the duration of an `async with` block; always destroyed.
+        With `heartbeat` (the default) a background task renews its lease; see
+        `SandboxdClient.sandbox`."""
         info = await self.create(
             image, limits=limits, ttl_s=ttl_s, labels=labels, idempotency_key=idempotency_key
         )
+        beat: asyncio.Task[None] | None = None
         try:
+            if heartbeat:
+                ttl = (await self.lease(info.id, ttl_s)).ttl_s
+                beat = asyncio.create_task(self._heartbeat(info.id, ttl))
             yield info
         finally:
+            if beat is not None:
+                beat.cancel()
+                try:
+                    await beat
+                except asyncio.CancelledError:
+                    pass
             await self.destroy(info.id)

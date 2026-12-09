@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import logging
+import threading
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from types import TracebackType
@@ -10,8 +12,10 @@ from typing import Any
 import httpx
 
 from agentsandbox.client import _common as c
-from agentsandbox.client.errors import NotFound, TransportError
-from agentsandbox.client.types import ExecResult, Health, Limits, SandboxInfo
+from agentsandbox.client.errors import NotFound, SandboxdError, TransportError
+from agentsandbox.client.types import ExecResult, Health, Lease, Limits, SandboxInfo
+
+log = logging.getLogger(__name__)
 
 
 class SandboxdClient:
@@ -122,6 +126,13 @@ class SandboxdClient:
             headers={"Content-Type": "application/octet-stream"},
         )
 
+    def lease(self, sandbox_id: str, ttl_s: int | None = None) -> Lease:
+        """Renew a sandbox's lease (the heartbeat, ADR 0011). Without `ttl_s` the daemon's
+        default TTL is used. Raises `NotFound` once the lease has run out: the sandbox is
+        gone, restart the step from its last snapshot."""
+        resp = self._request("POST", c.sandbox_path(sandbox_id, "/lease"), json=c.lease_body(ttl_s))
+        return Lease.from_json(c.json_of(resp))
+
     def destroy(self, sandbox_id: str) -> None:
         """Destroy a sandbox. Idempotent: destroying a missing sandbox succeeds."""
         try:
@@ -138,12 +149,57 @@ class SandboxdClient:
         ttl_s: int | None = None,
         labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
+        heartbeat: bool = True,
     ) -> Iterator[SandboxInfo]:
-        """Create a sandbox for the duration of a `with` block; always destroyed afterwards."""
+        """Create a sandbox for the duration of a `with` block; always destroyed afterwards.
+
+        With `heartbeat` (the default), a background thread renews the lease three times per
+        TTL while the block runs, so a long step doesn't lose its sandbox. If the process
+        dies, the heartbeat stops and the daemon reaps the sandbox after one TTL.
+        """
         info = self.create(
             image, limits=limits, ttl_s=ttl_s, labels=labels, idempotency_key=idempotency_key
         )
+        beat: _Heartbeat | None = None
         try:
+            if heartbeat:
+                # The first renewal also tells us the TTL the daemon applied.
+                ttl = self.lease(info.id, ttl_s).ttl_s
+                beat = _Heartbeat(self, info.id, ttl)
+                beat.start()
             yield info
         finally:
+            if beat is not None:
+                beat.stop()
             self.destroy(info.id)
+
+
+class _Heartbeat:
+    """Renews one sandbox's lease on a daemon thread until stopped."""
+
+    def __init__(self, client: SandboxdClient, sandbox_id: str, ttl_s: int) -> None:
+        self._client = client
+        self._id = sandbox_id
+        self._ttl_s = ttl_s
+        self._stop = threading.Event()
+        self._thread = threading.Thread(
+            target=self._run, name=f"asbx-heartbeat-{sandbox_id}", daemon=True
+        )
+
+    def start(self) -> None:
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop.set()
+        self._thread.join()
+
+    def _run(self) -> None:
+        interval = c.heartbeat_interval(self._ttl_s)
+        while not self._stop.wait(interval):
+            try:
+                self._client.lease(self._id, self._ttl_s)
+            except NotFound:
+                log.warning("sandbox %s lost its lease; heartbeat stopped", self._id)
+                return
+            except SandboxdError as e:  # transient: keep trying until the TTL runs out
+                log.warning("heartbeat for sandbox %s failed: %s", self._id, e)
