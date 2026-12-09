@@ -1,9 +1,15 @@
-"""E3 (partial): cold sandbox start latency through sandboxd (SPEC §12.3, task M1).
+"""E3: sandbox start latency through sandboxd, cold or from a warm pool (SPEC §12.3, M1/M3).
 
-Closed loop at concurrency 1: create → destroy, N times, after a warmup. With one request
-in flight at a time there is no queueing, so coordinated omission doesn't apply.
+Closed loop: `--concurrency` workers each create → destroy until N creates are done, after a
+warmup. Each worker waits for its own request, so the offered load adapts to the daemon and
+coordinated omission doesn't apply; latencies are per create, throughput is reported too.
+
+With `--pool`, the private daemon keeps a warm pool for the image (target = concurrency by
+default) and each run starts from a full pool. Hits and misses are reported separately: a miss
+is a cold create, so the mix is part of the result.
 
     make bench NAME=sandbox_start            # builds release sandboxd, starts it, 3 x 200
+    uv run python sandbox_start.py --pool --concurrency 16 --n 1000
     uv run python sandbox_start.py --socket /tmp/asbx/sandboxd.sock   # use a running daemon
 
 Writes bench/results/sandbox-start-<YYYYMMDD>-<shortsha>.json (never overwrites a file).
@@ -20,9 +26,11 @@ import statistics
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
@@ -110,8 +118,9 @@ def environment(image: str, host_label: str) -> dict[str, Any]:
 
 
 @contextmanager
-def daemon(binary: Path, runtime: str) -> Iterator[str]:
-    """Start a private sandboxd on a temporary socket, on an explicit runtime."""
+def daemon(binary: Path, runtime: str, instance: str, pool: str | None) -> Iterator[str]:
+    """Start a private sandboxd on a temporary socket, on an explicit runtime, optionally with
+    one warm pool. Capacity is raised so it never limits the benchmark."""
     tmp = tempfile.mkdtemp(prefix="asbx-bench-", dir="/tmp")  # noqa: S108 - short socket path
     sock = os.path.join(tmp, "sd.sock")
     env = {
@@ -121,8 +130,12 @@ def daemon(binary: Path, runtime: str) -> Iterator[str]:
         "ASBX_RUNTIME": runtime,
         # Own instance: startup reconciliation only removes this daemon's leftovers, never
         # another sandboxd's sandboxes on the same Docker (ADR 0011).
-        "ASBX_INSTANCE": f"bench-{uuid.uuid4().hex[:12]}",
+        "ASBX_INSTANCE": instance,
+        "ASBX_CAPACITY_SANDBOXES": "256",
+        "ASBX_CAPACITY_MEM_MB": str(1024 * 1024),
     }
+    if pool:
+        env["ASBX_POOLS"] = pool
     proc = subprocess.Popen([str(binary)], env=env)  # noqa: S603 - our own binary
     try:
         deadline = time.monotonic() + 15
@@ -142,53 +155,111 @@ def daemon(binary: Path, runtime: str) -> Iterator[str]:
         shutil.rmtree(tmp, ignore_errors=True)
 
 
-def one_run(c: SandboxdClient, image: str, n: int, warmup: int, label: str) -> dict[str, Any]:
+# create ms (client), start_ms (server), destroy ms, source
+Sample = tuple[float, float, float, str]
+
+
+def closed_loop(
+    cycle: Callable[[], Sample], total: int, concurrency: int
+) -> tuple[list[Sample], float]:
+    """Run `cycle` `total` times on `concurrency` workers; return samples and wall seconds."""
+    lock = threading.Lock()
+    left = [total]
+    out: list[Sample] = []
+
+    def worker() -> None:
+        while True:
+            with lock:
+                if left[0] == 0:
+                    return
+                left[0] -= 1
+            s = cycle()
+            with lock:
+                out.append(s)
+
+    t0 = time.perf_counter()
+    with ThreadPoolExecutor(max_workers=concurrency) as ex:
+        for f in [ex.submit(worker) for _ in range(concurrency)]:
+            f.result()  # re-raise a worker's error
+    return out, time.perf_counter() - t0
+
+
+def wait_pool_full(c: SandboxdClient, timeout_s: float = 300) -> None:
+    deadline = time.monotonic() + timeout_s
+    while True:
+        pools = c.pool_stats()["pools"]
+        if all(p["ready"] >= p["target"] and p["creating"] == 0 for p in pools):
+            return
+        if time.monotonic() > deadline:
+            raise SystemExit(f"pool did not fill: {pools}")
+        time.sleep(0.2)
+
+
+def one_run(
+    c: SandboxdClient,
+    image: str,
+    n: int,
+    warmup: int,
+    label: str,
+    concurrency: int,
+    pooled: bool,
+) -> dict[str, Any]:
     labels = {"bench": label}
-    for _ in range(warmup):
-        c.destroy(c.create(image, labels=labels).id)
-    client_ms: list[float] = []
-    server_ms: list[float] = []
-    destroy_ms: list[float] = []
-    for _ in range(n):
+
+    def cycle() -> Sample:
         t0 = time.perf_counter()
         info = c.create(image, labels=labels)
         t1 = time.perf_counter()
         c.destroy(info.id)
         t2 = time.perf_counter()
-        assert info.source == "cold", info
-        client_ms.append((t1 - t0) * 1000)
-        server_ms.append(float(info.start_ms))
-        destroy_ms.append((t2 - t1) * 1000)
+        if not pooled:
+            assert info.source == "cold", info
+        return (t1 - t0) * 1000, float(info.start_ms), (t2 - t1) * 1000, info.source
+
+    closed_loop(cycle, warmup, concurrency)
+    if pooled:
+        wait_pool_full(c)  # every run starts from a full pool
+    samples, wall_s = closed_loop(cycle, n, concurrency)
+    client_ms = [s[0] for s in samples]
+    server_ms = [s[1] for s in samples]
+    destroy_ms = [s[2] for s in samples]
+    sources = [s[3] for s in samples]
+    summary: dict[str, Any] = {
+        "create_client_ms": summarize(client_ms),
+        "create_server_start_ms": summarize(server_ms),
+        "destroy_client_ms": summarize(destroy_ms),
+        "creates_per_s": n / wall_s,
+        "sources": {src: sources.count(src) for src in sorted(set(sources))},
+    }
+    if pooled:
+        summary["hit_rate"] = sources.count("pool") / n
+        for src in ("pool", "cold"):
+            xs = [ms for ms, s in zip(client_ms, sources, strict=True) if s == src]
+            if xs:
+                summary[f"create_client_ms_{src}"] = summarize(xs)
     return {
-        "summary": {
-            "create_client_ms": summarize(client_ms),
-            "create_server_start_ms": summarize(server_ms),
-            "destroy_client_ms": summarize(destroy_ms),
-        },
+        "summary": summary,
         "samples": {
             "create_client_ms": client_ms,
             "create_server_start_ms": server_ms,
             "destroy_client_ms": destroy_ms,
+            "source": sources,
         },
     }
 
 
-def leaked(label: str) -> list[str]:
-    out = sh(
-        "docker",
-        "ps",
-        "-aq",
-        "--filter",
-        "label=asbx.managed=true",
-        "--filter",
-        f"label=asbx.user.bench={label}",
-    )
-    return out.split()
+def leaked(label: str, instance: str | None) -> list[str]:
+    """Sandboxes this run left: by its label, and (private daemon) anything of its instance,
+    idle pool entries included."""
+    ids = set(sh("docker", "ps", "-aq", "--filter", f"label=asbx.user.bench={label}").split())
+    if instance:
+        ids |= set(sh("docker", "ps", "-aq", "--filter", f"label=asbx.instance={instance}").split())
+    return sorted(ids)
 
 
-def output_path(sha: str) -> Path:
+def output_path(sha: str, tag: str) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    base = RESULTS / f"sandbox-start-{stamp}-{sha[:7] or 'nogit'}"
+    base = RESULTS / f"sandbox-start-{tag}-{stamp}-{sha[:7] or 'nogit'}"
     path, i = base.with_suffix(".json"), 2
     while path.exists():  # results are never overwritten
         path = Path(f"{base}-{i}.json")
@@ -210,8 +281,20 @@ def main() -> None:
         default=os.environ.get("ASBX_TEST_RUNTIME", "runc"),
         help="container runtime for the private sandboxd (make bench passes RUNTIME)",
     )
+    ap.add_argument("--concurrency", type=int, default=1, help="closed-loop workers")
+    ap.add_argument("--pool", action="store_true", help="private daemon with a warm pool")
+    ap.add_argument("--pool-target", type=int, help="idle entries to keep (default: concurrency)")
+    ap.add_argument("--pool-max", type=int, help="pool max size (default: 2 x target)")
     ap.add_argument("--no-write", action="store_true", help="smoke test: print, write no file")
     args = ap.parse_args()
+    if args.pool and args.socket:
+        raise SystemExit("--pool needs the private daemon (no --socket)")
+    if args.concurrency < 1:
+        raise SystemExit("--concurrency must be >= 1")
+    target = args.pool_target or args.concurrency
+    pool_max = args.pool_max or 2 * target
+    pool = f"image={args.image},target={target},max={pool_max}" if args.pool else None
+    instance = None if args.socket else f"bench-{uuid.uuid4().hex[:12]}"
 
     if not sh("docker", "image", "inspect", args.image, "--format", "{{.Id}}"):
         raise SystemExit(f"image {args.image} not present; run: docker pull {args.image}")
@@ -229,7 +312,8 @@ def main() -> None:
             cwd=REPO,
             check=True,
         )
-        with daemon(REPO / "target" / "release" / "sandboxd", args.runtime) as s:
+        assert instance is not None
+        with daemon(REPO / "target" / "release" / "sandboxd", args.runtime, instance, pool) as s:
             yield s
 
     runs: list[dict[str, Any]] = []
@@ -237,29 +321,40 @@ def main() -> None:
         health = c.health()
         for r in range(args.runs):
             print(
-                f"run {r + 1}/{args.runs}: {args.warmup} warmup + {args.n} creates ...", flush=True
+                f"run {r + 1}/{args.runs}: {args.warmup} warmup + {args.n} creates "
+                f"at concurrency {args.concurrency} ...",
+                flush=True,
             )
-            runs.append(one_run(c, args.image, args.n, args.warmup, label))
-            s = runs[-1]["summary"]["create_client_ms"]
-            print(f"  create p50={s['p50']:.1f} ms  p99={s['p99']:.1f} ms", flush=True)
+            runs.append(
+                one_run(c, args.image, args.n, args.warmup, label, args.concurrency, args.pool)
+            )
+            rs = runs[-1]["summary"]
+            s = rs["create_client_ms"]
+            hit = f"  hit_rate={rs['hit_rate']:.3f}" if args.pool else ""
+            print(
+                f"  create p50={s['p50']:.1f} ms  p99={s['p99']:.1f} ms  "
+                f"{rs['creates_per_s']:.1f}/s{hit}",
+                flush=True,
+            )
 
-    left = leaked(label)
+    left = leaked(label, instance)  # after the private daemon's graceful shutdown
     p50s = [r["summary"]["create_client_ms"]["p50"] for r in runs]
     median_idx = sorted(range(len(runs)), key=lambda i: p50s[i])[len(runs) // 2]
     result = {
         "schema_version": SCHEMA_VERSION,
         "benchmark": "sandbox-start",
-        "description": "cold sandbox create latency via sandboxd (create -> destroy, closed loop)",
+        "description": "sandbox create latency via sandboxd (create -> destroy, closed loop)",
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "config": {
             "image": args.image,
             "n_per_run": args.n,
             "warmup_per_run": args.warmup,
             "runs": args.runs,
-            "concurrency": 1,
+            "concurrency": args.concurrency,
             "loop": "closed",
             "limits": "sandboxd defaults",
-            "source": "cold",
+            "source": "pool" if args.pool else "cold",
+            "pool": {"target": target, "max": pool_max} if args.pool else None,
         },
         "sandboxd": {
             "version": health.version,
@@ -291,7 +386,8 @@ def main() -> None:
         print("--no-write: no results file written")
     else:
         RESULTS.mkdir(parents=True, exist_ok=True)
-        path = output_path(env["git_commit"])
+        tag = f"{'pool' if args.pool else 'cold'}-{health.runtime}-c{args.concurrency}"
+        path = output_path(env["git_commit"], tag)
         path.write_text(json.dumps(result, indent=2) + "\n")
         print(f"wrote {path.relative_to(REPO)}")
     if left:

@@ -170,6 +170,12 @@ def main() -> None:
         default=os.environ.get("ASBX_TEST_RUNTIME", "runc"),
     )
     ap.add_argument("--host-label", default="local-dev", help="e.g. 'gha-ubuntu-x86'")
+    ap.add_argument(
+        "--source",
+        choices=["cold", "pool"],
+        default="cold",
+        help="run every attack in a cold sandbox, or in one claimed from a warm pool",
+    )
     ap.add_argument("--no-write", action="store_true", help="print only, write no file")
     ap.add_argument(
         "--out-dir",
@@ -181,7 +187,9 @@ def main() -> None:
     args = ap.parse_args()
 
     env = dict(os.environ)
-    env.update(ASBX_TEST_RUNTIME=args.runtime, ASBX_REQUIRE_DOCKER="1")
+    env.update(
+        ASBX_TEST_RUNTIME=args.runtime, ASBX_REQUIRE_DOCKER="1", ASBX_TEST_SOURCE=args.source
+    )
     host = docker_host_for(args.runtime)
     if host:
         env["DOCKER_HOST"] = host
@@ -228,7 +236,7 @@ def main() -> None:
     for r in report["attacks"]:
         mark = "contained" if r["contained"] else "NOT CONTAINED"
         print(f"  {r['id']:<26} {mark}")
-    print(report["summary"])
+    print(f"{report['summary']} (source={args.source})")
 
     if args.no_write:
         print("--no-write: no results file written")
@@ -239,6 +247,7 @@ def main() -> None:
             "description": "escape suite: real attacks from inside a sandbox (SPEC §6.2)",
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             **report,
+            "sandbox_source": args.source,
             "duration_s": duration_s,
             "environment": {
                 **environment(IMAGE, args.host_label),

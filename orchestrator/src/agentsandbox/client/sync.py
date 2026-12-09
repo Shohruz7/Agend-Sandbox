@@ -73,6 +73,10 @@ class SandboxdClient:
     def health(self) -> Health:
         return Health.from_json(c.json_of(self._request("GET", "/health")))
 
+    def pool_stats(self) -> dict[str, Any]:
+        """`GET /v1/pool`: warm-pool and capacity counters, as the daemon reports them."""
+        return c.json_object(self._request("GET", "/v1/pool"))
+
     def create(
         self,
         image: str,

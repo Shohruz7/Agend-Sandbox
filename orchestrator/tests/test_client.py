@@ -6,6 +6,7 @@ import asyncio
 import json
 import time
 from collections.abc import Callable
+from typing import Any
 
 import httpx
 import pytest
@@ -451,6 +452,21 @@ def test_sync_unexpected_heartbeat_error_stops_the_thread() -> None:
             time.sleep(1.1)
     assert leases == 2, "stopped after the unexpected error instead of looping"
     assert rec.requests[-1].method == "DELETE"
+
+
+def test_pool_stats_returns_the_daemon_report() -> None:
+    body = {"pools": [{"key": "img|cpus=1", "ready": 2, "hits": 5}], "sandboxes": {"used": 3}}
+    rec = Recorder({("GET", "/v1/pool"): httpx.Response(200, json=body)})
+    with client(rec) as c:
+        assert c.pool_stats() == body
+
+    fresh = Recorder({("GET", "/v1/pool"): httpx.Response(200, json=body)})
+
+    async def run() -> dict[str, Any]:
+        async with AsyncSandboxdClient(transport=httpx.MockTransport(fresh)) as ac:
+            return await ac.pool_stats()
+
+    assert asyncio.run(run()) == body
 
 
 def test_health_parses_m3_fields_and_tolerates_older_daemons() -> None:

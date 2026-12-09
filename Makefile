@@ -54,12 +54,14 @@ test-fast:
 	$(PY) pytest -q ../bench/tests
 
 # Escape suite (SPEC §6.2): real attacks, one runtime (RUNTIME=runc|runsc). Prints N/N contained.
+# SOURCE=pool runs every attack in a sandbox claimed from a warm pool.
+SOURCE ?= cold
 escape:
-	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --no-write
+	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --source $(SOURCE) --no-write
 
 # Same, and writes bench/results/escape-<runtime>-<date>-<sha>.json. ARGS e.g. --host-label=...
 escape-report:
-	cd bench && uv run python escape_report.py --runtime $(RUNTIME) $(ARGS)
+	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --source $(SOURCE) $(ARGS)
 
 e2e:
 	@echo "make e2e: available from M4 (toy suite, fake model)"; exit 1

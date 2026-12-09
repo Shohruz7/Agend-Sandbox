@@ -70,6 +70,10 @@ class AsyncSandboxdClient:
     async def health(self) -> Health:
         return Health.from_json(c.json_of(await self._request("GET", "/health")))
 
+    async def pool_stats(self) -> dict[str, Any]:
+        """`GET /v1/pool`; see `SandboxdClient.pool_stats`."""
+        return c.json_object(await self._request("GET", "/v1/pool"))
+
     async def create(
         self,
         image: str,

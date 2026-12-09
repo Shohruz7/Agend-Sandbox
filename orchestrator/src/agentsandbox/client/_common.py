@@ -133,5 +133,12 @@ def json_of(resp: httpx.Response) -> object:
         raise ProtocolError(f"invalid JSON from sandboxd: {e}", status=resp.status_code) from e
 
 
+def json_object(resp: httpx.Response) -> dict[str, Any]:
+    v = json_of(resp)
+    if not isinstance(v, dict):
+        raise ProtocolError("expected a JSON object from sandboxd", status=resp.status_code)
+    return v
+
+
 def to_bytes(data: bytes | str) -> bytes:
     return data.encode() if isinstance(data, str) else data
