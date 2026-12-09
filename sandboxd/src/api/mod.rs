@@ -114,11 +114,15 @@ where
 
 async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
     let docker_ok = st.backend.ping().await.is_ok();
+    // If sandboxd started before Docker, the runtime was never checked: check it here too,
+    // so /health can't say ok while every create would fail.
+    let runtime_ok = docker_ok && st.backend.check_runtime().await.is_ok();
     let runtime = st.backend.runtime();
     Json(json!({
-        "status": if docker_ok { "ok" } else { "degraded" },
+        "status": if runtime_ok { "ok" } else { "degraded" },
         "version": crate::version(),
         "runtime": runtime.as_str(),
+        "runtime_available": runtime_ok,
         "isolated": runtime.isolated(),
         "docker": if docker_ok { "ok" } else { "unreachable" },
     }))
@@ -236,6 +240,8 @@ mod tests {
         files: Mutex<std::collections::HashMap<String, Bytes>>,
         /// Simulated create latency (slow image, gVisor).
         create_delay: std::time::Duration,
+        /// Simulate Docker without the configured runtime.
+        runtime_missing: bool,
     }
 
     impl Backend for FakeBackend {
@@ -243,7 +249,14 @@ mod tests {
             Runtime::Runc
         }
         fn check_runtime(&self) -> BoxFut<'_, ()> {
-            Box::pin(async { Ok(()) })
+            let missing = self.runtime_missing;
+            Box::pin(async move {
+                if missing {
+                    Err(Error::Backend("runtime \"runsc\" is not registered".into()))
+                } else {
+                    Ok(())
+                }
+            })
         }
         fn ping(&self) -> BoxFut<'_, ()> {
             Box::pin(async { Ok(()) })
@@ -361,6 +374,24 @@ mod tests {
         let (_, b) = call(&app, mk()).await;
         assert_eq!(a, b);
         assert_eq!(fake.created.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn health_is_degraded_when_the_runtime_is_missing() {
+        let fake = Arc::new(FakeBackend {
+            runtime_missing: true,
+            ..FakeBackend::default()
+        });
+        let app = router(Arc::new(AppState::new(fake, Arc::new(Config::default()))));
+        let req = axum::http::Request::get("/health")
+            .body(Body::empty())
+            .expect("request");
+        let (s, body) = call(&app, req).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(v["status"], "degraded");
+        assert_eq!(v["runtime_available"], false);
+        assert_eq!(v["docker"], "ok");
     }
 
     #[tokio::test]

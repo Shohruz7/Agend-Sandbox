@@ -115,7 +115,24 @@ async fn hardening_flags_are_in_effect() {
     assert_eq!(hc.memory, Some(128 * 1024 * 1024));
     assert_eq!(hc.memory_swap, hc.memory, "no swap");
     assert!(hc.nano_cpus.unwrap_or(0) > 0, "cpu limit set");
-    assert!(hc.pids_limit.unwrap_or(0) > 0, "pids limit set");
+    // Process limit per runtime (ADR 0002 M2 amendment). Under runc, never an nproc ulimit:
+    // it would count uid 1000's processes across every sandbox on the host.
+    let nproc: Vec<(Option<String>, Option<i64>, Option<i64>)> = hc
+        .ulimits
+        .unwrap_or_default()
+        .into_iter()
+        .map(|u| (u.name, u.soft, u.hard))
+        .collect();
+    match h.runtime {
+        Runtime::Runc => {
+            assert_eq!(hc.pids_limit, Some(100));
+            assert!(nproc.is_empty(), "no ulimits under runc: {nproc:?}");
+        }
+        Runtime::Runsc => {
+            assert_eq!(hc.pids_limit, Some(128 + 4 * 100));
+            assert_eq!(nproc, [(Some("nproc".into()), Some(100), Some(100))]);
+        }
+    }
     assert!(hc.binds.unwrap_or_default().is_empty(), "no host mounts");
     assert!(hc.mounts.unwrap_or_default().is_empty(), "no volumes");
     assert!(hc.devices.unwrap_or_default().is_empty(), "no devices");
@@ -345,6 +362,124 @@ async fn docker_unreachable_is_backend_error() {
     h.assert_no_leaks().await;
 }
 
+/// Pids of the keeper's `sleep` (the only `sleep 2147483647` in the sandbox).
+const KEEPER_SLEEP: &str = r#"for p in /proc/[0-9]*; do c=$(tr '\0' ' ' < "$p/cmdline" 2>/dev/null); [ "$c" = "sleep 2147483647 " ] && echo "${p#/proc/}"; done; true"#;
+
+async fn keeper_sleep(h: &common::Harness, id: &str) -> String {
+    let v = h.run(id, &["sh", "-c", KEEPER_SLEEP]).await;
+    v["stdout"].as_str().unwrap_or("").trim().to_string()
+}
+
+#[tokio::test]
+async fn keeper_restarts_its_sleep_and_usr1_kills_running_execs() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    // SIGKILL on the keeper's sleep: the keeper starts a new one and the sandbox lives on.
+    let before = keeper_sleep(&h, &id).await;
+    assert!(!before.is_empty(), "keeper sleep not found");
+    h.run(&id, &["sh", "-c", &format!("kill -9 {before}")])
+        .await;
+    let mut after = String::new();
+    for _ in 0..20 {
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        after = keeper_sleep(&h, &id).await;
+        if !after.is_empty() && after != before {
+            break;
+        }
+    }
+    assert!(
+        !after.is_empty() && after != before,
+        "sleep not restarted ({before} → {after})"
+    );
+
+    // USR1 with no exec registered: the trap's glob matches nothing; the sandbox lives on.
+    let usr1 = bollard::query_parameters::KillContainerOptionsBuilder::default()
+        .signal("USR1")
+        .build();
+    h.docker
+        .kill_container(&id, Some(usr1.clone()))
+        .await
+        .expect("USR1");
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n");
+    assert_eq!(keeper_sleep(&h, &id).await, after, "sleep ignores USR1");
+
+    // USR1 during a long exec: the keeper kills its group at once (exit 137, not a timeout),
+    // and the sandbox keeps working.
+    let t0 = std::time::Instant::now();
+    let ((s, v), ()) = tokio::join!(
+        h.exec(&id, json!({"cmd": ["sleep", "30"], "timeout_s": 60})),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            h.docker
+                .kill_container(&id, Some(usr1.clone()))
+                .await
+                .expect("USR1");
+        }
+    );
+    assert_eq!(s, StatusCode::OK, "{v}");
+    assert_eq!(v["exit_code"], 137, "{v}");
+    assert_eq!(v["killed"], serde_json::Value::Null, "{v}");
+    assert!(
+        t0.elapsed() < std::time::Duration::from_secs(10),
+        "{:?}",
+        t0.elapsed()
+    );
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n");
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+/// A sandbox that dies during an exec for a reason other than SIGKILL is reported as
+/// backend_error on both runtimes (never as OOM), then removed.
+#[tokio::test]
+async fn non_sigkill_death_during_exec_is_a_backend_error() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+    // SIGALRM to the keeper (not trapped) ends it, and docker-init exits 128+14.
+    let (s, v) = h
+        .exec(
+            &id,
+            json!({"cmd": ["sh", "-c", "kill -ALRM $(cat /proc/1/task/1/children); sleep 10"], "timeout_s": 30}),
+        )
+        .await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(v["code"], "backend_error", "{v}");
+    assert!(
+        v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("died during exec"),
+        "{v}"
+    );
+    let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND);
+    h.assert_no_leaks().await;
+}
+
+/// `destroy` while an exec runs: the exec is told the sandbox was destroyed, not OOM (under
+/// gVisor removal is a SIGKILL death, which would otherwise count as OOM).
+#[tokio::test]
+async fn destroy_during_exec_is_not_reported_as_oom() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+    let ((s, v), d) = tokio::join!(
+        h.exec(&id, json!({"cmd": ["sleep", "30"], "timeout_s": 60})),
+        async {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            h.destroy(&id).await
+        }
+    );
+    assert_eq!(d, StatusCode::NO_CONTENT);
+    assert_ne!(v["killed"], "oom", "{s}: {v}");
+    assert_eq!(v["code"], "backend_error", "{s}: {v}");
+    h.assert_no_leaks().await;
+}
+
 #[tokio::test]
 async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
     let Some(h) = docker_or_skip!() else { return };
@@ -360,25 +495,28 @@ async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
     let v = h.run(&id, &["echo", "still here"]).await;
     assert_eq!(v["stdout"], "still here\n");
 
-    // Deliberately killing the keeper stops the container. Either that exec notices and
-    // reports the death (backend_error), or the next one gets not_found; both remove the
-    // stopped container, so nothing lingers.
+    // Deliberately killing the keeper stops the container, and the stopped container is
+    // removed. The exec that did it sees one of exactly three outcomes:
+    // - it finished before the sandbox went down: 200, exit 0;
+    // - runsc: the sandbox died by SIGKILL, which gVisor rules count as OOM: 200, killed:"oom";
+    // - runc: a death without an OOM event: backend_error "died during exec".
     let (s, v) = h
         .exec(
             &id,
             json!({"cmd": ["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"]}),
         )
         .await;
-    if s != StatusCode::OK {
-        assert_eq!(v["code"], "backend_error", "{v}");
-        assert!(
-            v["message"]
-                .as_str()
-                .unwrap_or("")
-                .contains("died during exec"),
-            "{v}"
-        );
-    }
+    let finished_first = s == StatusCode::OK && v["exit_code"] == 0 && v["killed"].is_null();
+    let runsc_oom = s == StatusCode::OK && h.runtime == Runtime::Runsc && v["killed"] == "oom";
+    let died = v["code"] == "backend_error"
+        && v["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("died during exec");
+    assert!(
+        finished_first || runsc_oom || died,
+        "unexpected outcome {s}: {v}"
+    );
     let mut gone = false;
     for _ in 0..50 {
         let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;

@@ -250,11 +250,12 @@ def test_tcp_mode_sends_bearer_token() -> None:
         "runtime": "runc",
         "isolated": False,
         "docker": "ok",
+        "runtime_available": True,
     }
     rec = Recorder({("GET", "/health"): httpx.Response(200, json=health)})
     with client(rec, base_url="http://127.0.0.1:7070", token="secret-token-123") as c:
         h = c.health()
-    assert h.isolated is False
+    assert h.isolated is False and h.runtime_available is True
     assert rec.requests[0].headers["Authorization"] == "Bearer secret-token-123"
     assert rec.requests[0].url.host == "127.0.0.1"
 

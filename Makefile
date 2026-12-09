@@ -9,6 +9,11 @@ export ASBX_TEST_RUNTIME := $(RUNTIME)
 ifeq ($(RUNTIME)$(shell uname -s),runscDarwin)
 export DOCKER_HOST := unix://$(HOME)/.lima/$(VM)/sock/docker.sock
 endif
+# A gVisor run must really reach gVisor: fail instead of skipping when Docker is unreachable
+# (e.g. the VM is down), so `RUNTIME=runsc make test` can't pass without testing anything.
+ifeq ($(RUNTIME),runsc)
+export ASBX_REQUIRE_DOCKER := 1
+endif
 
 PY := cd orchestrator && uv run
 

@@ -110,11 +110,16 @@ def environment(image: str, host_label: str) -> dict[str, Any]:
 
 
 @contextmanager
-def daemon(binary: Path) -> Iterator[str]:
-    """Start a private sandboxd on a temporary socket."""
+def daemon(binary: Path, runtime: str) -> Iterator[str]:
+    """Start a private sandboxd on a temporary socket, on an explicit runtime."""
     tmp = tempfile.mkdtemp(prefix="asbx-bench-", dir="/tmp")  # noqa: S108 - short socket path
     sock = os.path.join(tmp, "sd.sock")
-    env = {**os.environ, "ASBX_LISTEN": f"unix://{sock}", "ASBX_LOG": "error"}
+    env = {
+        **os.environ,
+        "ASBX_LISTEN": f"unix://{sock}",
+        "ASBX_LOG": "error",
+        "ASBX_RUNTIME": runtime,
+    }
     proc = subprocess.Popen([str(binary)], env=env)  # noqa: S603 - our own binary
     try:
         deadline = time.monotonic() + 15
@@ -196,6 +201,12 @@ def main() -> None:
     ap.add_argument("--warmup", type=int, default=10)
     ap.add_argument("--runs", type=int, default=3)
     ap.add_argument("--host-label", default="local-dev", help="e.g. 'ec2-c7i.4xlarge'")
+    ap.add_argument(
+        "--runtime",
+        choices=["runsc", "runc"],
+        default=os.environ.get("ASBX_TEST_RUNTIME", "runc"),
+        help="container runtime for the private sandboxd (make bench passes RUNTIME)",
+    )
     ap.add_argument("--no-write", action="store_true", help="smoke test: print, write no file")
     args = ap.parse_args()
 
@@ -215,7 +226,7 @@ def main() -> None:
             cwd=REPO,
             check=True,
         )
-        with daemon(REPO / "target" / "release" / "sandboxd") as s:
+        with daemon(REPO / "target" / "release" / "sandboxd", args.runtime) as s:
             yield s
 
     runs: list[dict[str, Any]] = []

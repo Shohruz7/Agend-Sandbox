@@ -119,6 +119,7 @@ def test_sync_round_trip(socket_path: str) -> None:
         health = c.health()
         assert health.status == "ok" and health.runtime == RUNTIME
         assert health.isolated == (RUNTIME == "runsc")
+        assert health.runtime_available
 
         info = c.create(
             IMAGE, limits=Limits(mem_mb=256), labels={"test": label}, idempotency_key=f"rt-{label}"

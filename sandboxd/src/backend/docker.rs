@@ -94,15 +94,26 @@ echo oom"#;
 ///   (fork bomb at the process limit, where even a new `docker exec` fails). sandboxd sends
 ///   it with `docker kill -s USR1` when the normal kill exec can't start.
 /// - `sleep` runs in the background and the keeper `wait`s, so a trapped signal runs at once
-///   (a foreground `sleep` would delay it); a killed `sleep` is restarted.
+///   (a foreground `sleep` would delay it); a killed `sleep` is restarted. `sleep` ignores USR1
+///   too, so `kill -USR1 -1` from inside doesn't kill it.
+/// - Known limit: restarting `sleep` needs a fork. If code inside kills it while the sandbox
+///   is at its process limit, dash's fatal "Cannot fork" ends the keeper and the sandbox
+///   (reported as `backend_error`). Only sandbox code can cause this.
 const KEEPER: &str = r#"trap '' HUP INT TERM QUIT USR2
 trap 'for f in /run/asbx/*.pid; do [ -f "$f" ] && read -r g < "$f" || continue; i=0; while kill -9 -"$g" 2>/dev/null && [ "$i" -lt 1000 ]; do i=$((i+1)); done; done' USR1
-sleep 2147483647 & s=$!
-while :; do wait "$s"; kill -0 "$s" 2>/dev/null || { sleep 2147483647 & s=$!; }; done"#;
+(trap '' USR1; exec sleep 2147483647) & s=$!
+while :; do wait "$s"; kill -0 "$s" 2>/dev/null || { (trap '' USR1; exec sleep 2147483647) & s=$!; }; done"#;
 
 /// How long to wait for Docker to mark a sandbox stopped when an exec's exit status says it
 /// may have gone down with the command.
 const DEATH_SETTLE: Duration = Duration::from_secs(2);
+/// Bound on one kill exec attempt (a thrashing sandbox can make execs slow).
+const KILL_ATTEMPT_TIMEOUT: Duration = Duration::from_secs(5);
+/// Bound on the USR1 emergency kill plus its confirmation.
+const EMERGENCY_KILL_DEADLINE: Duration = Duration::from_secs(5);
+/// How long `destroy` remembers an id, so an exec it interrupts isn't reported as OOM.
+const DESTROY_MEMORY: Duration = Duration::from_secs(30);
+
 /// How long to wait for Docker's OOM flag on a sandbox that died with exit 137.
 const OOM_FLAG_SETTLE: Duration = Duration::from_secs(1);
 /// After a timeout kill, how long to keep collecting trailing output.
@@ -145,6 +156,11 @@ enum KillOutcome {
     Killed,
     /// No pidfile: the command already finished (or never started).
     NotRunning,
+    /// The kill exec couldn't run because the sandbox can't create a process (fork bomb at
+    /// the process limit), or the group outlived the kill loop. Only this escalates to the
+    /// keeper's USR1 emergency kill, which also kills every other exec in the sandbox.
+    CannotStart(String),
+    /// Anything else (Docker API error, timeout). Not escalated.
     Failed(String),
 }
 
@@ -153,6 +169,10 @@ pub struct DockerBackend {
     cfg: Arc<Config>,
     /// Set once Docker has confirmed the configured runtime exists (failures aren't cached).
     runtime_ok: OnceCell<()>,
+    /// Sandboxes this daemon is destroying (or just destroyed). Removal SIGKILLs the sandbox,
+    /// which under gVisor looks exactly like an OOM death; an exec it interrupts is reported
+    /// as "destroyed", not OOM. Also covers the M3 reaper, which destroys through here.
+    destroying: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
 }
 
 /// How a sandbox looks after it stopped under a running exec.
@@ -175,6 +195,7 @@ impl DockerBackend {
             docker,
             cfg,
             runtime_ok: OnceCell::new(),
+            destroying: Arc::default(),
         })
     }
 
@@ -480,7 +501,9 @@ impl DockerBackend {
                 }
                 // We lost the output stream, not the process: stop it before reporting, so
                 // a retried step never races a still-running copy of itself.
-                if let KillOutcome::Failed(why) = self.kill_group(id, &pidfile).await {
+                if let KillOutcome::Failed(why) | KillOutcome::CannotStart(why) =
+                    self.kill_group(id, &pidfile).await
+                {
                     tracing::error!(%id, %why, "could not stop command after stream error");
                 }
                 return Err(e);
@@ -494,7 +517,14 @@ impl DockerBackend {
                 return self.died(id, death, started_at, out, err, t0).await;
             }
             killed = Some(Killed::Timeout);
-            if let KillOutcome::Failed(why) = self.kill_group(id, &pidfile).await {
+            if let KillOutcome::Failed(why) | KillOutcome::CannotStart(why) =
+                self.kill_group(id, &pidfile).await
+            {
+                // The sandbox may have died while we tried; then report that (and remove it).
+                if let Some(death) = self.death(id).await {
+                    let (out, err) = (out.finish(), err.finish());
+                    return self.died(id, death, started_at, out, err, t0).await;
+                }
                 tracing::error!(%id, %why, "timeout kill failed; sandbox state unknown");
                 return Err(Error::Backend(format!(
                     "command timed out and could not be killed ({why}); destroy this sandbox"
@@ -512,11 +542,13 @@ impl DockerBackend {
         // No exit code, or death by signal: the sandbox itself may have gone down with the
         // command (under gVisor an OOM ends the whole sandbox).
         if killed.is_none() && exit_code.is_none_or(|c| c >= 128) {
-            // gVisor reports a sandbox that went down under the exec as exit 128 a moment
-            // before Docker marks the container stopped, so give that case time to settle.
-            let settle = if exit_code.is_none()
-                || (exit_code == Some(128) && self.cfg.runtime == Runtime::Runsc)
-            {
+            // The exec of a sandbox that went down reports its exit (gVisor: 128 or 137; runc:
+            // 137) a moment before Docker marks the container stopped. So ask the sandbox
+            // whether it still answers (a trivial exec): if it does, this was an ordinary
+            // signal death of the command; if not, give Docker time to show the death.
+            // A death Docker shows later than DEATH_SETTLE is reported as a plain exit (the
+            // next call then finds the sandbox stopped, gets not_found, and removes it).
+            let settle = if exit_code.is_none() || !self.answers(id).await {
                 DEATH_SETTLE
             } else {
                 Duration::ZERO
@@ -548,15 +580,27 @@ impl DockerBackend {
             KILL_GROUP.into(),
             pidfile.to_string(),
         ];
-        match self.helper(id, cmd, None, 1024).await {
-            Ok(o) if o.exit_code == Some(0) => KillOutcome::Killed,
-            Ok(o) if o.exit_code == Some(3) => KillOutcome::NotRunning,
-            Ok(o) => KillOutcome::Failed(format!(
-                "kill exited {:?}: {}",
-                o.exit_code,
-                String::from_utf8_lossy(&o.stderr).trim()
-            )),
-            Err(e) => KillOutcome::Failed(e.to_string()),
+        let attempt = tokio::time::timeout(KILL_ATTEMPT_TIMEOUT, self.helper(id, cmd, None, 1024));
+        let o = match attempt.await {
+            Err(_) => return KillOutcome::Failed("kill exec timed out".into()),
+            Ok(Err(e)) if cannot_fork(&e.to_string()) => {
+                return KillOutcome::CannotStart(e.to_string())
+            }
+            Ok(Err(e)) => return KillOutcome::Failed(e.to_string()),
+            Ok(Ok(o)) => o,
+        };
+        let stderr = String::from_utf8_lossy(&o.stderr).trim().to_string();
+        let why = format!("kill exited {:?}: {stderr}", o.exit_code);
+        match o.exit_code {
+            Some(0) => KillOutcome::Killed,
+            Some(3) => KillOutcome::NotRunning,
+            // 4: the group outlived the kill loop (still forking).
+            Some(4) => KillOutcome::CannotStart(why),
+            // The exec never ran: Docker reports 126/127, runsc 128 with no output, when the
+            // sandbox can't create the process (M2 spike: "try again" under RLIMIT_NPROC).
+            Some(126..=128) if o.stdout.is_empty() => KillOutcome::CannotStart(why),
+            _ if cannot_fork(&stderr) => KillOutcome::CannotStart(why),
+            _ => KillOutcome::Failed(why),
         }
     }
 
@@ -565,26 +609,39 @@ impl DockerBackend {
     /// group in the sandbox without forking, then confirm with a second kill exec.
     async fn kill_group(&self, id: &str, pidfile: &str) -> KillOutcome {
         let first = self.try_kill(id, pidfile).await;
-        let KillOutcome::Failed(why) = first else {
+        let KillOutcome::CannotStart(why) = first else {
             return first;
         };
-        tracing::warn!(%id, %why, "kill exec failed; asking the keeper to kill all exec groups");
+        tracing::warn!(%id, %why, "kill exec can't start; asking the keeper to kill all exec groups");
         let opts = KillContainerOptionsBuilder::default()
             .signal("USR1")
             .build();
         if let Err(e) = self.docker.kill_container(id, Some(opts)).await {
             return KillOutcome::Failed(format!("{why}; signalling the keeper failed: {e}"));
         }
-        // Give the keeper's trap a moment, then confirm. The wrapper removes the pidfile once
-        // its group is dead, so `NotRunning` here means the emergency kill worked.
-        for _ in 0..20 {
+        // Give the keeper's trap a moment, then confirm, all within one deadline. The keeper
+        // kills until each group is empty and the wrapper then removes the pidfile, so
+        // `NotRunning` here means the emergency kill worked.
+        let until = Instant::now() + EMERGENCY_KILL_DEADLINE;
+        while Instant::now() < until {
             tokio::time::sleep(Duration::from_millis(50)).await;
             match self.try_kill(id, pidfile).await {
-                KillOutcome::Failed(_) => continue,
                 KillOutcome::Killed | KillOutcome::NotRunning => return KillOutcome::Killed,
+                KillOutcome::CannotStart(_) | KillOutcome::Failed(_) => continue,
             }
         }
         KillOutcome::Failed(format!("{why}; group still not killable after USR1"))
+    }
+
+    /// Does the sandbox still run a trivial command? (Cheap liveness check, bounded.) A sandbox
+    /// at its process limit also says no; the caller then only waits for a death that never
+    /// comes, and reports the exit as is.
+    async fn answers(&self, id: &str) -> bool {
+        let probe = self.helper(id, vec!["true".into()], None, 64);
+        matches!(
+            tokio::time::timeout(Duration::from_secs(2), probe).await,
+            Ok(Ok(o)) if o.exit_code == Some(0)
+        )
     }
 
     /// Like [`Self::death`], but keeps checking for up to `settle` while the sandbox still
@@ -598,6 +655,28 @@ impl DockerBackend {
             }
             tokio::time::sleep(Duration::from_millis(50)).await;
         }
+    }
+
+    /// Remember for a while that we are destroying `id` (see `destroying`).
+    fn mark_destroying(&self, id: &str) {
+        if let Ok(mut set) = self.destroying.lock() {
+            set.insert(id.to_string());
+        }
+        let set = Arc::clone(&self.destroying);
+        let id = id.to_string();
+        tokio::spawn(async move {
+            tokio::time::sleep(DESTROY_MEMORY).await;
+            if let Ok(mut set) = set.lock() {
+                set.remove(&id);
+            }
+        });
+    }
+
+    fn is_destroying(&self, id: &str) -> bool {
+        self.destroying
+            .lock()
+            .map(|s| s.contains(id))
+            .unwrap_or(false)
     }
 
     /// Did Docker emit an `oom` event for this sandbox since `since` (unix seconds)?
@@ -656,19 +735,26 @@ impl DockerBackend {
         err: crate::output::Captured,
         t0: Instant,
     ) -> Result<ExecResult> {
+        if self.is_destroying(id) {
+            return Err(Error::Backend(format!(
+                "sandbox {id} was destroyed while this command was running"
+            )));
+        }
         let mut death = death;
-        if !death.oom_killed && death.exit_code == Some(137) {
-            if self.cfg.runtime == Runtime::Runsc {
-                // Under gVisor, Docker loses the OOM notification for roughly 1 in 8 OOM kills
-                // (1 in 3 under concurrency; M2 spike), and the memory limit is the only thing
-                // sandboxd sets up that SIGKILLs a gVisor sandbox. So a SIGKILL death counts
-                // as OOM (decided 2026-12-09, ADR 0002 amendment). The other causes, code
-                // inside killing its own keeper or an operator's `docker kill`, also end the
-                // sandbox.
-                death.oom_killed = true;
-            } else {
-                // runc: Docker's OOMKilled flag can lag the exit event; its `oom` event is the
-                // second source. Wait briefly for either.
+        match self.cfg.runtime {
+            // Under gVisor, Docker loses the OOM notification for roughly 1 in 8 OOM kills (1 in
+            // 3 under concurrency; M2 spike), and the memory limit is the only thing sandboxd
+            // sets up that SIGKILLs a gVisor sandbox while it runs. So a SIGKILL death counts as
+            // OOM (decided 2026-12-09, ADR 0002 amendment). Our own destroy/reaper is excluded
+            // above; the remaining other causes are code inside killing its own keeper, or an
+            // operator's `docker kill`.
+            Runtime::Runsc => death.oom_killed |= death.exit_code == Some(137),
+            // runc: `OOMKilled` is sticky (an earlier per-process OOM in this sandbox would set
+            // it), so only an `oom` event since this exec started counts. Docker emits it
+            // shortly after the exit; wait briefly. (Its event buffer is finite: on a very busy
+            // host an event can be missed, and the death is then reported as backend_error.)
+            Runtime::Runc => {
+                death.oom_killed = false;
                 let until = Instant::now() + OOM_FLAG_SETTLE;
                 loop {
                     if self.oom_event_since(id, started_at).await {
@@ -795,6 +881,18 @@ fn map_exec_err(e: DockerError, id: &str) -> Error {
     }
 }
 
+/// Error text meaning "no new process could be created in the sandbox".
+fn cannot_fork(text: &str) -> bool {
+    let t = text.to_ascii_lowercase();
+    [
+        "try again",
+        "resource temporarily unavailable",
+        "cannot fork",
+    ]
+    .iter()
+    .any(|p| t.contains(p))
+}
+
 fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -887,6 +985,7 @@ impl Backend for DockerBackend {
                 // Can't be one of ours, so it's already "gone". Never touch foreign containers.
                 return Ok(());
             }
+            self.mark_destroying(id);
             self.remove(id).await
         })
     }
@@ -957,6 +1056,17 @@ mod tests {
             "{msg}"
         );
         assert!(msg.contains("--runtime runc"), "{msg}");
+    }
+
+    #[test]
+    fn only_process_creation_failures_count_as_cannot_fork() {
+        assert!(cannot_fork(
+            "OCI runtime exec failed: ... in sandbox: try again"
+        ));
+        assert!(cannot_fork("fork: Resource temporarily unavailable"));
+        assert!(cannot_fork("sh: 1: Cannot fork"));
+        assert!(!cannot_fork("docker unreachable: connection refused"));
+        assert!(!cannot_fork("helper command in sandbox x timed out"));
     }
 
     #[test]

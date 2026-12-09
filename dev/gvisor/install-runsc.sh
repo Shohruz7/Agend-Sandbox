@@ -19,25 +19,32 @@ case "$arch" in
   *) echo "unsupported architecture: $arch" >&2; exit 1 ;;
 esac
 
-if [ -x "$PREFIX/runsc" ] && "$PREFIX/runsc" --version 2>/dev/null | grep -q "release-$GVISOR_RELEASE"; then
+# runsc is installed last, so a run interrupted half way is never taken as complete.
+if [ -x "$PREFIX/runsc" ] && [ -x "$PREFIX/containerd-shim-runsc-v1" ] && [ -d "$PREFIX/gvisor-bin" ] \
+  && "$PREFIX/runsc" --version 2>/dev/null | grep -q "release-$GVISOR_RELEASE"; then
   echo "runsc release-$GVISOR_RELEASE already installed"
 else
   command -v zstd >/dev/null 2>&1 || { apt-get update -qq && apt-get install -y -qq zstd; }
   tmp=$(mktemp -d)
   trap 'rm -rf "$tmp"' EXIT
   url="https://storage.googleapis.com/gvisor/releases/release/$GVISOR_RELEASE/$arch/gvisor.tar.zstd"
-  curl -fsSL --retry 3 -o "$tmp/gvisor.tar.zstd" "$url"
+  curl -fsSL --proto '=https' --tlsv1.2 --retry 3 -o "$tmp/gvisor.tar.zstd" "$url"
   echo "$want  $tmp/gvisor.tar.zstd" | sha512sum -c -
   tar --zstd -xf "$tmp/gvisor.tar.zstd" -C "$tmp"
   # runsc finds its helpers in gvisor-bin/ next to itself.
+  rm -f "$PREFIX/runsc"
   rm -rf "$PREFIX/gvisor-bin"
-  install -m 0755 "$tmp/runsc" "$tmp/containerd-shim-runsc-v1" "$PREFIX/"
   cp -R "$tmp/gvisor-bin" "$PREFIX/gvisor-bin"
   chmod -R a+rX "$PREFIX/gvisor-bin"
+  install -m 0755 "$tmp/containerd-shim-runsc-v1" "$PREFIX/"
+  install -m 0755 "$tmp/runsc" "$PREFIX/"
 fi
 
 "$PREFIX/runsc" --version
-"$PREFIX/runsc" install
-systemctl restart docker
+# Register with Docker only if needed: restarting Docker stops every running container.
+if ! docker info --format '{{json .Runtimes}}' | grep -q '"runsc"'; then
+  "$PREFIX/runsc" install
+  systemctl restart docker
+fi
 docker info --format '{{json .Runtimes}}' | grep -q '"runsc"' || { echo "runsc not registered with Docker" >&2; exit 1; }
 echo "runsc registered with Docker"
