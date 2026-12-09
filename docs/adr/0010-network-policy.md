@@ -1,6 +1,6 @@
 # 0010. Network policy: no network during agent runs
 
-Status: proposed
+Status: accepted
 Date: 2026-12-09
 
 ## Context
