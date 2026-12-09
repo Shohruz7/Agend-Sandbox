@@ -8,6 +8,10 @@
 - **Keeper at the process limit:** if code inside kills the keeper's `sleep` while the sandbox is at its process limit, the keeper can't restart it and the sandbox ends (`backend_error`). Only sandbox code can cause this.
 - **runc OOM on a very busy host:** Docker's event buffer is finite, so an OOM event can be missed and the death reported as `backend_error`. runc is dev-only.
 
+- **Host canary on the dev setup:** the committed escape results ran Docker in a VM, so the host canary is recorded as not meaningful there (`canary_same_host: false`). The nightly run on GitHub's runner covers the same-host case.
+- **`nightly.yml` has not run yet.** Trigger it once by hand after the push (`gh workflow run nightly.yml`).
+- **No kernel exploits in the suite.** The suite shows the configuration holds. It doesn't try kernel exploits, which is the gap between runc and gVisor.
+
 ## For later milestones
 - **M3:** workspace `exec` (ADR 0005); per-sandbox process budget feeds into capacity (`128 + 4 × pids` host threads under gVisor).
 - **M10:** re-check the process-thread ratio (~3 host threads per sandbox process) on the x86 bench host.

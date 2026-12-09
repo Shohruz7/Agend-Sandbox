@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md). M2a (gVisor as the default) is done, and CI is green under gVisor on draft PR #2. M2b (escape suite) is next. Branch `task/M2-isolation`. Details: [docs/progress/M2-isolation/](progress/M2-isolation/README.md)
+**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md). M2a (gVisor default) and M2b (escape suite: 12/12 contained under runc and runsc) are done; waiting for CI and the first nightly run, then `/wrap`. Branch `task/M2-isolation`. Details: [docs/progress/M2-isolation/](progress/M2-isolation/README.md)
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -11,9 +11,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 
 ## Next
-1. ~~First `test-gvisor` CI run~~: green on PR #2; gVisor works on hosted runners, so no self-hosted runner is needed
-2. M2b: escape suite (12 attacks) under runc and runsc, `make escape` / `make escape-report`, `nightly.yml`, E5 docs
-3. Then `/wrap` M2 and the M2 PR
+1. Push; CI green on PR #2 (now including the escape suite); trigger `nightly.yml` once by hand
+2. `/wrap` M2: final review, PR description, PR #2 out of draft
+3. Then M3 (warm pools, snapshots, leases)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -26,6 +26,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | ADR 0002 amended to match the implementation (image ENV, cwd, kill failure, keeper, client keys) | [0002](adr/0002-sandboxd-api.md) |
 | 2026-12-09 | No network ever in agent sandboxes (`network_mode=none`, loopback only); changes need a new ADR | [0010](adr/0010-network-policy.md) |
 | 2026-12-09 | gVisor is the default; refuse to start without it; pinned release `20261130.0` | [0001](adr/0001-sandbox-technology.md) amendment |
+| 2026-12-09 | Escape suite: contained = test passed and evidence recorded; `/dev/shm` capped at 64 MiB; results files only from deliberate local runs, nightly uploads artifacts | M2 [decisions](progress/M2-isolation/decisions.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human

@@ -47,3 +47,29 @@
 | New paths untested | Tests: SIGKILL and exit 128 in a live sandbox are not OOM; keeper restarts its `sleep`; USR1 with no execs and during an exec; non-SIGKILL death is `backend_error`; destroy during an exec; exact process limits read back per runtime |
 | Keeper's `sleep` died from `kill -USR1 -1` | `sleep` now ignores USR1. Known limit, in the code comment: restarting `sleep` at the process limit can end the keeper |
 | Install script: partial installs looked complete; restarted Docker every run | Checks every installed part and installs `runsc` last; registers and restarts Docker only when needed; HTTPS-only curl |
+
+## M2b
+**Spike before the suite (both runtimes):**
+- `su` is setuid-root in the image. Run as uid 1000 it starts, but stays at uid 1000 (`NoNewPrivs 1`).
+- Writable directories: `/workspace`, `/tmp`, `/run/asbx`, `/dev/shm` (+ `/dev/mqueue` on runc).
+- `/proc/sys` writes fail: EROFS on runc, EACCES on gVisor.
+- No sockets in the sandbox.
+- Docker's stats hold a 4-process hog to `--cpus`.
+
+| Decision | Why |
+|---|---|
+| `/dev/shm` stays writable, capped explicitly at 64 MiB (`shm_size`) | Python `multiprocessing` needs it; the cap was Docker's default, so now it's pinned and read back |
+| Contained = test passed **and** evidence recorded | A test that passes without exercising the attack can't count |
+| Evidence via `$ASBX_ESCAPE_EVIDENCE` (JSON lines from the tests), joined by `bench/escape_report.py` | Tests stay plain `cargo test`; only the script writes results files |
+| CPU measured from Docker's stats (cumulative CPU time over 5 s) | Same source on both runtimes, outside the sandbox's control |
+| The host canary records `canary_same_host` | It only proves something when Docker runs on the test's host (CI and nightly), not via the Lima VM |
+| Nightly uploads its report as an artifact; committed results come from deliberate local runs | CI never writes to the repo |
+| `make escape` runs through the report script with `--no-write` | One code path for the summary and the file |
+
+**Bugs the suite found:**
+
+| Bug | Fix |
+|---|---|
+| Under gVisor, a persistent fork bomb's timeout kill failed: Docker put "OCI runtime exec failed … try again" on the exec's stdout, and the kill classifier only treated exit 128 as "can't start" when stdout was empty | `classify_kill()` (pure, unit-tested) also recognises the runtime's error on stdout |
+| Flaky gVisor OOM tests (3 of 6 runs): M2a's liveness probe went through the exec setup path, which removes a stopped sandbox, so the OOM exit code was gone before it was read | The probe talks to Docker directly and never removes anything (8/8 runs green afterwards) |
+
