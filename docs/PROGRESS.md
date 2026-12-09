@@ -11,7 +11,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 
 ## Next
-1. Push; CI green on PR #2 (now including the escape suite) and the first `nightly` run (it runs on PRs that change it)
+1. ~~CI and first nightly~~: green on PR #2 (12/12 under runc and gVisor on x86; nightly `canary_same_host: true`)
 2. `/wrap` M2: final review, PR description, PR #2 out of draft
 3. Then M3 (warm pools, snapshots, leases)
 

@@ -50,7 +50,8 @@ Measured values from the two files above:
 | Docker socket | nothing mounted | no unix sockets other than the control one the probe creates; no `docker.sock` or `containerd.sock`; no `DOCKER_*` env; TCP 2375/2376 unreachable; `/root` can't be listed |
 
 **Limits of these runs.**
-- **The host canary only proves something when the sandbox runs on the test's own host.** In both runs above, Docker ran in a VM, so the files record `canary_same_host: false`. The nightly workflow runs Docker on the same host and will record `canary_same_host: true` in its uploaded report. No nightly report is cited here yet.
+- **The host canary only proves something when the sandbox runs on the test's own host.** In both runs above, Docker ran in a VM, so the files record `canary_same_host: false`.
+- **The same-host case is covered by CI.** The first nightly run (GitHub Actions run 48335424530, triggered by PR #2) ran on GitHub's x86 runner (`gha-ubuntu-x86`, gVisor `release-20261130.0`). It recorded **12/12 contained** and `canary_same_host: true`. Its report, `escape-runsc-20261209-1656752.json`, is a workflow artifact and isn't committed; `1656752` is the PR's merge commit.
 - **runc is not an isolation boundary even though it contains all 12 attacks.** It shares the host kernel, so a kernel exploit, which this suite doesn't attempt, would escape it. gVisor puts its own kernel in between (ADR 0001).
 - **These are dev-host runs.** The bench host comes in M10.
 
