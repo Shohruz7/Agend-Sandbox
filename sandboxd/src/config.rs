@@ -76,8 +76,10 @@ pub struct Config {
     #[arg(long, env = "ASBX_TOKEN", hide_env_values = true)]
     pub token: Option<String>,
 
-    /// OCI runtime for sandbox containers.
-    #[arg(long, env = "ASBX_RUNTIME", value_enum, default_value = "runc")]
+    /// OCI runtime for sandbox containers. gVisor by default (ADR 0001); runc only on explicit
+    /// request, and it is logged as NOT ISOLATED. sandboxd refuses to start if Docker doesn't
+    /// have the runtime registered: there is no silent fallback.
+    #[arg(long, env = "ASBX_RUNTIME", value_enum, default_value = "runsc")]
     pub runtime: Runtime,
 
     /// Docker endpoint; defaults to DOCKER_HOST / the current docker context.
@@ -145,7 +147,7 @@ impl Default for Config {
         let mut cfg = Config::parse_from(["sandboxd"]);
         cfg.listen = Listen::Unix(PathBuf::from("/tmp/asbx/sandboxd.sock"));
         cfg.token = None;
-        cfg.runtime = Runtime::Runc;
+        cfg.runtime = Runtime::Runsc;
         cfg.docker_host = None;
         cfg.max_file_bytes = 10 * 1024 * 1024;
         cfg
@@ -180,10 +182,19 @@ mod tests {
     use super::*;
 
     #[test]
-    fn default_listens_on_unix_socket_with_runc() {
+    fn default_listens_on_unix_socket_with_gvisor() {
         let c = Config::default();
         assert_eq!(c.listen, Listen::Unix("/tmp/asbx/sandboxd.sock".into()));
-        assert_eq!(c.runtime, Runtime::Runc);
+        assert_eq!(
+            c.runtime,
+            Runtime::Runsc,
+            "gVisor is the default (ADR 0001)"
+        );
+        assert_eq!(
+            Config::parse_from(["sandboxd"]).runtime,
+            Runtime::Runsc,
+            "CLI default too"
+        );
         assert!(c.validate().is_ok());
     }
 

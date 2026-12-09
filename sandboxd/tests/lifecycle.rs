@@ -111,7 +111,7 @@ async fn hardening_flags_are_in_effect() {
     let labels = info.config.and_then(|c| c.labels).expect("labels");
     assert_eq!(labels["asbx.managed"], "true");
     assert_eq!(labels["asbx.ttl_s"], "120");
-    assert_eq!(labels["asbx.runtime"], "runc");
+    assert_eq!(labels["asbx.runtime"], h.runtime.as_str());
     assert!(labels["asbx.expires_at"].parse::<u64>().is_ok());
     assert_eq!(labels["asbx.user.test"], h.test_label);
 
@@ -261,7 +261,7 @@ async fn docker_unreachable_is_backend_error() {
     // A socket path that doesn't exist at all fails when the client is built.
     let missing = Config {
         docker_host: Some("unix:///nonexistent/asbx-test/docker.sock".into()),
-        ..Config::default()
+        ..common::test_config()
     };
     let err = sandboxd::backend::docker::DockerBackend::connect(Arc::new(missing))
         .err()
@@ -273,7 +273,7 @@ async fn docker_unreachable_is_backend_error() {
     drop(std::os::unix::net::UnixListener::bind(&sock).expect("bind"));
     let cfg = Config {
         docker_host: Some(format!("unix://{}", sock.display())),
-        ..Config::default()
+        ..common::test_config()
     };
     let cfg = Arc::new(cfg);
     let backend = sandboxd::backend::docker::DockerBackend::connect(cfg.clone()).expect("client");
@@ -285,6 +285,7 @@ async fn docker_unreachable_is_backend_error() {
         app,
         docker: h.docker.clone(),
         test_label: h.test_label.clone(),
+        runtime: h.runtime,
     };
     let (s, v) = bad.create_raw(json!({"image": image()}), None).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
@@ -318,10 +319,25 @@ async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
     let v = h.run(&id, &["echo", "still here"]).await;
     assert_eq!(v["stdout"], "still here\n");
 
-    // Deliberately killing the keeper stops the container. sandboxd then reports not_found
-    // and removes the stopped container, so nothing lingers.
-    h.run(&id, &["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"])
+    // Deliberately killing the keeper stops the container. Either that exec notices and
+    // reports the death (backend_error), or the next one gets not_found; both remove the
+    // stopped container, so nothing lingers.
+    let (s, v) = h
+        .exec(
+            &id,
+            json!({"cmd": ["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"]}),
+        )
         .await;
+    if s != StatusCode::OK {
+        assert_eq!(v["code"], "backend_error", "{v}");
+        assert!(
+            v["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("died during exec"),
+            "{v}"
+        );
+    }
     let mut gone = false;
     for _ in 0..50 {
         let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;

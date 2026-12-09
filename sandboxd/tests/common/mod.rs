@@ -21,10 +21,29 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use sandboxd::backend::docker::{managed_filter, DockerBackend};
 use sandboxd::backend::Backend;
-use sandboxd::config::Config;
+use sandboxd::config::{Config, Runtime};
 use sandboxd::state::AppState;
 use serde_json::{json, Value};
 use tower::ServiceExt;
+
+/// Runtime for Docker-backed tests: `ASBX_TEST_RUNTIME` (`make test RUNTIME=...`), default
+/// runc so plain `cargo test` works on Docker Desktop. sandboxd's own default is runsc.
+pub fn test_runtime() -> Runtime {
+    match std::env::var("ASBX_TEST_RUNTIME").as_deref() {
+        Ok("runsc") => Runtime::Runsc,
+        Ok("runc") | Err(_) => Runtime::Runc,
+        Ok(other) => panic!("ASBX_TEST_RUNTIME={other:?}: expected runc or runsc"),
+    }
+}
+
+/// sandboxd's default config with the test runtime. Tests that need other settings build on
+/// this with struct-update syntax, so every test runs on the selected runtime.
+pub fn test_config() -> Config {
+    Config {
+        runtime: test_runtime(),
+        ..Config::default()
+    }
+}
 
 pub fn image() -> String {
     std::env::var("ASBX_TEST_IMAGE").unwrap_or_else(|_| "python:3.12-slim".into())
@@ -34,7 +53,7 @@ pub fn image() -> String {
 #[macro_export]
 macro_rules! docker_or_skip {
     () => {
-        common::Harness::new(sandboxd::config::Config::default()).await
+        common::Harness::new(common::test_config()).await
     };
     ($cfg:expr) => {
         common::Harness::new($cfg).await
@@ -45,11 +64,13 @@ pub struct Harness {
     pub app: Router,
     pub docker: Docker,
     pub test_label: String,
+    pub runtime: Runtime,
 }
 
 impl Harness {
     pub async fn new(cfg: Config) -> Option<Self> {
         let cfg = Arc::new(cfg);
+        let runtime = cfg.runtime;
         let backend = DockerBackend::connect(cfg.clone());
         let ping = match &backend {
             Ok(b) => b.ping().await,
@@ -70,6 +91,7 @@ impl Harness {
             app: sandboxd::api::router(state),
             docker,
             test_label: uuid::Uuid::new_v4().simple().to_string(),
+            runtime,
         })
     }
 

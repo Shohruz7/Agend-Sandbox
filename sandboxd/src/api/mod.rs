@@ -242,6 +242,9 @@ mod tests {
         fn runtime(&self) -> Runtime {
             Runtime::Runc
         }
+        fn check_runtime(&self) -> BoxFut<'_, ()> {
+            Box::pin(async { Ok(()) })
+        }
         fn ping(&self) -> BoxFut<'_, ()> {
             Box::pin(async { Ok(()) })
         }
