@@ -1,6 +1,6 @@
 # 0005. Workspace storage, disk limits and snapshots
 
-Status: proposed
+Status: accepted
 Date: 2026-12-09
 
 ## Context

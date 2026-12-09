@@ -39,7 +39,7 @@ Caller labels are namespaced as `asbx.user.<key>`, so callers can't spoof `asbx.
 - **Startup reconciliation:** before serving requests, sandboxd lists every container with `asbx.managed=true` and destroys **all** of them, since a freshly started daemon has an empty live table by definition. Counted as `asbx_reaped_total{reason="orphan"}`. The orchestrator treats the resulting `not_found` as "restart the step from the last snapshot" (SPEC §11).
 - **Vanished containers:** if Docker reports a sandbox gone, the daemon drops it from the table and returns `not_found`.
 
-### Amendment 2026-12-09 (M3: instance scoping, pool, capacity, volumes) — proposed
+### Amendment 2026-12-09 (M3: instance scoping, pool, capacity, volumes), accepted
 The SPEC's rule (§6.5) stands: at startup sandboxd destroys every managed sandbox that isn't in its live table, and a fresh daemon's table is empty. This amendment narrows *whose* sandboxes that means, and covers what M3 adds.
 - **Instance scoping.** Every container and volume also carries `asbx.instance=<name>` (config, default `default`). Reconciliation and the reaper only touch their own instance; nothing without `asbx.managed=true` and the matching instance is ever touched.
   - Why: tests and benches start many daemons against one Docker. Without this, each daemon's startup would destroy the others' sandboxes.
