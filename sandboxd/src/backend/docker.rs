@@ -31,7 +31,7 @@ use crate::error::{Error, Result};
 use crate::limits::{host_config, CONTROL_DIR, WORKSPACE};
 use crate::output::HeadTailBuffer;
 use crate::paths::{self, exit};
-use crate::MANAGED_LABEL;
+use crate::{INSTANCE_LABEL, MANAGED_LABEL};
 
 /// Runs every exec command as the leader of its own process group, so a timeout can kill
 /// the whole tree (`kill -9 -PGID`), not just the top process.
@@ -235,26 +235,7 @@ impl DockerBackend {
         self.check_runtime_impl().await?;
         let t0 = Instant::now();
         let id = new_sandbox_id();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let mut labels = HashMap::from([
-            (MANAGED_LABEL.to_string(), "true".to_string()),
-            ("asbx.ttl_s".to_string(), spec.ttl_s.to_string()),
-            (
-                "asbx.expires_at".to_string(),
-                (now + spec.ttl_s).to_string(),
-            ),
-            (
-                "asbx.runtime".to_string(),
-                self.cfg.runtime.as_str().to_string(),
-            ),
-        ]);
-        for (k, v) in &spec.labels {
-            labels.insert(format!("asbx.user.{k}"), v.clone());
-        }
+        let labels = sandbox_labels(&spec, &self.cfg, unix_now());
 
         let body = ContainerCreateBody {
             image: Some(spec.image.clone()),
@@ -1037,6 +1018,25 @@ fn ensure_id(id: &str) -> Result<()> {
     }
 }
 
+/// Docker labels of a new sandbox (ADR 0011). Caller labels are namespaced, so they can't
+/// spoof the managed, instance or lease labels.
+fn sandbox_labels(spec: &SandboxSpec, cfg: &Config, now: u64) -> HashMap<String, String> {
+    let mut labels = HashMap::from([
+        (MANAGED_LABEL.to_string(), "true".to_string()),
+        (INSTANCE_LABEL.to_string(), cfg.instance.clone()),
+        ("asbx.ttl_s".to_string(), spec.ttl_s.to_string()),
+        (
+            "asbx.expires_at".to_string(),
+            (now + spec.ttl_s).to_string(),
+        ),
+        ("asbx.runtime".to_string(), cfg.runtime.as_str().to_string()),
+    ]);
+    for (k, v) in &spec.labels {
+        labels.insert(format!("asbx.user.{k}"), v.clone());
+    }
+    labels
+}
+
 /// Labels exposed for tests and reconciliation (M3).
 pub fn managed_filter(extra: &BTreeMap<String, String>) -> HashMap<String, Vec<String>> {
     let mut labels = vec![format!("{MANAGED_LABEL}=true")];
@@ -1047,6 +1047,37 @@ pub fn managed_filter(extra: &BTreeMap<String, String>) -> HashMap<String, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn labels_carry_instance_and_namespace_caller_labels() {
+        let cfg = Config {
+            instance: "ci-7".into(),
+            runtime: crate::config::Runtime::Runsc,
+            ..Config::default()
+        };
+        let spec = SandboxSpec {
+            image: "img".into(),
+            limits: crate::limits::LimitsRequest::default()
+                .resolve(&cfg)
+                .expect("defaults"),
+            ttl_s: 30,
+            labels: BTreeMap::from([
+                ("test".to_string(), "t1".to_string()),
+                ("managed".to_string(), "false".to_string()),
+            ]),
+        };
+        let l = sandbox_labels(&spec, &cfg, 1000);
+        assert_eq!(l["asbx.managed"], "true");
+        assert_eq!(l["asbx.instance"], "ci-7");
+        assert_eq!(l["asbx.expires_at"], "1030");
+        assert_eq!(l["asbx.runtime"], "runsc");
+        assert_eq!(l["asbx.user.test"], "t1");
+        assert_eq!(
+            l["asbx.user.managed"], "false",
+            "caller can't spoof asbx.managed"
+        );
+        assert_eq!(l.len(), 7);
+    }
 
     #[test]
     fn file_exit_codes_map_to_stable_errors() {

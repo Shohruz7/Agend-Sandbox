@@ -16,6 +16,9 @@ pub mod state;
 /// to prove nothing leaked (SPEC §6.5).
 pub const MANAGED_LABEL: &str = "asbx.managed";
 
+/// Label naming the sandboxd instance that owns a sandbox (ADR 0011, M3 amendment).
+pub const INSTANCE_LABEL: &str = "asbx.instance";
+
 /// Crate version, reported by `/health`.
 pub fn version() -> &'static str {
     env!("CARGO_PKG_VERSION")

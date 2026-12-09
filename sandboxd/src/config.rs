@@ -116,7 +116,8 @@ pub struct Config {
     #[arg(long, default_value_t = 256)]
     pub tmp_mb: u64,
 
-    /// Default and maximum lease TTL (labels only in M1; the reaper is M3).
+    /// Default and maximum lease TTL. A sandbox whose lease isn't renewed (`POST /lease`)
+    /// within its TTL is destroyed by the reaper (ADR 0011).
     #[arg(long, default_value_t = 120)]
     pub default_ttl_s: u64,
     #[arg(long, default_value_t = 86_400)]
@@ -139,6 +140,29 @@ pub struct Config {
     /// How long an Idempotency-Key is remembered.
     #[arg(long, default_value_t = 600)]
     pub idempotency_ttl_s: u64,
+
+    /// This daemon's instance name, stored as the `asbx.instance` label. Reconciliation and
+    /// the reaper only touch sandboxes of their own instance (ADR 0011, M3 amendment).
+    #[arg(long, env = "ASBX_INSTANCE", default_value = "default")]
+    pub instance: String,
+
+    /// Host capacity: most sandboxes alive at once, and most memory reserved by them
+    /// (sum of `mem_mb`). A create beyond either gets `capacity` (SPEC §6.5).
+    #[arg(long, env = "ASBX_CAPACITY_SANDBOXES", default_value_t = 32)]
+    pub capacity_sandboxes: u64,
+    #[arg(long, env = "ASBX_CAPACITY_MEM_MB", default_value_t = 32768)]
+    pub capacity_mem_mb: u64,
+
+    /// How often the reaper looks for expired leases.
+    #[arg(long, env = "ASBX_REAPER_INTERVAL_MS", default_value_t = 2000)]
+    pub reaper_interval_ms: u64,
+}
+
+/// Whether `s` is a valid instance name: 1-63 of `[a-z0-9-]`.
+pub fn valid_instance(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 impl Default for Config {
@@ -150,6 +174,10 @@ impl Default for Config {
         cfg.runtime = Runtime::Runsc;
         cfg.docker_host = None;
         cfg.max_file_bytes = 10 * 1024 * 1024;
+        cfg.instance = "default".into();
+        cfg.capacity_sandboxes = 32;
+        cfg.capacity_mem_mb = 32768;
+        cfg.reaper_interval_ms = 2000;
         cfg
     }
 }
@@ -172,6 +200,18 @@ impl Config {
             || self.default_max_output_bytes > self.max_output_bytes_cap
         {
             return Err("a default limit is larger than its maximum".into());
+        }
+        if !valid_instance(&self.instance) {
+            return Err(format!(
+                "instance {:?} must be 1-63 characters of a-z, 0-9 and '-'",
+                self.instance
+            ));
+        }
+        if self.capacity_sandboxes == 0 || self.capacity_mem_mb < self.default_mem_mb {
+            return Err("capacity must fit at least one sandbox with the default limits".into());
+        }
+        if self.reaper_interval_ms == 0 {
+            return Err("reaper_interval_ms must be > 0".into());
         }
         Ok(())
     }
@@ -242,6 +282,44 @@ mod tests {
             ..Config::default()
         };
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn instance_names_are_checked() {
+        for ok in ["default", "a", "test-0f3a", &"x".repeat(63)] {
+            assert!(valid_instance(ok), "{ok}");
+        }
+        for bad in ["", "Default", "a_b", "a.b", "a/b", &"x".repeat(64)] {
+            assert!(!valid_instance(bad), "{bad}");
+            let c = Config {
+                instance: bad.to_string(),
+                ..Config::default()
+            };
+            assert!(c.validate().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn capacity_must_hold_one_default_sandbox() {
+        let c = Config::default();
+        assert_eq!((c.capacity_sandboxes, c.capacity_mem_mb), (32, 32768));
+        assert_eq!(c.instance, "default");
+        for bad in [
+            Config {
+                capacity_sandboxes: 0,
+                ..Config::default()
+            },
+            Config {
+                capacity_mem_mb: c.default_mem_mb - 1,
+                ..Config::default()
+            },
+            Config {
+                reaper_interval_ms: 0,
+                ..Config::default()
+            },
+        ] {
+            assert!(bad.validate().is_err());
+        }
     }
 
     #[test]

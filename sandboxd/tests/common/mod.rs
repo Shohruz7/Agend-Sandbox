@@ -36,13 +36,21 @@ pub fn test_runtime() -> Runtime {
     }
 }
 
-/// sandboxd's default config with the test runtime. Tests that need other settings build on
-/// this with struct-update syntax, so every test runs on the selected runtime.
+/// sandboxd's default config with the test runtime and a fresh instance name. Tests that
+/// need other settings build on this with struct-update syntax, so every test runs on the
+/// selected runtime. The unique instance matters: reconciliation destroys every sandbox of
+/// its own instance, so tests must never share one (ADR 0011, M3 amendment).
 pub fn test_config() -> Config {
     Config {
         runtime: test_runtime(),
+        instance: unique_instance(),
         ..Config::default()
     }
+}
+
+/// A fresh instance name for one test daemon.
+pub fn unique_instance() -> String {
+    format!("test-{}", uuid::Uuid::new_v4().simple())
 }
 
 pub fn image() -> String {
