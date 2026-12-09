@@ -70,12 +70,14 @@ async fn run(cfg: Config) -> Result<(), String> {
     // start's reconciliation does it instead (ADR 0011).
     reaper.abort();
     refiller.abort();
-    let left = state.registry.all().len();
-    if left > 0 {
-        let done = lease::drain(&state, Duration::from_secs(10)).await;
+    // Always drain: a pool refill still creating holds a reservation but no table entry yet,
+    // and its container must not outlive this process.
+    let done = lease::drain(&state, Duration::from_secs(10)).await;
+    let left = state.registry.stats().used;
+    if done > 0 || left > 0 {
         tracing::info!(
             destroyed = done,
-            of = left,
+            left,
             "shutdown: destroyed live sandboxes and pool entries"
         );
     }
@@ -123,9 +125,6 @@ async fn serve(cfg: &Config, app: axum::Router) -> Result<(), String> {
     }
 }
 
-/// Create the socket's directory as 0700, or accept an existing one only if no other user
-/// can write to it. Otherwise another local user could swap the socket for their own and
-/// receive (and forge) the orchestrator's sandbox traffic.
 /// Take the exclusive per-instance lock, or fail if another daemon holds it. Uses std's
 /// `flock`-based `File::try_lock`; no new dependency.
 fn lock_instance(cfg: &Config) -> Result<std::fs::File, String> {
@@ -147,6 +146,9 @@ fn lock_instance(cfg: &Config) -> Result<std::fs::File, String> {
     }
 }
 
+/// Create the socket's directory as 0700, or accept an existing one only if no other user
+/// can write to it. Otherwise another local user could swap the socket for their own and
+/// receive (and forge) the orchestrator's sandbox traffic.
 fn secure_socket_dir(dir: &std::path::Path) -> Result<(), String> {
     use std::os::unix::fs::DirBuilderExt;
     match std::fs::DirBuilder::new().mode(0o700).create(dir) {

@@ -2,7 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -28,6 +28,7 @@ pub struct AppState {
     pub pools: crate::pool::Pools,
     /// Set once startup reconciliation has run (ADR 0011).
     reconciled: OnceCell<()>,
+    reconcile_attempted: AtomicBool,
 }
 
 impl AppState {
@@ -47,6 +48,7 @@ impl AppState {
             reaped_orphan: AtomicU64::new(0),
             pools,
             reconciled: OnceCell::new(),
+            reconcile_attempted: AtomicBool::new(false),
         }
     }
 
@@ -55,6 +57,8 @@ impl AppState {
     /// orphans (ADR 0011). Called before serving, and lazily before the first create if
     /// Docker was down at startup. A failure is retried on the next call.
     pub async fn ensure_reconciled(&self) -> Result<()> {
+        self.reconcile_attempted
+            .store(true, std::sync::atomic::Ordering::Relaxed);
         self.reconciled
             .get_or_try_init(|| async {
                 let r = self.backend.reconcile().await?;
@@ -88,6 +92,12 @@ impl AppState {
     /// Whether startup reconciliation has completed.
     pub fn reconciled(&self) -> bool {
         self.reconciled.initialized()
+    }
+
+    /// Whether reconciliation has been tried at least once (it may have failed).
+    pub fn reconcile_attempted(&self) -> bool {
+        self.reconcile_attempted
+            .load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// `not_found` unless `id` is a live sandbox of this daemon with a valid lease. Nothing

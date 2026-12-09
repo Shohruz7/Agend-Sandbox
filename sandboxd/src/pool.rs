@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 
 use crate::backend::{SandboxInfo, SandboxSpec};
 use crate::config::Config;
-use crate::error::{Error, Result};
+use crate::error::Error;
 use crate::lease::{finish_destroy, Begin};
 use crate::limits::{Limits, LimitsRequest};
 use crate::state::AppState;
@@ -35,6 +35,8 @@ pub const GOAL_DECAY: Duration = Duration::from_secs(30);
 const REFILL_TICK: Duration = Duration::from_secs(1);
 const BACKOFF_MIN: Duration = Duration::from_secs(1);
 const BACKOFF_MAX: Duration = Duration::from_secs(30);
+/// An unpause slower than this counts as a broken entry (bollard's own timeout is 120 s).
+const UNPAUSE_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// One configured pool.
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -196,6 +198,13 @@ impl Pool {
         self.dynamic.lock().unwrap_or_else(|p| p.into_inner())
     }
 
+    /// Tests: pretend the last miss was `by` ago.
+    #[cfg(test)]
+    pub fn age_last_miss(&self, by: Duration) {
+        let mut d = self.dynamic();
+        d.last_miss = d.last_miss.map(|t| t - by);
+    }
+
     fn miss(&self, now: Instant) {
         self.misses.fetch_add(1, Ordering::Relaxed);
         let mut d = self.dynamic();
@@ -288,7 +297,13 @@ pub async fn claim(
             return None;
         };
         st.pools.wake(); // one fewer idle entry: refill
-        match st.backend.unpause(&id).await {
+        let unpaused = match tokio::time::timeout(UNPAUSE_TIMEOUT, st.backend.unpause(&id)).await {
+            Ok(r) => r,
+            Err(_) => Err(Error::Backend(format!(
+                "unpause took longer than {UNPAUSE_TIMEOUT:?}"
+            ))),
+        };
+        match unpaused {
             Ok(()) => {
                 pool.hits.fetch_add(1, Ordering::Relaxed);
                 return Some(SandboxInfo {
@@ -301,11 +316,10 @@ pub async fn claim(
             Err(e) => {
                 pool.broken.fetch_add(1, Ordering::Relaxed);
                 tracing::warn!(%id, pool = %pool.spec.key, error = %e, "pool entry won't unpause; destroying it");
+                // Inline, so its slot is free before the next entry or a cold create: at
+                // capacity, the fall-through needs it. On failure the reaper retries.
                 if st.registry.begin_destroy(&id) == Begin::Started {
-                    let st = st.clone();
-                    tokio::spawn(async move {
-                        let _ = finish_destroy(&st, &id).await;
-                    });
+                    let _ = finish_destroy(st, &id).await;
                 }
             }
         }
@@ -317,9 +331,11 @@ pub async fn claim(
 pub fn refill_once(st: &Arc<AppState>) {
     let now = Instant::now();
     for pool in &st.pools.pools {
+        // `creating` first: a create finishing in between is then counted twice (one create
+        // short this pass), never zero times (one create too many, over `max`).
+        let creating = pool.creating.load(Ordering::SeqCst);
         let ready = st.registry.pooled(&pool.spec.key);
-        let creating = pool.creating.load(Ordering::Relaxed);
-        let goal = {
+        let (goal, backing_off) = {
             let mut d = pool.dynamic();
             if d.goal > pool.spec.target
                 && d.last_miss
@@ -332,10 +348,7 @@ pub fn refill_once(st: &Arc<AppState>) {
             } else {
                 d.below_goal_since = None;
             }
-            if d.backoff_until.is_some_and(|t| now < t) {
-                continue;
-            }
-            d.goal
+            (d.goal, d.backoff_until.is_some_and(|t| now < t))
         };
         if ready > goal {
             for id in st
@@ -349,6 +362,9 @@ pub fn refill_once(st: &Arc<AppState>) {
             }
             continue;
         }
+        if backing_off {
+            continue;
+        }
         let room = pool.spec.max.saturating_sub(ready + creating);
         let want = goal.saturating_sub(ready + creating).min(room);
         for _ in 0..want {
@@ -356,22 +372,44 @@ pub fn refill_once(st: &Arc<AppState>) {
             let Ok(reservation) = st.registry.reserve(pool.spec.limits.mem_mb) else {
                 break;
             };
-            pool.creating.fetch_add(1, Ordering::Relaxed);
+            pool.creating.fetch_add(1, Ordering::SeqCst);
             let (st, pool) = (st.clone(), pool.clone());
             tokio::spawn(async move {
                 let t0 = Instant::now();
                 let r = create_entry(&st, &pool.spec).await;
-                pool.creating.fetch_sub(1, Ordering::Relaxed);
                 let mut d = pool.dynamic();
                 match r {
                     Ok(id) => {
+                        // Commit before it stops counting as `creating` (see above).
                         st.registry
                             .commit_pooled(reservation, id, &pool.spec.key, Instant::now());
+                        pool.creating.fetch_sub(1, Ordering::SeqCst);
                         d.last_refill_ms = Some(t0.elapsed().as_millis() as u64);
                         d.backoff = BACKOFF_MIN;
                     }
                     Err(e) => {
-                        drop(reservation);
+                        match e {
+                            // The container exists but wouldn't pause: it goes into the table
+                            // and is destroyed from there, so its capacity stays held until
+                            // Docker confirms (the reaper retries a failed destroy).
+                            EntryError::Unpaused(ref id, _) => {
+                                st.registry.commit_pooled(
+                                    reservation,
+                                    id.clone(),
+                                    &pool.spec.key,
+                                    Instant::now(),
+                                );
+                                if st.registry.begin_destroy(id) == Begin::Started {
+                                    let (st, id) = (st.clone(), id.clone());
+                                    tokio::spawn(async move {
+                                        let _ = finish_destroy(&st, &id).await;
+                                    });
+                                }
+                            }
+                            EntryError::Create(_) => drop(reservation),
+                        }
+                        pool.creating.fetch_sub(1, Ordering::SeqCst);
+                        let e = e.error();
                         pool.refill_errors.fetch_add(1, Ordering::Relaxed);
                         d.backoff_until = Some(Instant::now() + d.backoff);
                         tracing::warn!(pool = %pool.spec.key, error = %e, backoff = ?d.backoff, "pool refill failed");
@@ -385,8 +423,23 @@ pub fn refill_once(st: &Arc<AppState>) {
     }
 }
 
-/// Create one paused pool entry. A container that won't pause is removed.
-async fn create_entry(st: &AppState, spec: &PoolSpec) -> Result<String> {
+enum EntryError {
+    /// No container was made.
+    Create(Error),
+    /// The container exists but couldn't be paused; the caller must destroy it.
+    Unpaused(String, Error),
+}
+
+impl EntryError {
+    fn error(&self) -> &Error {
+        match self {
+            EntryError::Create(e) | EntryError::Unpaused(_, e) => e,
+        }
+    }
+}
+
+/// Create one paused pool entry.
+async fn create_entry(st: &AppState, spec: &PoolSpec) -> std::result::Result<String, EntryError> {
     let info = st
         .backend
         .create(SandboxSpec {
@@ -396,12 +449,13 @@ async fn create_entry(st: &AppState, spec: &PoolSpec) -> Result<String> {
             labels: BTreeMap::new(),
             pool: Some(spec.key.clone()),
         })
-        .await?;
+        .await
+        .map_err(EntryError::Create)?;
     if let Err(e) = st.backend.pause(&info.id).await {
-        if let Err(rm) = st.backend.destroy(&info.id).await {
-            tracing::error!(id = %info.id, error = %rm, "could not remove a pool entry that failed to pause");
-        }
-        return Err(Error::Backend(format!("pause pool entry: {e}")));
+        return Err(EntryError::Unpaused(
+            info.id,
+            Error::Backend(format!("pause pool entry: {e}")),
+        ));
     }
     Ok(info.id)
 }

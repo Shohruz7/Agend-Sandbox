@@ -37,3 +37,15 @@
 | Refill never evicts; a cold create may evict other pools' idle entries | A real request beats a speculative one; refill fighting eviction would thrash |
 | Under gVisor, destroy unpauses before `rm -f` | Docker can't kill a paused gVisor sandbox: `rm -f` waited 10 s and failed ("PID is zombie"); unpause + `rm -f` takes about 0.1 s. Found by the gVisor pool tests; a test now bounds idle-entry destroys at 5 s |
 | Escape suite pool mode via `ASBX_TEST_SOURCE=pool`; every create must be a pool hit or the test fails | Proves each attack ran in a claimed pool sandbox, not a silent cold fallback |
+
+## M3b review fixes
+| Decision | Why |
+|---|---|
+| Shutdown always drains, and the drain waits for open reservations | A refill being created had no table entry yet; skipping the drain left its container behind |
+| A refill commits before it stops counting as `creating`; `refill_once` reads `creating` before `ready` | Otherwise a pass in between saw one entry too few and went over `max` |
+| Eviction is planned under the table lock and happens only if it makes room | It used to destroy every other pool's idle entry and then refuse anyway |
+| A broken entry is destroyed inline; unpause has a 10 s limit | At capacity, the fall-through needed the broken entry's slot; a hung unpause held a create for 2 minutes |
+| An entry that won't pause goes into the table and is destroyed from there | Its capacity stays held until Docker confirms, like any destroy |
+| `/health` reconciles inline only on the first probe; the reaper retries | A stuck leftover made every probe slow |
+| The harness's leak check also lists the instance's containers, minus idle pool entries | A pool-claimed sandbox carries no caller label, so label-scoped checks can't see it |
+| Pool-mode escape suite runs under runc in CI too | The destroy path differs by runtime (gVisor thaws first) |

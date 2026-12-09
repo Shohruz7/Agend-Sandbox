@@ -56,6 +56,9 @@ jobs:
       - name: Escape suite (runc, not an isolation boundary)
         run: make escape RUNTIME=runc
 
+      - name: Escape suite (runc, every attack in a warm-pool sandbox)
+        run: make escape RUNTIME=runc SOURCE=pool
+
       - name: No leaked sandboxes
         if: always()
         run: |

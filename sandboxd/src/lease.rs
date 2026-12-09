@@ -416,35 +416,56 @@ impl Registry {
         due.into_iter().map(|(_, d)| d).collect()
     }
 
-    /// The idle pool entry to evict to make room for a create, oldest first, never one of
-    /// `keep` (the pool the request itself would use). The entry is handed to the caller as
-    /// a destroy (`begin_destroy` semantics).
-    pub fn take_evictable(&self, keep: Option<&str>) -> Option<String> {
+    /// Idle pool entries to evict so that a create of `mem_mb` fits: the oldest first, never
+    /// of pool `keep` (the request's own), and only as many as needed. `None` (and nothing
+    /// touched) if evicting every candidate still wouldn't make room. The chosen entries are
+    /// handed to the caller as destroys (`begin_destroy` semantics).
+    pub fn plan_eviction(&self, mem_mb: u64, keep: Option<&str>) -> Option<Vec<String>> {
         let mut g = lock(&self.inner);
-        let id = g
+        let mut slots = (g.used_sandboxes + 1).saturating_sub(self.cap.sandboxes);
+        let mut mem = (g.used_mem_mb + mem_mb).saturating_sub(self.cap.mem_mb);
+        let mut idle: Vec<(Instant, String, u64)> = g
             .entries
             .iter()
             .filter_map(|(id, e)| match &e.state {
-                State::Pooled(p) if Some(p.as_str()) != keep => Some((e.expires, id.clone())),
+                State::Pooled(p) if Some(p.as_str()) != keep => {
+                    Some((e.expires, id.clone(), e.mem_mb))
+                }
                 _ => None,
             })
-            .min()?
-            .1;
-        if let Some(e) = g.entries.get_mut(&id) {
-            e.state = State::Destroying {
-                why: Why::Delete,
-                in_flight: true,
-            };
+            .collect();
+        idle.sort();
+        let mut chosen = Vec::new();
+        for (_, id, m) in idle {
+            if slots == 0 && mem == 0 {
+                break;
+            }
+            slots = slots.saturating_sub(1);
+            mem = mem.saturating_sub(m);
+            chosen.push(id);
         }
-        Some(id)
+        if slots > 0 || mem > 0 {
+            return None;
+        }
+        for id in &chosen {
+            if let Some(e) = g.entries.get_mut(id) {
+                e.state = State::Destroying {
+                    why: Why::Delete,
+                    in_flight: true,
+                };
+            }
+        }
+        Some(chosen)
     }
 
-    /// Atomically forget a destroyed entry and reserve for a create in its place, so a
-    /// background refill can't take the freed slot in between.
-    pub fn swap(&self, removed: &str, mem_mb: u64) -> Result<Reservation> {
+    /// Atomically forget destroyed entries and reserve for a create in their place, so a
+    /// background refill can't take the freed room in between.
+    pub fn swap(&self, removed: &[String], mem_mb: u64) -> Result<Reservation> {
         let mut g = lock(&self.inner);
-        if let Some(e) = g.entries.remove(removed) {
-            g.release(e.mem_mb);
+        for id in removed {
+            if let Some(e) = g.entries.remove(id) {
+                g.release(e.mem_mb);
+            }
         }
         if g.closed {
             return Err(Error::Capacity("sandboxd is shutting down".into()));
@@ -453,6 +474,32 @@ impl Registry {
         g.used_sandboxes += 1;
         g.used_mem_mb += mem_mb;
         Ok(self.reservation(mem_mb))
+    }
+
+    /// Like `begin_destroy`, for `DELETE`: an idle pool entry isn't reachable through the
+    /// API, so it's `NotOurs` there.
+    pub fn begin_delete(&self, id: &str) -> Begin {
+        if self.is_pooled(id) {
+            return Begin::NotOurs;
+        }
+        self.begin_destroy(id)
+    }
+
+    fn is_pooled(&self, id: &str) -> bool {
+        lock(&self.inner)
+            .entries
+            .get(id)
+            .is_some_and(|e| matches!(e.state, State::Pooled(_)))
+    }
+
+    /// Ids of idle pool entries (leak checks).
+    pub fn pooled_ids(&self) -> Vec<String> {
+        lock(&self.inner)
+            .entries
+            .iter()
+            .filter(|(_, e)| matches!(e.state, State::Pooled(_)))
+            .map(|(id, _)| id.clone())
+            .collect()
     }
 
     /// Every id in the table, for the shutdown drain.
@@ -501,6 +548,13 @@ pub async fn finish_destroy(st: &AppState, id: &str) -> Result<()> {
 /// One reaper pass: destroy every expired sandbox (and retry destroys that failed before).
 /// Returns how many sandboxes were reaped for an expired lease.
 pub async fn reap_once(st: &Arc<AppState>) -> u64 {
+    // A reconciliation that failed (a leftover that wouldn't go) is retried here, in the
+    // background, rather than by health probes.
+    if st.reconcile_attempted() && !st.reconciled() {
+        if let Err(e) = st.ensure_reconciled().await {
+            tracing::warn!(error = %e, "reconciliation retry failed");
+        }
+    }
     let due = st.registry.take_expired(Instant::now());
     let mut set = JoinSet::new();
     for d in due {
@@ -802,18 +856,27 @@ mod tests {
         assert!(reg.contains("p1", t0));
         assert_eq!(reg.labels("p1"), Some(labels));
 
+        // Capacity 3: the next create fits without eviction, so nothing is chosen.
+        assert_eq!(reg.plan_eviction(100, None), Some(vec![]));
+        let held = reg.reserve(100).expect("third slot");
         assert_eq!(
-            reg.take_evictable(Some("node")),
+            reg.plan_eviction(100, Some("node")),
             None,
             "never the request's own pool"
         );
-        assert_eq!(reg.take_evictable(Some("py")).as_deref(), Some("p2"));
+        assert_eq!(
+            reg.plan_eviction(100, Some("py")),
+            Some(vec!["p2".to_string()])
+        );
+        drop(held);
         assert_eq!(
             reg.claim_any("node", TTL, BTreeMap::new(), t0),
             None,
             "evicted entries can't be claimed"
         );
-        let r = reg.swap("p2", 900).expect("room after eviction");
+        let r = reg
+            .swap(&["p2".to_string()], 800)
+            .expect("room after eviction");
         assert_eq!(reg.stats().used, 2, "one freed, one reserved, atomically");
         drop(r);
     }
@@ -842,6 +905,41 @@ mod tests {
     }
 
     #[test]
+    fn eviction_is_planned_only_if_it_makes_room() {
+        // Reviewer's case: 900 MiB live, two idle 50 MiB entries; 200 MiB can't fit even
+        // after evicting both, so nothing is evicted.
+        let reg = Registry::new(Capacity {
+            sandboxes: 10,
+            mem_mb: 1000,
+        });
+        let t0 = Instant::now();
+        live(&reg, "big", 900, t0);
+        for (i, t) in [(1, 1), (2, 2)] {
+            let at = t0 + Duration::from_secs(t);
+            reg.commit_pooled(reg.reserve(50).expect("r"), format!("a{i}"), "a", at);
+        }
+        assert_eq!(reg.plan_eviction(200, None), None);
+        assert_eq!(reg.stats().pooled, 2, "nothing touched");
+        // 900 + 2 x 50 fills 1000 MiB. 40 MiB needs one entry evicted (frees 50): the oldest.
+        assert_eq!(reg.plan_eviction(40, None), Some(vec!["a1".to_string()]));
+        assert_eq!(reg.stats().pooled, 1);
+    }
+
+    #[test]
+    fn delete_never_reaches_an_idle_pool_entry() {
+        let reg = Registry::new(CAP);
+        let t0 = Instant::now();
+        reg.commit_pooled(reg.reserve(1).expect("r"), "p".into(), "py", t0);
+        assert_eq!(reg.begin_delete("p"), Begin::NotOurs);
+        assert_eq!(reg.pooled_ids(), vec!["p".to_string()]);
+        assert_eq!(
+            reg.begin_destroy("p"),
+            Begin::Started,
+            "the daemon itself can"
+        );
+    }
+
+    #[test]
     fn take_pooled_trims_newest_first() {
         let reg = Registry::new(Capacity {
             sandboxes: 10,
@@ -866,8 +964,13 @@ mod tests {
         let t0 = Instant::now();
         reg.commit_pooled(reg.reserve(100).expect("r"), "p".into(), "py", t0);
         live(&reg, "a", 200, t0);
-        assert_eq!(reg.take_evictable(None).as_deref(), Some("p"));
-        assert_eq!(reg.swap("p", 101).expect_err("too big").code(), "capacity");
+        assert_eq!(reg.plan_eviction(100, None), Some(vec!["p".to_string()]));
+        assert_eq!(
+            reg.swap(&["p".to_string()], 101)
+                .expect_err("too big")
+                .code(),
+            "capacity"
+        );
         assert_eq!(reg.stats().used, 1, "the evicted entry is still freed");
     }
 }

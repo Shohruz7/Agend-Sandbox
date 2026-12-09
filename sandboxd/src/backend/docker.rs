@@ -1115,8 +1115,7 @@ fn ensure_id(id: &str) -> Result<()> {
     }
 }
 
-/// Docker labels of a new sandbox (ADR 0011). Caller labels are namespaced, so they can't
-/// spoof the managed, instance or lease labels.
+/// Docker's answer to a pause or unpause, as a typed error (404: the sandbox is gone).
 fn pause_error(id: &str, what: &str, e: DockerError) -> Error {
     match e {
         DockerError::DockerResponseServerError {
@@ -1126,6 +1125,8 @@ fn pause_error(id: &str, what: &str, e: DockerError) -> Error {
     }
 }
 
+/// Docker labels of a new sandbox (ADR 0011). Caller labels are namespaced, so they can't
+/// spoof the managed, instance or lease labels.
 fn sandbox_labels(spec: &SandboxSpec, cfg: &Config, now: u64) -> HashMap<String, String> {
     let mut labels = HashMap::from([
         (MANAGED_LABEL.to_string(), "true".to_string()),

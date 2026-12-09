@@ -219,9 +219,21 @@ impl Harness {
         list_tagged(&self.docker, &self.test_label).await
     }
 
+    /// Nothing this test created is left: by its label, and (since a pool-claimed sandbox
+    /// carries no caller label) by instance, ignoring only idle pool entries in the table.
     pub async fn assert_no_leaks(&self) {
         let left = self.remaining().await;
         assert!(left.is_empty(), "leaked sandboxes: {left:?}");
+        let idle = self.state.registry.pooled_ids();
+        let left: Vec<String> = list_instance_names(&self.docker, &self.state.cfg.instance)
+            .await
+            .into_iter()
+            .filter(|n| !idle.contains(n))
+            .collect();
+        assert!(
+            left.is_empty(),
+            "leaked sandboxes of this instance: {left:?}"
+        );
     }
 
     /// Every container of this harness's instance, pool entries included.
@@ -274,6 +286,8 @@ impl Drop for Harness {
                 let mut ids = list_tagged(&docker, &label).await;
                 ids.extend(list_instance(&docker, &instance).await);
                 for id in ids {
+                    // A paused gVisor sandbox can't be killed until it's thawed.
+                    let _ = docker.unpause_container(&id).await;
                     let opts = RemoveContainerOptionsBuilder::default().force(true).build();
                     let _ = docker.remove_container(&id, Some(opts)).await;
                 }
@@ -313,6 +327,25 @@ async fn list_instance(docker: &Docker, instance: &str) -> Vec<String> {
         .expect("list containers")
         .into_iter()
         .filter_map(|c| c.id)
+        .collect()
+}
+
+async fn list_instance_names(docker: &Docker, instance: &str) -> Vec<String> {
+    let filters = std::collections::HashMap::from([(
+        "label".to_string(),
+        vec![format!("asbx.instance={instance}")],
+    )]);
+    let opts = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&filters)
+        .build();
+    docker
+        .list_containers(Some(opts))
+        .await
+        .expect("list containers")
+        .into_iter()
+        .flat_map(|c| c.names.unwrap_or_default())
+        .map(|n| n.trim_start_matches('/').to_string())
         .collect()
 }
 

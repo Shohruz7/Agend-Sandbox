@@ -130,7 +130,7 @@ Implements ADR 0011 and its M3 amendment. New and changed behaviour:
 - **One daemon per instance per host:** sandboxd takes an exclusive lock on `<lock_dir>/instance-<name>.lock` (`--lock-dir`, default `/tmp/asbx`) before reconciling, and refuses to start if it's held. It also refuses to replace a unix socket another process is listening on.
 - **Startup reconciliation** runs before serving (or before the first create if Docker was down) and only removes containers with `asbx.managed=true`, this daemon's `asbx.instance` label **and** a sandbox-id name. It tries every leftover; if any can't be removed, creates fail with `backend_error` naming them and `/health` reports `degraded` until a retry succeeds.
 - **Graceful shutdown** (SIGTERM, ctrl-c): once the server has stopped (which first waits for in-flight requests, an exec up to its own timeout), new creates are refused and every sandbox in the table is destroyed, bounded at 10 s.
-- **`/health`** adds `instance`, `reconciled`, `sandboxes {live, used, mem_mb_reserved, capacity_sandboxes, capacity_mem_mb}` and `reaped {lease, orphan}`.
+- **`/health`** adds `instance`, `reconciled`, `sandboxes {live, pooled, used, mem_mb_reserved, capacity_sandboxes, capacity_mem_mb}` and `reaped {lease, orphan}`. `reconciled` is false while the runtime check fails too. Only the first probe runs reconciliation inline; after a failure the reaper retries it every tick, so a stuck leftover never slows probes.
 - **New config:** `--instance` / `ASBX_INSTANCE` (default `default`, `[a-z0-9-]{1,63}`), `--capacity-sandboxes` (32), `--capacity-mem-mb` (32768), `--reaper-interval-ms` (2000), `--lock-dir` (`/tmp/asbx`).
 
 ### Amendment 2026-12-09 (M3b: warm pools)
@@ -139,9 +139,12 @@ Implements the pool parts of ADR 0011's M3 amendment.
 - **`POST /v1/sandboxes`** with exactly a pool's image and resolved limits claims that pool's oldest idle entry: unpaused, given the request's lease, caller labels kept in the table only. The response is `source: "pool"` with `start_ms` measured from the claim to the unpause. An entry that won't unpause is destroyed and the next one tried; with none left it's a miss and a cold create (`source: "cold"`). Same request contract, same errors.
 - **Idle entries** are paused containers labelled `asbx.pool=<key>` (no caller or lease labels). They count toward capacity, have no lease and aren't reachable through the API. A claimed sandbox never returns to the pool.
 - **Refill** runs in the background: each pool is topped up to its goal (`target`; each miss raises it by one up to `max`; after 30 s without a miss it falls back and extra idle entries are destroyed). Refill stays within `max` and capacity and never evicts; failures back off from 1 s to 30 s.
-- **Capacity:** a cold create that would get `capacity` first evicts idle entries of other pools, oldest first.
+- **Capacity:** a cold create that would get `capacity` first evicts idle entries of other pools, oldest first, and only as many as make room; if evicting all of them wouldn't, nothing is evicted. A refill still in flight holds its reservation and isn't evictable.
+- **`DELETE`** of an idle entry's id is a `204` no-op: idle entries aren't reachable through the API.
+- **A broken entry** (won't unpause within 10 s) is destroyed before the next entry or the cold create is tried, so its slot is free even on a full host. An entry that won't pause stays in the table, holding capacity, until it's removed.
 - **`GET /v1/pool`** → `{pools: [{key, image, limits, target, max, goal, ready, creating, hits, misses, broken, refill_errors, last_refill_ms, below_goal_ms}], sandboxes, reaped}`.
-- **Graceful shutdown** also destroys idle entries; reconciliation removes a crashed daemon's entries (same instance label).
+- **Graceful shutdown** also destroys idle entries and refills still being created; reconciliation removes a crashed daemon's entries (same instance label).
+- **Matching is exact:** `python:3.12-slim` and `docker.io/library/python:3.12-slim` are different images to the pool, and idle entries have no maximum age, so after a `docker pull` of the same tag they keep serving the old image until claimed or the daemon restarts.
 - **Destroy under gVisor thaws first:** Docker can't kill a paused gVisor sandbox (`rm -f` waits 10 s, then fails with "PID is zombie"), so sandboxd unpauses before removing under runsc (about 0.1 s).
 
 ## Consequences
