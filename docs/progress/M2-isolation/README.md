@@ -1,7 +1,7 @@
 # M2: Isolation
 
 **Status:**
-- **M2a** (gVisor default): done locally, waiting for its first CI run.
+- **M2a** (gVisor default): done. CI is green on draft PR #2, with gVisor running on GitHub's x86 runners.
 - **M2b** (escape suite): next.
 
 Branch `task/M2-isolation` · task file `docs/tasks/M2.md`

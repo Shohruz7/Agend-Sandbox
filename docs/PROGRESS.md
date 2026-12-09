@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md). M2a (gVisor as the default) is done locally and waiting for its first CI run; M2b (escape suite) is next. Branch `task/M2-isolation`. Details: [docs/progress/M2-isolation/](progress/M2-isolation/README.md)
+**Current task:** M2 isolation, [`docs/tasks/M2.md`](tasks/M2.md). M2a (gVisor as the default) is done, and CI is green under gVisor on draft PR #2. M2b (escape suite) is next. Branch `task/M2-isolation`. Details: [docs/progress/M2-isolation/](progress/M2-isolation/README.md)
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -11,7 +11,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 
 ## Next
-1. Push `task/M2-isolation`; open a draft PR; check the first `test-gvisor` CI run (does gVisor work on hosted runners?)
+1. ~~First `test-gvisor` CI run~~: green on PR #2; gVisor works on hosted runners, so no self-hosted runner is needed
 2. M2b: escape suite (12 attacks) under runc and runsc, `make escape` / `make escape-report`, `nightly.yml`, E5 docs
 3. Then `/wrap` M2 and the M2 PR
 
