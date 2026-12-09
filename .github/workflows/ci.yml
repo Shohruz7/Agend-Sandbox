@@ -53,6 +53,9 @@ jobs:
       - name: Test (runc)
         run: make test RUNTIME=runc
 
+      - name: Escape suite (runc, not an isolation boundary)
+        run: make escape RUNTIME=runc
+
       - name: No leaked sandboxes
         if: always()
         run: |
@@ -88,6 +91,9 @@ jobs:
 
       - name: Test (runsc)
         run: make test RUNTIME=runsc
+
+      - name: Escape suite (runsc)
+        run: make escape RUNTIME=runsc
 
       - name: No leaked sandboxes
         if: always()

@@ -1,4 +1,4 @@
-.PHONY: setup build dev fmt lint test test-fast escape e2e images eval bench bench-up bench-down \
+.PHONY: setup build dev fmt lint test test-fast escape escape-report e2e images eval bench bench-up bench-down \
 	vm-up vm-down vm-delete vm-shell
 
 # Runtime for Docker-backed tests: runc (default, not isolated) or runsc (gVisor).
@@ -44,14 +44,21 @@ lint:
 test:
 	cargo test --all-targets
 	$(PY) pytest -q
+	$(PY) pytest -q ../bench/tests
 
 # Unit tests only: no Docker, no network. Used by the Claude Stop hook.
 test-fast:
 	cargo test --lib -q
 	$(PY) pytest -q -m "not docker and not e2e"
+	$(PY) pytest -q ../bench/tests
 
+# Escape suite (SPEC §6.2): real attacks, one runtime (RUNTIME=runc|runsc). Prints N/N contained.
 escape:
-	@echo "make escape: available from M2 (escape suite)"; exit 1
+	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --no-write
+
+# Same, and writes bench/results/escape-<runtime>-<date>-<sha>.json. ARGS e.g. --host-label=...
+escape-report:
+	cd bench && uv run python escape_report.py --runtime $(RUNTIME) $(ARGS)
 
 e2e:
 	@echo "make e2e: available from M4 (toy suite, fake model)"; exit 1
