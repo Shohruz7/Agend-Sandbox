@@ -3,7 +3,9 @@ name = "agentsandbox"
 version = "0.1.0"
 description = "Durable multi-agent orchestrator and eval harness for Agent-Sandbox"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "httpx>=0.29.0",
+]
 
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "hypothesis>=6"]
@@ -22,6 +24,10 @@ target-version = "py312"
 [tool.ruff.lint]
 select = ["E", "F", "I", "B", "UP", "S", "ASYNC"]
 ignore = ["S101"]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests start sandboxd and query docker as subprocesses with fixed argv, and use fake tokens.
+"tests/**" = ["S603", "S607", "S105", "S106"]
 
 [tool.mypy]
 strict = true

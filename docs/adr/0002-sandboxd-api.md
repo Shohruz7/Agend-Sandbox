@@ -1,0 +1,112 @@
+# 0002. sandboxd API: transport, Docker client and contracts
+
+Status: accepted
+Date: 2026-12-08
+
+## Context
+The Python orchestrator drives sandboxes through `sandboxd` (SPEC §5, §6.1). The interface must be:
+- **Safe to retry:** the orchestrator retries after timeouts and crashes (SPEC §11), so a retried create must not leak a second sandbox.
+- **Local-only:** the daemon controls containers on the host and must never be reachable from the network or from inside a sandbox (SPEC §10).
+- **Easy to call from Python** with sync and async clients, and easy to poke at with `curl` while debugging.
+- **Stable:** error codes are part of the contract, because the orchestrator branches on them (e.g. `not_found` → restart the step in a new sandbox).
+
+Three sub-decisions: the wire protocol, the transport, and how the daemon talks to Docker.
+
+## Options
+
+### Wire protocol
+1. **HTTP/JSON (axum)**: pros: curl-debuggable, trivial in Python (httpx), streaming possible later via chunked responses. Cons: no generated schema, so types are duplicated in Rust and Python. Switch cost: moderate (the client is small).
+2. **gRPC (tonic)**: pros: generated typed clients, bidirectional streaming for exec. Cons: protobuf toolchain in two languages, harder to debug by hand, overkill for ~8 endpoints.
+
+### Transport
+1. **Unix socket (default)**: access controlled by filesystem permissions (socket mode 0600); unreachable from the network; no token to manage.
+2. **Loopback TCP + bearer token**: needed when the client can't share a filesystem (e.g. an orchestrator in another container). The daemon refuses to bind anything except a loopback address.
+
+### Docker client
+1. **bollard (Docker Engine API in Rust)**: typed, async, no process spawn per call, structured errors (HTTP status from the engine). Cons: lags the newest API fields a little.
+2. **Shelling out to the `docker` CLI**: simplest to write, but a process spawn per call (adds tens of ms to every exec), stringly-typed errors parsed from stderr, and an argument-injection surface.
+
+## Decision
+- **HTTP/JSON under `/v1`**, served by axum.
+- **Unix socket by default** (`/tmp/asbx/sandboxd.sock`, mode 0600). **Loopback TCP is opt-in** and requires `ASBX_TOKEN` (bearer auth); non-loopback binds are refused at startup.
+- **bollard** for Docker. Exec latency is on the hot path of every agent tool call, and typed errors map cleanly onto our error codes.
+
+### Endpoints in M1
+| Method | Path | Request → Response |
+|---|---|---|
+| POST | `/v1/sandboxes` | `{image, limits{cpus, mem_mb, pids, disk_mb}, network:"none", ttl_s, labels}` → `201 {id, source:"cold", start_ms, runtime}` |
+| POST | `/v1/sandboxes/{id}/exec` | `{cmd[], cwd?, env?, timeout_s, stdin?, max_output_bytes}` → `{exit_code, stdout, stderr, truncated, duration_ms, killed: null\|"timeout"\|"oom"}` |
+| GET | `/v1/sandboxes/{id}/files?path=` | → raw bytes (`application/octet-stream`) |
+| PUT | `/v1/sandboxes/{id}/files?path=` | raw bytes → `204` |
+| DELETE | `/v1/sandboxes/{id}` | → `204`, also when it is already gone (idempotent) |
+| GET | `/health` | → `{status, version, runtime, isolated, docker}` |
+
+Snapshot, lease, pool and metrics endpoints arrive in M3 and M9. `network` only accepts `"none"` (ADR 0010).
+
+### Error contract
+Every error is `{"code": "...", "message": "..."}`. Codes are stable; messages are not.
+
+| Code | HTTP | When |
+|---|---|---|
+| `invalid_request` | 400 | malformed JSON, bad field values, Idempotency-Key reused with a different body |
+| `invalid_path` | 400 | path or cwd outside the workspace: `..`, absolute, NUL, symlink escape |
+| `unauthorized` | 401 | missing or wrong bearer token (TCP mode only) |
+| `not_found` | 404 | unknown or destroyed sandbox, or a missing file on GET |
+| `image_not_found` | 404 | the requested image isn't present locally (sandboxd never pulls implicitly; pulling would distort start latency and hide multi-GB downloads) |
+| `limit_exceeded` | 413 / 422 | requested limits above the configured maximums; a file larger than `max_file_bytes` |
+| `capacity` | 503 | host capacity reached (enforced from M3) |
+| `backend_error` | 502 | Docker unreachable or an unexpected engine error |
+
+This extends the SPEC §6.1 list with `invalid_request`, `unauthorized` and `image_not_found`.
+
+### Idempotency
+`POST /v1/sandboxes` accepts an `Idempotency-Key` header.
+- The same key with the same body returns the original response (the same sandbox id), including for concurrent requests: the second waits for the first.
+- The same key with a different body → `invalid_request`.
+- Keys are kept in memory with a TTL (default 10 min) and are lost if sandboxd restarts. That's acceptable, because startup reconciliation (ADR 0011, M3) destroys any sandbox the new process doesn't know about.
+
+### Exec contract
+- **The environment is built from scratch:** fixed `PATH`, `HOME=/tmp`, `LANG=C.UTF-8`, plus the request's `env`. The host environment is **never** passed through; this is how keys stay out of sandboxes.
+- **`cwd`** is relative to `/workspace` and confined like file paths.
+- **Timeout:** the command runs as the leader of its own process group (`setsid`). On timeout sandboxd kills the **whole group** with SIGKILL and returns `killed:"timeout"`.
+- **OOM:** a SIGKILL exit (137) that coincides with an increase in the cgroup's `oom_kill` counter, or a container killed for OOM, returns `killed:"oom"`.
+- **Output:** stdout and stderr are each capped at `max_output_bytes`. When over the cap, the agent gets the head and the tail joined by a `…[truncated N bytes]…` marker, and `truncated: true`. The daemon never buffers more than the cap.
+- **Image requirements:** the image must provide `sh`, `setsid`, `kill`, `sleep`, `cat`, `realpath` and `mkdir`. Debian/Ubuntu-based images, including the SWE-bench images, do.
+
+### File contract and path confinement
+- **Lexical check in sandboxd:** reject empty paths, NUL, absolute paths and any `..` component.
+- **Symlink check inside the sandbox:** resolve with `realpath -m` and reject anything that doesn't land under `/workspace/`.
+- **I/O runs inside the sandbox as the sandbox user.** Even a time-of-check/time-of-use race (a process swapping a symlink between the check and the read) can only reach files that sandbox could already read itself. It can never reach the host. Recorded, accepted.
+- **Size cap:** files are capped at `max_file_bytes` (default 10 MiB) in both directions.
+
+### Workspace storage (interim, until ADR 0005)
+The writable areas are tmpfs mounts:
+- `/workspace` (`size=disk_mb`, owned by the sandbox uid, `nosuid`)
+- `/tmp` (`size=tmp_mb`, `nosuid,nodev`)
+
+This works with any image, needs no chown step, keeps create at a single container, and gives a hard disk cap. The trade-off: tmpfs pages are charged to the container's memory cgroup, so a full workspace counts toward `mem_mb`. ADR 0005 (M3, snapshots and disk limits) revisits this.
+
+### Amendment 2026-12-09 (M1 review; behaviour clarified, no decision reversed)
+Clarifies the exec contract above to match the implementation:
+- **Environment:** the image's own `ENV` (including its `PATH`, which SWE-bench conda images rely on), plus `HOME=/tmp`, `LANG=C.UTF-8` and the request's `env`. The **host** environment is never passed through. There is no fixed `PATH`.
+- **`cwd`:** lexically confined like file paths. Symlinks inside the workspace are followed. That's harmless, because the command runs as the sandbox user inside its own container, the same as `cd` inside the command. A missing `cwd` makes the wrapper exit `126`.
+- **Exec bookkeeping** (pidfiles, OOM markers) lives on a private 1 MiB tmpfs at `/run/asbx`, so a full `/tmp` can't break the timeout kill.
+- **OOM attribution is per exec.** The wrapper compares the cgroup `oom_kill` counter before and after the command.
+- **If the timeout kill fails** even after briefly raising the pids limit, exec returns `backend_error` ("destroy this sandbox") instead of `killed:"timeout"`.
+- **The sandbox keeper** ignores stray signals. A sandbox found stopped on exec is removed and reported as `not_found`.
+- **Clients send an Idempotency-Key with every create** (auto-generated if the caller has none). The server runs the whole idempotent create on a detached task, so a client timeout can't cause a duplicate.
+- **Image requirements** add `stat` and `dirname`, used by the file API.
+
+## Consequences
+- Easier: `curl --unix-socket` debugging; a ~300-line Python client; retries are safe; errors are branchable.
+- Harder: request and response types are written twice (Rust serde, Python dataclasses). The Python round-trip test guards against drift.
+- Harder: exec is request/response, with no streaming output to the agent while a command runs. That's fine for tool calls; revisit if agents need live logs.
+- Revisit if: a remote orchestrator is needed (then mTLS instead of a bearer token); exec streaming becomes necessary; the tmpfs workspace's memory accounting hurts real SWE-bench repos.
+
+## Interview angle
+- **Q: Why a unix socket instead of TCP?**
+  A: Access control comes from filesystem permissions for free, and the daemon simply isn't on the network. A sandbox with `network=none` and no socket mount has no path to it at all. TCP is opt-in for split deployments, loopback-only and token-protected.
+- **Q: How do you make create safe to retry?**
+  A: An `Idempotency-Key` header. The daemon remembers key → result, so a retry after a client-side timeout returns the same sandbox instead of creating a second one. Concurrent duplicates wait on the first. Keys are lost on restart, but startup reconciliation destroys anything the daemon doesn't track, so the worst case is a re-create, never a leak.
+- **Q: How do you stop a file read from escaping the workspace?**
+  A: Two layers. A lexical check rejects `..`, absolute paths and NUL. Then the path is resolved with `realpath` inside the sandbox, which catches symlink escapes. The read itself happens inside the container as the unprivileged user, so even a symlink race can only reach what that sandbox could already read. The host filesystem is never on the path.

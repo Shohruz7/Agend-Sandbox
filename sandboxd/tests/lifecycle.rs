@@ -1,0 +1,336 @@
+//! Lifecycle, hardening, idempotency and failure paths against real Docker.
+
+mod common;
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use common::{code, image};
+use sandboxd::config::Config;
+use serde_json::json;
+
+#[tokio::test]
+async fn create_exec_write_read_destroy() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({"mem_mb": 256})).await;
+
+    let v = h.run(&id, &["echo", "hello"]).await;
+    assert_eq!(v["exit_code"], 0);
+    assert_eq!(v["stdout"], "hello\n");
+    assert_eq!(v["killed"], serde_json::Value::Null);
+    assert_eq!(v["truncated"], false);
+
+    let (s, _) = h.put_file(&id, "notes/a.txt", "data\n").await;
+    assert_eq!(s, StatusCode::NO_CONTENT);
+    let (s, body) = h.get_file(&id, "notes/a.txt").await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(&body[..], b"data\n");
+
+    // The file is really in the sandbox's workspace, owned by the sandbox user.
+    let v = h
+        .run(
+            &id,
+            &["sh", "-c", "cat notes/a.txt; stat -c %u notes/a.txt"],
+        )
+        .await;
+    assert_eq!(v["stdout"], "data\n1000\n");
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    let (s, v) = h.exec(&id, json!({"cmd": ["true"]})).await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(v["code"], "not_found");
+    // Destroy is idempotent.
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn hardening_flags_are_in_effect() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({"mem_mb": 128, "pids": 100})).await;
+
+    let v = h.run(&id, &["id", "-u"]).await;
+    assert_eq!(v["stdout"], "1000\n", "sandbox must not run as root");
+
+    let v = h.run(&id, &["sh", "-c", "touch /should-fail"]).await;
+    assert_ne!(v["exit_code"], 0, "root filesystem must be read-only");
+
+    let v = h
+        .run(
+            &id,
+            &[
+                "sh",
+                "-c",
+                "grep -E '^(CapEff|CapPrm|NoNewPrivs)' /proc/self/status",
+            ],
+        )
+        .await;
+    let status = v["stdout"].as_str().expect("stdout");
+    assert!(status.contains("CapEff:\t0000000000000000"), "{status}");
+    assert!(status.contains("CapPrm:\t0000000000000000"), "{status}");
+    assert!(status.contains("NoNewPrivs:\t1"), "{status}");
+
+    let v = h
+        .run(
+            &id,
+            &[
+                "sh",
+                "-c",
+                "cat /sys/fs/cgroup/memory.max /sys/fs/cgroup/pids.max",
+            ],
+        )
+        .await;
+    assert_eq!(v["stdout"], format!("{}\n100\n", 128 * 1024 * 1024));
+
+    let v = h
+        .run(
+            &id,
+            &["sh", "-c", "touch /workspace/ok /tmp/ok && echo writable"],
+        )
+        .await;
+    assert_eq!(v["stdout"], "writable\n");
+
+    let v = h
+        .run(
+            &id,
+            &[
+                "sh",
+                "-c",
+                "test -S /var/run/docker.sock && echo FOUND || echo none",
+            ],
+        )
+        .await;
+    assert_eq!(v["stdout"], "none\n", "no Docker socket inside a sandbox");
+
+    // Labels the reaper (M3) and leak checks rely on.
+    let info = h
+        .docker
+        .inspect_container(&id, None)
+        .await
+        .expect("inspect");
+    let labels = info.config.and_then(|c| c.labels).expect("labels");
+    assert_eq!(labels["asbx.managed"], "true");
+    assert_eq!(labels["asbx.ttl_s"], "120");
+    assert_eq!(labels["asbx.runtime"], "runc");
+    assert!(labels["asbx.expires_at"].parse::<u64>().is_ok());
+    assert_eq!(labels["asbx.user.test"], h.test_label);
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn exec_passes_stdin_env_and_cwd() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    let (_, v) = h
+        .exec(&id, json!({"cmd": ["cat"], "stdin": "from stdin"}))
+        .await;
+    assert_eq!(v["stdout"], "from stdin");
+
+    let (_, v) = h
+        .exec(
+            &id,
+            json!({"cmd": ["sh", "-c", "echo $GREETING"], "env": {"GREETING": "hi"}}),
+        )
+        .await;
+    assert_eq!(v["stdout"], "hi\n");
+
+    h.run(&id, &["mkdir", "-p", "src/pkg"]).await;
+    let (_, v) = h.exec(&id, json!({"cmd": ["pwd"], "cwd": "src/pkg"})).await;
+    assert_eq!(v["stdout"], "/workspace/src/pkg\n");
+
+    let (_, v) = h
+        .exec(&id, json!({"cmd": ["pwd"], "cwd": "does/not/exist"}))
+        .await;
+    assert_eq!(v["exit_code"], 126, "{v}");
+
+    // Exit codes and stderr come through unchanged.
+    let (_, v) = h
+        .exec(&id, json!({"cmd": ["sh", "-c", "echo oops >&2; exit 7"]}))
+        .await;
+    assert_eq!(v["exit_code"], 7);
+    assert_eq!(v["stderr"], "oops\n");
+
+    // Only fixed variables plus the request's: nothing from the daemon's own environment.
+    let v = h.run(&id, &["env"]).await;
+    let env = v["stdout"].as_str().expect("stdout");
+    assert!(env.contains("HOME=/tmp"), "{env}");
+    for host_var in ["ASBX_", "DOCKER_HOST", "CARGO", "RUST"] {
+        assert!(
+            !env.contains(host_var),
+            "host env {host_var} leaked into sandbox: {env}"
+        );
+    }
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn idempotency_key_returns_same_sandbox() {
+    let Some(h) = docker_or_skip!() else { return };
+    let body = json!({"image": image()});
+
+    // Sequential retry.
+    let (s1, a) = h.create_raw(body.clone(), Some("idem-seq")).await;
+    let (s2, b) = h.create_raw(body.clone(), Some("idem-seq")).await;
+    assert_eq!((s1, s2), (StatusCode::CREATED, StatusCode::CREATED));
+    assert_eq!(a["id"], b["id"]);
+
+    // Concurrent duplicates.
+    let h = Arc::new(h);
+    let mut tasks = Vec::new();
+    for _ in 0..4 {
+        let (h, body) = (h.clone(), body.clone());
+        tasks.push(tokio::spawn(async move {
+            h.create_raw(body, Some("idem-par")).await
+        }));
+    }
+    let mut ids = Vec::new();
+    for t in tasks {
+        let (s, v) = t.await.expect("join");
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        ids.push(v["id"].as_str().expect("id").to_string());
+    }
+    assert!(ids.windows(2).all(|w| w[0] == w[1]), "{ids:?}");
+
+    // Same key, different body.
+    let (s, v) = h
+        .create_raw(json!({"image": image(), "ttl_s": 5}), Some("idem-seq"))
+        .await;
+    assert_eq!(s, StatusCode::BAD_REQUEST);
+    assert_eq!(v["code"], "invalid_request");
+
+    assert_eq!(h.remaining().await.len(), 2, "exactly one sandbox per key");
+    for id in [a["id"].as_str().expect("id"), ids[0].as_str()] {
+        assert_eq!(h.destroy(id).await, StatusCode::NO_CONTENT);
+    }
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn unknown_and_foreign_ids_are_not_found() {
+    let Some(h) = docker_or_skip!() else { return };
+    let ghost = "asbx-00000000000000000000000000000000";
+    let (s, v) = h.exec(ghost, json!({"cmd": ["true"]})).await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+
+    let (s, b) = h.get_file(ghost, "a.txt").await;
+    assert_eq!((s, code(&b)), (StatusCode::NOT_FOUND, "not_found".into()));
+
+    // Names that aren't sandbox ids never reach Docker, so the API can't touch other containers.
+    let (s, v) = h
+        .exec("some-other-container", json!({"cmd": ["true"]}))
+        .await;
+    assert_eq!(
+        (s, v["code"].as_str()),
+        (StatusCode::NOT_FOUND, Some("not_found"))
+    );
+    assert_eq!(
+        h.destroy("some-other-container").await,
+        StatusCode::NO_CONTENT
+    );
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn missing_image_is_image_not_found_and_leaves_nothing() {
+    let Some(h) = docker_or_skip!() else { return };
+    let (s, v) = h
+        .create_raw(
+            json!({"image": "asbx-test/definitely-not-here:0.0.0"}),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::NOT_FOUND, "{v}");
+    assert_eq!(v["code"], "image_not_found");
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn docker_unreachable_is_backend_error() {
+    // Needs real Docker only for the harness's leak check. The backend under test points at
+    // a socket file with no daemon behind it (connection refused), like a stopped Docker.
+    let Some(h) = docker_or_skip!() else { return };
+
+    // A socket path that doesn't exist at all fails when the client is built.
+    let missing = Config {
+        docker_host: Some("unix:///nonexistent/asbx-test/docker.sock".into()),
+        ..Config::default()
+    };
+    let err = sandboxd::backend::docker::DockerBackend::connect(Arc::new(missing))
+        .err()
+        .expect("missing socket must fail");
+    assert_eq!(err.code(), "backend_error");
+
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock = dir.path().join("docker.sock");
+    drop(std::os::unix::net::UnixListener::bind(&sock).expect("bind"));
+    let cfg = Config {
+        docker_host: Some(format!("unix://{}", sock.display())),
+        ..Config::default()
+    };
+    let cfg = Arc::new(cfg);
+    let backend = sandboxd::backend::docker::DockerBackend::connect(cfg.clone()).expect("client");
+    let app = sandboxd::api::router(Arc::new(sandboxd::state::AppState::new(
+        Arc::new(backend),
+        cfg,
+    )));
+    let bad = common::Harness {
+        app,
+        docker: h.docker.clone(),
+        test_label: h.test_label.clone(),
+    };
+    let (s, v) = bad.create_raw(json!({"image": image()}), None).await;
+    assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+    assert_eq!(v["code"], "backend_error");
+
+    let (s, v) = bad
+        .call_json(
+            axum::http::Request::get("/health")
+                .body(axum::body::Body::empty())
+                .expect("req"),
+        )
+        .await;
+    assert_eq!(s, StatusCode::OK);
+    assert_eq!(v["status"], "degraded");
+    assert_eq!(v["docker"], "unreachable");
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    // Things agent code does by accident: kill every sleep, signal PID 1.
+    h.run(
+        &id,
+        &["sh", "-c", "pkill sleep; kill 1; kill -TERM -1; true"],
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n");
+
+    // Deliberately killing the keeper stops the container. sandboxd then reports not_found
+    // and removes the stopped container, so nothing lingers.
+    h.run(&id, &["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"])
+        .await;
+    let mut gone = false;
+    for _ in 0..50 {
+        let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
+        if s == StatusCode::NOT_FOUND {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(gone, "exec on a stopped sandbox must be not_found");
+    h.assert_no_leaks().await;
+}

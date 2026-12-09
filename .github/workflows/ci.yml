@@ -1,0 +1,59 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  # Docker-backed tests must run in CI, never silently skip.
+  ASBX_REQUIRE_DOCKER: "1"
+  ASBX_TEST_IMAGE: python:3.12-slim
+
+jobs:
+  lint-and-test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+
+      - name: Install Python environments
+        run: |
+          cd orchestrator && uv sync
+          cd ../bench && uv sync
+
+      - name: Pull test image
+        run: docker pull "$ASBX_TEST_IMAGE"
+
+      - name: Build sandboxd
+        run: cargo build -p sandboxd
+
+      - name: Lint
+        run: make lint
+
+      - name: Test
+        run: make test
+
+      - name: No leaked sandboxes
+        if: always()
+        run: |
+          left="$(docker ps -aq --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; exit 1; fi
