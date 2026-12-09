@@ -102,13 +102,17 @@ Runtime-specific behaviour found by the M2 spike (`docs/progress/M2-isolation/de
 - **Process limit (`limits.pids`).**
   - runc: the container's pids cgroup.
   - runsc: `RLIMIT_NPROC`, enforced by gVisor's own kernel, so a fork bomb gets "Cannot fork" and the sandbox survives. The host pids limit is a budget for gVisor's own threads (`128 + 4 × pids`); Docker's pids limit isn't applied inside gVisor, and hitting it crashes the sandbox.
-- **Timeout kill fallback (both runtimes).** If the kill exec can't start because no new process can be created, sandboxd sends `USR1` to the sandbox's keeper, which kills **every** running exec's process group with shell builtins only. Other execs running in that sandbox at that moment are killed too. This replaces M1's temporary pids-limit raise, which gVisor ignores.
-- **A sandbox that dies during an exec is removed,** and later calls get `not_found`. The exec returns:
+- **Timeout kill fallback (both runtimes).**
+  - **When:** only when the kill exec can't start because no new process can be created ("try again", or an exec that never ran), or the group outlives the kill loop. Docker API errors and timeouts are not escalated.
+  - **What:** sandboxd sends `USR1` to the sandbox's keeper, which kills **every** running exec's process group with shell builtins only, so other execs running in that sandbox at that moment are killed too.
+  - **Bounds:** each kill attempt is bounded at 5 s, and the fallback with its confirmation at 5 s.
+  - This replaces M1's temporary pids-limit raise, which gVisor ignores.
+- **A sandbox that dies during an exec is removed,** and later calls get `not_found`. A command that ended by a signal (exit ≥ 128), or without an exit code, prompts a liveness check: a trivial exec. Only if the sandbox doesn't answer does sandboxd wait (up to 2 s) for Docker to show it stopped. The exec returns:
   - `killed:"oom"` with `exit_code: null` when it died out of memory;
   - otherwise `backend_error` ("sandbox … died during exec").
 - **Out of memory.**
   - runc kills the process, and attribution is per exec, as in M1.
-  - **gVisor OOM-kills the whole sandbox.** Docker loses the OOM notification for about 1 in 8 of these (about 1 in 3 when several happen at once). So under runsc, **any SIGKILL death of the sandbox during an exec is reported as `killed:"oom"`** (decided 2026-12-09). The only other causes are code inside the sandbox killing its own keeper, or an operator's `docker kill`, and the sandbox is gone in every case.
+  - **gVisor OOM-kills the whole sandbox.** Docker loses the OOM notification for about 1 in 8 of these (about 1 in 3 when several happen at once). So under runsc, **any SIGKILL death of the sandbox during an exec is reported as `killed:"oom"`** (decided 2026-12-09). The only other causes are code inside the sandbox killing its own keeper, or an operator's `docker kill`, and the sandbox is gone in every case. sandboxd's own `destroy` (and the M3 reaper, which goes through it) is excluded: an exec interrupted by it gets `backend_error` "destroyed while this command was running".
 - **Network.** `network_mode=none` only; no `NetworkDisabled`. Under gVisor that flag also removes loopback. Both runtimes now give loopback and nothing else (ADR 0010).
 - **Inside the sandbox.**
   - Under gVisor `uname -r` ends in `-gvisor`.

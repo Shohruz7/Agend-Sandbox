@@ -36,11 +36,12 @@ Running `cargo run -p sandboxd` on the Mac with no flags exits with "runtime \"r
   - security flags read back from Docker
   - a check from inside the sandbox that it really is gVisor
   - the network test can no longer pass without testing anything
+- **Review fixes:** see [decisions.md](decisions.md#review-fixes-m2a). The emergency kill now fires only when a kill can't start, kills are time-bounded, `destroy` during an exec isn't counted as OOM, and `/health` reports a missing runtime.
 - **CI:** a `test-gvisor` job runs the full suite under gVisor on x86, and the actions are bumped off Node 20.
 
 ## Numbers
 - **Tests:**
-  - 87 Rust (67 unit, 20 Docker integration) and 27 Python (24 unit, 3 round trip).
+  - 93 Rust (69 unit, 24 Docker integration) and 27 Python (24 unit, 3 round trip).
   - All pass under runc (Docker Desktop) and under runsc (Lima VM, arm64). Under runsc, the "refuses to start without gVisor" test skips, since gVisor is installed there.
   - 0 leaked containers on either.
 - No performance numbers in M2. gVisor start and exec overhead are E3 rows measured on the bench host (M3/M10).

@@ -19,6 +19,7 @@
 | **New exec during a fork bomb** | starts (M1 raised the pids limit) | **fails** ("try again") under the `nproc` limit, so M1's kill exec can't start | **Kill fallback = `docker kill -s USR1`.** Init forwards it to the keeper, which kills every registered exec group using builtins only (nothing new forks). Works on both runtimes. It replaces M1's `update_container` pids raise |
 | **Out of memory** | the process is killed (137), `memory.events` `oom_kill` +1, sandbox keeps running | **the whole sandbox dies** (exit 137); the exec fails with a gVisor RPC EOF, exit 128 | Exec returns `killed:"oom"`, and the dead sandbox is removed (afterwards `not_found`). Recovery is SPEC §11 (new sandbox from a snapshot) |
 | **Docker's OOM signal under gVisor** | reliable | **lost about 1 in 8** (sequential, 1/8 runs) and **about 1 in 3** with two at once (4/12). The `OOMKilled` flag and the `oom` event fail together. gVisor's own shim (`io.containerd.runsc.v1`) was no better (1/8 and 6/12, and exit 128 instead of 137) | **Decided with you:** under runsc, a SIGKILL death during an exec counts as OOM. Under runc, the flag or the `oom` event is required |
+| **Threads under the process limit** | — | gVisor's `RLIMIT_NPROC` counts **threads**: with `nproc=64`, a Python thread pool stopped at 60 new threads ("can't start new thread"), and the sandbox survived. The 60 threads added about 1 host thread, not 60 | The host pids budget (`128 + 4 × pids`) also holds for many-threaded programs; no change |
 | **Loopback** | `network_mode=none` gives `lo` | with M1's extra `NetworkDisabled`, gVisor has **no loopback** (binding 127.0.0.1 fails) | Dropped `NetworkDisabled`; `network_mode=none` alone gives loopback only on both runtimes (ADR 0010). The test now checks loopback works |
 | Sandbox crash for another reason | — | — | Exec returns `backend_error` ("sandbox died during exec"), and the sandbox is removed |
 
@@ -30,3 +31,19 @@
 | Pinned gVisor (`20261130.0`), with both arches' SHA-512 values checked into `dev/gvisor/install-runsc.sh`; one script for the VM and CI | The checksums live in the repo, not fetched from the same bucket; one place to upgrade |
 | The Lima VM builds on Lima's Ubuntu LTS image and does its own Docker setup, not the stock Docker template | The stock template mounts your home folder; ours mounts nothing |
 | `RUNTIME=runsc` on macOS points `DOCKER_HOST` at the VM; on Linux it uses local Docker | Same commands on the Mac and in CI |
+| The Lima VM installs Docker with `get.docker.com` (unpinned) | Dev-only VM; gVisor, the part under test, is pinned. CI uses the runner's Docker |
+
+## Review fixes (M2a)
+| Finding | Fix |
+|---|---|
+| USR1 fallback fired on any kill failure, killing every exec on a Docker hiccup | Escalates only when the kill exec can't start (spike: runsc says "try again" or returns 128 with no output) or the group outlives the loop |
+| A timeout kill could hold a request open for minutes | Each kill attempt bounded at 5 s; the fallback plus confirmation at 5 s |
+| `destroy` during an exec counted as OOM under gVisor | sandboxd remembers ids it is destroying (30 s); an exec interrupted by it gets `backend_error` "destroyed while this command was running" |
+| A sandbox death showed up late as a plain exit 137 (both runtimes, found by the new tests) | After a signal exit, a trivial exec checks the sandbox still answers; only if not, wait up to 2 s for Docker to show the death |
+| runc OOM read the sticky `OOMKilled` flag | runc uses only an `oom` event since this exec started |
+| `/health` said ok when Docker lacked the runtime | `/health` checks the runtime: `runtime_available`, and `degraded` if missing (Python client updated) |
+| `RUNTIME=runsc make test` passed with the VM down (all tests skipped) | The Makefile sets `ASBX_REQUIRE_DOCKER=1` for runsc |
+| Bench daemon refused to start on Docker Desktop | `bench/sandbox_start.py --runtime` (default from `RUNTIME`), passed to sandboxd |
+| New paths untested | Tests: SIGKILL and exit 128 in a live sandbox are not OOM; keeper restarts its `sleep`; USR1 with no execs and during an exec; non-SIGKILL death is `backend_error`; destroy during an exec; exact process limits read back per runtime |
+| Keeper's `sleep` died from `kill -USR1 -1` | `sleep` now ignores USR1. Known limit, in the code comment: restarting `sleep` at the process limit can end the keeper |
+| Install script: partial installs looked complete; restarted Docker every run | Checks every installed part and installs `runsc` last; registers and restarts Docker only when needed; HTTPS-only curl |
