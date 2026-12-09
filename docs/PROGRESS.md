@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M2 is wrapped (PR #2 ready for review); next is M3, see **Next**.
+**Current task:** [M3: Warm pool, snapshots, leases](tasks/M3.md) (approved 2026-12-09), on branch `task/M3-pool-snapshots-leases`. First: ADR 0005 and the ADR 0011 amendment.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -12,8 +12,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 
 ## Next
-1. Review and merge PR #2 (M2)
-2. `/task M3`: warm pools, snapshots, leases (SPEC M3; ADR 0005 workspace storage, incl. whether the workspace allows exec)
+1. ADR 0005 (workspace storage and snapshots, from the SPEC's options) and the ADR 0011 amendment (instance scoping); you accept both before code
+2. `/milestone M3`: M3a leases, reaper, reconciliation, capacity
 
 ## Decisions log
 | Date | Decision | ADR |
