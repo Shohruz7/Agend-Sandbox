@@ -21,7 +21,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-08 | Docker backend, runtime as config; runc dev-only (not isolated), runsc default from M2 | [0001](adr/0001-sandbox-technology.md) |
 | 2026-12-08 | HTTP/JSON over unix socket (TCP + token opt-in), bollard, stable error codes, Idempotency-Key, tmpfs workspace (interim) | [0002](adr/0002-sandboxd-api.md) |
 | 2026-12-08 | Managed/TTL labels on every container; reaper + startup reconciliation in M3 | [0011](adr/0011-leases-and-reconciliation.md) |
-| 2026-12-09 | Exec wrapper: backgrounded `setsid` + `wait`, group kill via pidfile; OOM via cgroup `oom_kill` delta | M1 [decisions](progress/M1-sandboxd-core/decisions.md) |
+| 2026-12-09 | Exec wrapper: backgrounded `setsid` + `wait`, group kill via pidfile on a private tmpfs; OOM via a per-exec cgroup `oom_kill` delta | M1 [decisions](progress/M1-sandboxd-core/decisions.md) |
+| 2026-12-09 | ADR 0002 amended to match the implementation (image ENV, cwd, kill failure, keeper, client keys) | [0002](adr/0002-sandboxd-api.md) |
 
 ## Open questions for the human
 - Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
@@ -34,7 +35,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 ## Measured so far
 | What | p50 | p99 | Results file | Date |
 |---|---|---|---|---|
-| Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated) | 199.6 ms | 271.0 ms | `bench/results/sandbox-start-20261209-9e137b1.json` | 2026-12-09 |
+| Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated) | 175.9 ms | 210.6 ms | `bench/results/sandbox-start-20261209-4974ec9.json` | 2026-12-09 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.

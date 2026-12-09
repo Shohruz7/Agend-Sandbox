@@ -6,10 +6,11 @@ A Rust daemon that creates hardened, resource-limited Docker containers and runs
 
 | File | What's in it |
 |---|---|
-| [decisions.md](decisions.md) | Decisions made during M1, and what the spikes showed |
+| [decisions.md](decisions.md) | Decisions made during M1, what the spikes showed, and the review fixes |
 | [acceptance.md](acceptance.md) | Each acceptance criterion → the test that proves it |
 | [results.md](results.md) | Cold-start numbers (from the results file) |
 | [followups.md](followups.md) | Known limits, open questions, items for M2/M3 |
+| [pr-description.md](pr-description.md) | Ready-to-paste PR description |
 
 ## What exists now
 ```
@@ -38,5 +39,6 @@ make bench NAME=sandbox_start               # writes bench/results/sandbox-start
 ```
 
 ## Numbers
-- Tests: 79 Rust (63 unit, 16 Docker integration) and 22 Python (20 unit, 2 round trip). All pass; 0 leaked containers.
-- Cold start, runc, M5 Mac: **p50 199.6 ms, p99 271.0 ms** (details in [results.md](results.md)).
+- Tests: 82 Rust (63 unit, 19 Docker integration) and 26 Python (24 unit, 2 round trip). All pass; 0 leaked containers.
+- Cold start, runc, M5 Mac: **p50 175.9 ms, p99 210.6 ms** (details in [results.md](results.md)).
+- An independent review (reviewer subagent) found 2 blocking and 8 should-fix issues; all are fixed with regression tests (see [decisions.md](decisions.md#review-fixes)).

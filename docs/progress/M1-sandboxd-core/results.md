@@ -1,6 +1,6 @@
 # M1 results: cold sandbox start
 
-Source: `bench/results/sandbox-start-20261209-9e137b1.json` (commit `9e137b1`, clean tree). Command: `make bench NAME=sandbox_start`.
+**Current number:** `bench/results/sandbox-start-20261209-4974ec9.json` (commit `4974ec9`, clean tree). Command: `make bench NAME=sandbox_start`.
 
 **Setup:**
 - Runtime: runc, **not isolated**.
@@ -11,16 +11,21 @@ Source: `bench/results/sandbox-start-20261209-9e137b1.json` (commit `9e137b1`, c
 
 | Metric (median run) | p50 | p90 | p99 | max |
 |---|---|---|---|---|
-| Create, client-side (ms) | 199.6 | 234.8 | 271.0 | 292.4 |
-| Create, server `start_ms` | 198.0 | 233.2 | 269.0 | 291.0 |
-| Destroy, client-side (ms) | 68.8 | 83.4 | 125.5 | 159.4 |
+| Create, client-side (ms) | 175.9 | 191.7 | 210.6 | 222.4 |
+| Create, server `start_ms` | 174.0 | 190.1 | 209.1 | 221.0 |
+| Destroy, client-side (ms) | 61.2 | 69.2 | 77.2 | 83.7 |
 
 **Spread across the 3 runs:**
-- Create p50: 174.4 to 209.0 ms.
-- Create p99: 230.0 to 382.1 ms.
+- Create p50: 174.1 to 175.9 ms.
+- Create p99: 208.2 to 222.2 ms.
 
 **Leaked sandboxes:** 0.
 
-**How to read these numbers:**
+## Earlier run (superseded, kept for the record)
+- **File:** `bench/results/sandbox-start-20261209-9e137b1.json`, measured before the review fixes changed the container entrypoint (keeper) and added the `/run/asbx` tmpfs.
+- **Median run:** p50 199.6 ms, p99 271.0 ms.
+- **Spread:** p50 from 174.4 to 209.0 ms across the 3 runs, so the two files overlap. Don't read the difference as a speed-up from the fixes.
+
+## How to read these numbers
 - This is the dev baseline: runc on a laptop VM. It is **not** the SPEC §12.3 resume row, which needs gVisor (M2), the warm pool (M3) and the x86 bench host.
-- Client and server p50 differ by 1.6 ms (199.6 vs 198.0), so the HTTP and client overhead is small next to the Docker container create and start.
+- Client and server p50 differ by 1.9 ms (175.9 vs 174.0), so the HTTP and client overhead is small next to the Docker container create and start.
