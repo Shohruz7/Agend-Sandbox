@@ -12,6 +12,7 @@ pub mod limits;
 pub mod output;
 pub mod paths;
 pub mod pool;
+pub mod snapshot;
 pub mod state;
 
 /// Label put on every container sandboxd manages, used by the reaper and by tests

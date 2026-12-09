@@ -26,6 +26,8 @@ pub struct AppState {
     pub reaped_orphan: AtomicU64,
     /// Warm pools (SPEC §6.4).
     pub pools: crate::pool::Pools,
+    /// Content-addressed workspace snapshots (ADR 0005).
+    pub snapshots: crate::snapshot::Store,
     /// Set once startup reconciliation has run (ADR 0011).
     reconciled: OnceCell<()>,
     reconcile_attempted: AtomicBool,
@@ -39,7 +41,9 @@ impl AppState {
             mem_mb: cfg.capacity_mem_mb,
         });
         let pools = crate::pool::Pools::from_config(&cfg);
+        let snapshots = crate::snapshot::Store::new(cfg.snapshot_dir(), cfg.max_snapshot_store_mb);
         Self {
+            snapshots,
             backend,
             cfg,
             idempotency: IdempotencyCache::new(ttl),

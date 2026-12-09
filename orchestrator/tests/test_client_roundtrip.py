@@ -112,6 +112,8 @@ def _spawn(sock: str, instance: str) -> subprocess.Popen[bytes]:
         "ASBX_RUNTIME": RUNTIME,
         "ASBX_INSTANCE": instance,
         "ASBX_REAPER_INTERVAL_MS": "200",
+        # Next to the socket, so the test's temp dir cleanup takes it.
+        "ASBX_SNAPSHOT_DIR": os.path.join(os.path.dirname(sock), "snapshots"),
     }
     return subprocess.Popen([str(BINARY)], env=env)
 
@@ -206,6 +208,25 @@ def test_async_round_trip(socket_path: str) -> None:
                 assert await c.read_file(sb.id, "x.bin") == bytes(range(256))
 
     asyncio.run(run())
+    assert _leftover(label) == []
+
+
+def test_snapshot_restore_round_trip(socket_path: str) -> None:
+    label = uuid.uuid4().hex
+    with SandboxdClient(socket_path) as c:
+        with c.sandbox(IMAGE, labels={"test": label}) as a:
+            c.write_file(a.id, "src/app.py", "print('restored')\n")
+            snap = c.snapshot(a.id)
+            assert len(snap.snapshot_id) == 64
+            assert snap.tar_bytes > 0 and snap.size_bytes > 0
+            assert c.snapshot(a.id).snapshot_id == snap.snapshot_id, "content-addressed"
+        with c.sandbox(IMAGE, labels={"test": label}, from_snapshot=snap.snapshot_id) as b:
+            r = c.exec(b.id, ["python3", "src/app.py"], timeout_s=20)
+            assert r.stdout == "restored\n", r
+        c.delete_snapshot(snap.snapshot_id)
+        c.delete_snapshot(snap.snapshot_id)  # idempotent
+        with pytest.raises(NotFound):
+            c.create(IMAGE, labels={"test": label}, from_snapshot=snap.snapshot_id)
     assert _leftover(label) == []
 
 

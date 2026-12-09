@@ -41,6 +41,8 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sandboxes/{id}/exec", post(exec))
         .route("/v1/sandboxes/{id}/lease", post(lease))
         .route("/v1/pool", get(pool_stats))
+        .route("/v1/sandboxes/{id}/snapshot", post(snapshot))
+        .route("/v1/snapshots/{id}", axum::routing::delete(delete_snapshot))
         .route("/v1/sandboxes/{id}/files", get(read_file).put(write_file))
         .fallback(|| async { Error::NotFound("no such endpoint".into()) })
         .layer(DefaultBodyLimit::max(body_limit))
@@ -156,6 +158,13 @@ async fn create(
 ) -> Result<(StatusCode, Json<SandboxInfo>)> {
     let ApiJson(req) = body?;
     let spec = req.to_spec(&st.cfg)?;
+    let from_snapshot = req.from_snapshot.clone();
+    if let Some(sid) = &from_snapshot {
+        // Before any sandbox exists: an unknown snapshot costs nothing.
+        if !st.snapshots.exists(sid).await? {
+            return Err(Error::NotFound(format!("snapshot {sid:?} not found")));
+        }
+    }
     let key = match headers.get("idempotency-key") {
         Some(v) => {
             let k = v
@@ -175,21 +184,17 @@ async fn create(
         shared.ensure_reconciled().await?;
         let st = shared.clone();
         let make = move || async move {
-            let ttl = Duration::from_secs(spec.ttl_s);
-            // A warm pool for exactly this image and limits serves it if it can.
-            let pool = st.pools.find(&spec.image, &spec.limits).cloned();
-            if let Some(pool) = &pool {
-                if let Some(info) = crate::pool::claim(&st, pool, ttl, spec.labels.clone()).await {
-                    return Ok(info);
+            let info = make_sandbox(&st, spec).await?;
+            if let Some(sid) = &from_snapshot {
+                // A sandbox whose restore failed is never handed out.
+                if let Err(e) = crate::snapshot::restore(&st, &info.id, sid).await {
+                    tracing::warn!(id = %info.id, snapshot = %sid, error = %e, "restore failed; destroying the sandbox");
+                    if st.registry.begin_destroy(&info.id) == crate::lease::Begin::Started {
+                        let _ = crate::lease::finish_destroy(&st, &info.id).await;
+                    }
+                    return Err(e);
                 }
             }
-            // Cold. Capacity is held from before the container exists until it's destroyed,
-            // so concurrent creates can't overshoot. A failed create drops the reservation.
-            let keep = pool.as_ref().map(|p| p.spec.key.clone());
-            let reservation = reserve_or_evict(&st, spec.limits.mem_mb, keep.as_deref()).await?;
-            let info = st.backend.create(spec).await?;
-            st.registry
-                .commit(reservation, info.id.clone(), ttl, Instant::now());
             Ok(info)
         };
         match key {
@@ -204,6 +209,58 @@ async fn create(
         tracing::warn!(id = %info.id, start_ms = info.start_ms, runtime = info.runtime, "sandbox created on runc: NOT ISOLATED");
     }
     Ok((StatusCode::CREATED, Json(info)))
+}
+
+/// A sandbox from a matching warm pool, else a cold one; in the table either way.
+async fn make_sandbox(
+    st: &Arc<AppState>,
+    spec: crate::backend::SandboxSpec,
+) -> Result<SandboxInfo> {
+    let ttl = Duration::from_secs(spec.ttl_s);
+    // A warm pool for exactly this image and limits serves it if it can.
+    let pool = st.pools.find(&spec.image, &spec.limits).cloned();
+    if let Some(pool) = &pool {
+        if let Some(info) = crate::pool::claim(st, pool, ttl, spec.labels.clone()).await {
+            return Ok(info);
+        }
+    }
+    // Cold. Capacity is held from before the container exists until it's destroyed, so
+    // concurrent creates can't overshoot. A failed create drops the reservation.
+    let keep = pool.as_ref().map(|p| p.spec.key.clone());
+    let reservation = reserve_or_evict(st, spec.limits.mem_mb, keep.as_deref()).await?;
+    let info = st.backend.create(spec).await?;
+    st.registry
+        .commit(reservation, info.id.clone(), ttl, Instant::now());
+    Ok(info)
+}
+
+/// `POST /v1/sandboxes/{id}/snapshot`: store the workspace as a content-addressed snapshot.
+async fn snapshot(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<(StatusCode, Json<crate::snapshot::SnapshotInfo>)> {
+    let id = path_id(id)?;
+    st.ensure_live(&id)?;
+    let shared = st.clone();
+    let info = detached(async move {
+        let r = crate::snapshot::capture(&shared, &id).await;
+        if matches!(r, Err(Error::NotFound(_) | Error::SandboxDied(_))) {
+            shared.registry.mark_gone(&id);
+        }
+        r
+    })
+    .await?;
+    Ok((StatusCode::CREATED, Json(info)))
+}
+
+/// `DELETE /v1/snapshots/{id}`: idempotent.
+async fn delete_snapshot(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+) -> Result<StatusCode> {
+    let id = path_id(id)?;
+    st.snapshots.delete(&id).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn exec(
@@ -427,6 +484,12 @@ mod tests {
         broken: Mutex<std::collections::HashSet<String>>,
         /// Simulate Docker failing every pause.
         fail_pause: bool,
+        /// Each sandbox's workspace, as the tar `capture` streams (default `ws-<id>`).
+        workspaces: Mutex<std::collections::HashMap<String, Vec<u8>>>,
+        /// Simulate `tar -x` failing (a bad archive) on restore.
+        fail_restore: bool,
+        /// Simulate `tar -c` failing partway, after sending some bytes.
+        fail_capture: bool,
     }
 
     impl Backend for FakeBackend {
@@ -498,6 +561,49 @@ mod tests {
                 Ok(())
             })
         }
+        fn capture<'a>(
+            &'a self,
+            id: &'a str,
+            sink: tokio::sync::mpsc::Sender<Bytes>,
+        ) -> BoxFut<'a, ()> {
+            Box::pin(async move {
+                let tar = self
+                    .workspaces
+                    .lock()
+                    .expect("lock")
+                    .get(id)
+                    .cloned()
+                    .unwrap_or_else(|| format!("ws-{id}").into_bytes());
+                let (a, b) = tar.split_at(tar.len() / 2);
+                let _ = sink.send(Bytes::copy_from_slice(a)).await;
+                let _ = sink.send(Bytes::copy_from_slice(b)).await;
+                // tar can fail after writing everything (e.g. a file vanished mid-read).
+                if self.fail_capture {
+                    return Err(Error::Backend("snapshot: tar exited Some(1)".into()));
+                }
+                Ok(())
+            })
+        }
+        fn restore<'a>(
+            &'a self,
+            id: &'a str,
+            mut source: tokio::sync::mpsc::Receiver<Bytes>,
+        ) -> BoxFut<'a, ()> {
+            Box::pin(async move {
+                let mut got = Vec::new();
+                while let Some(c) = source.recv().await {
+                    got.extend_from_slice(&c);
+                }
+                if self.fail_restore {
+                    return Err(Error::Backend("restore: tar exited Some(2)".into()));
+                }
+                self.workspaces
+                    .lock()
+                    .expect("lock")
+                    .insert(id.to_string(), got);
+                Ok(())
+            })
+        }
         fn reconcile(&self) -> BoxFut<'_, crate::backend::Reconciled> {
             Box::pin(async move {
                 let n = self
@@ -551,7 +657,13 @@ mod tests {
         (app, fake)
     }
 
-    fn app_state(cfg: Config, fake: FakeBackend) -> (Router, Arc<FakeBackend>, Arc<AppState>) {
+    fn app_state(mut cfg: Config, fake: FakeBackend) -> (Router, Arc<FakeBackend>, Arc<AppState>) {
+        // Never the shared default store: each test its own (created only if it snapshots).
+        if cfg.snapshot_dir.is_none() {
+            cfg.snapshot_dir = Some(
+                std::env::temp_dir().join(format!("asbx-unit-{}", uuid::Uuid::new_v4().simple())),
+            );
+        }
         let fake = Arc::new(fake);
         let st = Arc::new(AppState::new(fake.clone(), Arc::new(cfg)));
         (router(st.clone()), fake, st)
@@ -1400,6 +1512,212 @@ mod tests {
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
         panic!("timed out waiting for {what}");
+    }
+
+    async fn snapshot_of(app: &Router, id: &str) -> (StatusCode, Value) {
+        let (s, b) = call(
+            app,
+            axum::http::Request::post(format!("/v1/sandboxes/{id}/snapshot"))
+                .body(Body::empty())
+                .expect("request"),
+        )
+        .await;
+        (s, serde_json::from_slice(&b).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn snapshot_and_restore_round_trip_by_content() {
+        let (app, fake, _st) = app_state(Config::default(), FakeBackend::default());
+        let a = create_id(&app, json!({"image": "img"})).await;
+        fake.workspaces
+            .lock()
+            .expect("lock")
+            .insert(a.clone(), b"the files".to_vec());
+        let (s, v) = snapshot_of(&app, &a).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let sid = v["snapshot_id"].as_str().expect("id").to_string();
+        assert_eq!(v["tar_bytes"], 9);
+        assert!(crate::snapshot::is_snapshot_id(&sid));
+        // Same content, same id.
+        let (_, v2) = snapshot_of(&app, &a).await;
+        assert_eq!(v2["snapshot_id"], sid.as_str());
+        // Restore into a new sandbox.
+        let b = create_id(&app, json!({"image": "img", "from_snapshot": sid})).await;
+        assert_eq!(
+            fake.workspaces
+                .lock()
+                .expect("lock")
+                .get(&b)
+                .map(Vec::as_slice),
+            Some(&b"the files"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn an_unknown_snapshot_creates_nothing() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        let (s, b) = call(
+            &app,
+            post_json(
+                "/v1/sandboxes",
+                json!({"image": "img", "from_snapshot": "0".repeat(64)}),
+            ),
+        )
+        .await;
+        assert_eq!((s, code(&b).as_str()), (StatusCode::NOT_FOUND, "not_found"));
+        let (s, b) = call(
+            &app,
+            post_json(
+                "/v1/sandboxes",
+                json!({"image": "img", "from_snapshot": "../../etc"}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::BAD_REQUEST, "invalid_request")
+        );
+        assert!(fake.created.lock().expect("lock").is_empty());
+        assert_eq!(st.registry.stats().used, 0);
+    }
+
+    #[tokio::test]
+    async fn a_failed_restore_destroys_the_new_sandbox() {
+        let fake = FakeBackend {
+            fail_restore: true,
+            ..FakeBackend::default()
+        };
+        let (app, fake, st) = app_state(Config::default(), fake);
+        let a = create_id(&app, json!({"image": "img"})).await;
+        let sid = snapshot_of(&app, &a).await.1["snapshot_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        let (s, b) = call(
+            &app,
+            post_json(
+                "/v1/sandboxes",
+                json!({"image": "img", "from_snapshot": sid}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::BAD_GATEWAY, "backend_error")
+        );
+        let created = fake.created.lock().expect("lock").len();
+        assert_eq!(created, 2, "the restore target was created");
+        assert_eq!(
+            fake.destroyed.lock().expect("lock").len(),
+            1,
+            "and destroyed, never handed out"
+        );
+        assert_eq!(
+            st.registry.stats().used,
+            1,
+            "only the first sandbox holds capacity"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_failed_capture_keeps_nothing() {
+        let fake = FakeBackend {
+            fail_capture: true,
+            ..FakeBackend::default()
+        };
+        let (app, _, st) = app_state(Config::default(), fake);
+        let a = create_id(&app, json!({"image": "img"})).await;
+        let (s, v) = snapshot_of(&app, &a).await;
+        assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
+        assert_eq!(st.snapshots.used_bytes(), 0);
+        let dir = st.cfg.snapshot_dir();
+        let left: Vec<_> = std::fs::read_dir(&dir).expect("dir").collect();
+        assert!(left.is_empty(), "{left:?}");
+    }
+
+    #[tokio::test]
+    async fn a_capture_never_deletes_an_identical_stored_snapshot() {
+        // Store the content first, then a capture of the same bytes that fails in the
+        // sandbox after sending all of them: the stored snapshot must survive.
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        let a = create_id(&app, json!({"image": "img"})).await;
+        let sid = snapshot_of(&app, &a).await.1["snapshot_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        let fake2 = FakeBackend {
+            fail_capture: true,
+            ..FakeBackend::default()
+        };
+        fake2.workspaces.lock().expect("lock").insert(
+            a.clone(),
+            fake.workspaces
+                .lock()
+                .expect("lock")
+                .get(&a)
+                .cloned()
+                .unwrap_or_else(|| format!("ws-{a}").into_bytes()),
+        );
+        // A second daemon state on the same store directory, whose capture of the very same
+        // bytes fails at the end.
+        let st2 = Arc::new(AppState::new(Arc::new(fake2), st.cfg.clone()));
+        assert!(crate::snapshot::capture(&st2, &a).await.is_err());
+        assert!(st.snapshots.exists(&sid).await.expect("exists"));
+    }
+
+    #[tokio::test]
+    async fn snapshot_store_full_is_capacity_and_delete_frees_it() {
+        let cfg = Config {
+            max_snapshot_store_mb: 1,
+            ..Config::default()
+        };
+        let (app, fake, _st) = app_state(cfg, FakeBackend::default());
+        let a = create_id(&app, json!({"image": "img"})).await;
+        // 2 MiB of incompressible bytes: more than the 1 MiB store.
+        let mut x = 0x9e37_79b9_7f4a_7c15u64;
+        let noise: Vec<u8> = (0..2 * 1024 * 1024)
+            .map(|_| {
+                x ^= x << 13;
+                x ^= x >> 7;
+                x ^= x << 17;
+                x as u8
+            })
+            .collect();
+        fake.workspaces
+            .lock()
+            .expect("lock")
+            .insert(a.clone(), noise);
+        let (s, v) = snapshot_of(&app, &a).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, Some("capacity"))
+        );
+        fake.workspaces
+            .lock()
+            .expect("lock")
+            .insert(a.clone(), b"small".to_vec());
+        let (s, v) = snapshot_of(&app, &a).await;
+        assert_eq!(s, StatusCode::CREATED, "{v}");
+        let sid = v["snapshot_id"].as_str().expect("id");
+        for _ in 0..2 {
+            let (s, _) = call(&app, delete(&format!("/v1/snapshots/{sid}"))).await;
+            assert_eq!(s, StatusCode::NO_CONTENT, "idempotent");
+        }
+        let (s, b) = call(&app, delete("/v1/snapshots/nope")).await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::BAD_REQUEST, "invalid_request")
+        );
+    }
+
+    #[tokio::test]
+    async fn snapshot_of_an_unknown_sandbox_is_not_found() {
+        let (app, _, _) = app_state(Config::default(), FakeBackend::default());
+        let (s, v) = snapshot_of(&app, &format!("asbx-{:032x}", 7)).await;
+        assert_eq!(
+            (s, v["code"].as_str()),
+            (StatusCode::NOT_FOUND, Some("not_found"))
+        );
     }
 
     #[tokio::test]

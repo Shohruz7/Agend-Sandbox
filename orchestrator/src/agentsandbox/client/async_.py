@@ -13,7 +13,7 @@ import httpx
 
 from agentsandbox.client import _common as c
 from agentsandbox.client.errors import NotFound, SandboxdError, TransportError
-from agentsandbox.client.types import ExecResult, Health, Lease, Limits, SandboxInfo
+from agentsandbox.client.types import ExecResult, Health, Lease, Limits, SandboxInfo, Snapshot
 
 log = logging.getLogger(__name__)
 
@@ -82,11 +82,15 @@ class AsyncSandboxdClient:
         ttl_s: int | None = None,
         labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
+        from_snapshot: str | None = None,
     ) -> SandboxInfo:
+        """Create a sandbox (from a warm pool if one matches). With `from_snapshot`, the
+        snapshot is restored into its workspace before this returns; an unknown snapshot
+        raises `NotFound` and no sandbox is made."""
         # Every create carries a key, so retrying after a timeout or dropped connection
         # returns the sandbox the first attempt made instead of leaking it.
         key = idempotency_key or c.new_idempotency_key()
-        body = c.create_body(image, limits, ttl_s, labels)
+        body = c.create_body(image, limits, ttl_s, labels, from_snapshot)
         headers = c.create_headers(key)
         try:
             resp = await self._request("POST", "/v1/sandboxes", json=body, headers=headers)
@@ -154,6 +158,20 @@ class AsyncSandboxdClient:
             except SandboxdError as e:  # transient: keep trying until the TTL runs out
                 log.warning("heartbeat for sandbox %s failed: %s", sandbox_id, e)
 
+    async def snapshot(self, sandbox_id: str, *, http_timeout_s: float | None = None) -> Snapshot:
+        """Store the sandbox's workspace as a content-addressed snapshot (ADR 0005). Raises
+        `Capacity` when the daemon's snapshot store is full."""
+        resp = await self._request(
+            "POST",
+            c.sandbox_path(sandbox_id, "/snapshot"),
+            timeout=http_timeout_s if http_timeout_s is not None else c.SNAPSHOT_HTTP_TIMEOUT_S,
+        )
+        return Snapshot.from_json(c.json_of(resp))
+
+    async def delete_snapshot(self, snapshot_id: str) -> None:
+        """Delete a snapshot. Idempotent: deleting a missing snapshot succeeds."""
+        await self._request("DELETE", c.snapshot_path(snapshot_id))
+
     async def destroy(self, sandbox_id: str) -> None:
         """Destroy a sandbox. Idempotent: destroying a missing sandbox succeeds."""
         try:
@@ -171,12 +189,18 @@ class AsyncSandboxdClient:
         labels: Mapping[str, str] | None = None,
         idempotency_key: str | None = None,
         heartbeat: bool = True,
+        from_snapshot: str | None = None,
     ) -> AsyncIterator[SandboxInfo]:
         """Create a sandbox for the duration of an `async with` block; always destroyed.
         With `heartbeat` (the default) a background task renews its lease; see
         `SandboxdClient.sandbox`."""
         info = await self.create(
-            image, limits=limits, ttl_s=ttl_s, labels=labels, idempotency_key=idempotency_key
+            image,
+            limits=limits,
+            ttl_s=ttl_s,
+            labels=labels,
+            idempotency_key=idempotency_key,
+            from_snapshot=from_snapshot,
         )
         beat: asyncio.Task[None] | None = None
         try:

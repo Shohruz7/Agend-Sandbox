@@ -188,6 +188,16 @@ pub struct Config {
     #[arg(long, env = "ASBX_LOCK_DIR", default_value = "/tmp/asbx")]
     pub lock_dir: std::path::PathBuf,
 
+    /// Snapshot store directory (ADR 0005), created 0700. Default
+    /// `/tmp/asbx/snapshots/<instance>`: each daemon needs its own store.
+    #[arg(long, env = "ASBX_SNAPSHOT_DIR")]
+    pub snapshot_dir: Option<std::path::PathBuf>,
+
+    /// Cap on the snapshot store's total (compressed) size. A snapshot past it gets
+    /// `capacity`; the orchestrator deletes snapshots it no longer needs.
+    #[arg(long, env = "ASBX_MAX_SNAPSHOT_STORE_MB", default_value_t = 10240)]
+    pub max_snapshot_store_mb: u64,
+
     /// Warm pool, repeatable: `image=<img>,target=N,max=M[,cpus=..,mem_mb=..,pids=..,disk_mb=..]`.
     /// In `ASBX_POOLS`, separate pools with `;`.
     #[arg(long = "pool", env = "ASBX_POOLS", value_delimiter = ';')]
@@ -216,12 +226,20 @@ impl Default for Config {
         cfg.capacity_mem_mb = 32768;
         cfg.reaper_interval_ms = 2000;
         cfg.lock_dir = "/tmp/asbx".into();
+        cfg.snapshot_dir = None;
         cfg.pools = Vec::new();
         cfg
     }
 }
 
 impl Config {
+    /// Where this daemon keeps snapshots.
+    pub fn snapshot_dir(&self) -> std::path::PathBuf {
+        self.snapshot_dir
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/asbx/snapshots").join(&self.instance))
+    }
+
     /// Cross-field checks that clap can't express.
     pub fn validate(&self) -> Result<(), String> {
         if matches!(self.listen, Listen::Tcp(_)) && self.token.as_deref().unwrap_or("").len() < 16 {

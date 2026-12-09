@@ -14,6 +14,7 @@ import pytest
 from agentsandbox.client import (
     AsyncSandboxdClient,
     BackendError,
+    Capacity,
     ImageNotFound,
     InvalidPath,
     Limits,
@@ -452,6 +453,54 @@ def test_sync_unexpected_heartbeat_error_stops_the_thread() -> None:
             time.sleep(1.1)
     assert leases == 2, "stopped after the unexpected error instead of looping"
     assert rec.requests[-1].method == "DELETE"
+
+
+SNAP = {"snapshot_id": "a" * 64, "size_bytes": 10, "tar_bytes": 30}
+
+
+def _snapshot_routes() -> dict[tuple[str, str], httpx.Response]:
+    # Fresh responses per client: one httpx.Response can't serve a sync and an async client.
+    return {
+        ("POST", f"/v1/sandboxes/{SB}/snapshot"): httpx.Response(201, json=SNAP),
+        ("POST", "/v1/sandboxes"): httpx.Response(201, json=CREATED),
+        ("DELETE", f"/v1/snapshots/{'a' * 64}"): httpx.Response(204),
+    }
+
+
+def test_snapshot_restore_and_delete() -> None:
+    rec = Recorder(_snapshot_routes())
+    with client(rec) as c:
+        snap = c.snapshot(SB)
+        assert (snap.snapshot_id, snap.size_bytes, snap.tar_bytes) == ("a" * 64, 10, 30)
+        c.create("img", from_snapshot=snap.snapshot_id)
+        c.delete_snapshot(snap.snapshot_id)
+    create = next(r for r in rec.requests if r.url.path == "/v1/sandboxes")
+    assert json.loads(create.content)["from_snapshot"] == "a" * 64
+    snap_req = rec.requests[0]
+    assert snap_req.extensions["timeout"]["read"] >= 600, "a snapshot may take minutes"
+
+    async def run() -> None:
+        async with AsyncSandboxdClient(
+            transport=httpx.MockTransport(Recorder(_snapshot_routes()))
+        ) as ac:
+            assert (await ac.snapshot(SB)).snapshot_id == "a" * 64
+            await ac.create("img", from_snapshot="a" * 64)
+            await ac.delete_snapshot("a" * 64)
+
+    asyncio.run(run())
+
+
+def test_snapshot_store_full_is_capacity() -> None:
+    rec = Recorder({("POST", f"/v1/sandboxes/{SB}/snapshot"): err(503, "capacity")})
+    with client(rec) as c, pytest.raises(Capacity):
+        c.snapshot(SB)
+
+
+def test_create_without_from_snapshot_omits_it() -> None:
+    rec = Recorder({("POST", "/v1/sandboxes"): httpx.Response(201, json=CREATED)})
+    with client(rec) as c:
+        c.create("img")
+    assert "from_snapshot" not in json.loads(rec.requests[0].content)
 
 
 def test_pool_stats_returns_the_daemon_report() -> None:

@@ -30,6 +30,9 @@ pub struct CreateRequest {
     pub ttl_s: Option<u64>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// Restore this snapshot into the new sandbox's workspace before returning (ADR 0005).
+    #[serde(default)]
+    pub from_snapshot: Option<String>,
 }
 
 impl CreateRequest {
@@ -242,7 +245,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_rejected() {
-        assert!(create(json!({"image": "x", "from_snapshot": "abc"})).is_err());
+        assert!(create(json!({"image": "x", "from_image": "abc"})).is_err());
+        // from_snapshot is part of the API since M3 (ADR 0005); its id is checked on create.
+        assert!(create(json!({"image": "x", "from_snapshot": "abc"})).is_ok());
         assert!(create(json!({"image": "x", "limits": {"gpus": 1}})).is_err());
     }
 

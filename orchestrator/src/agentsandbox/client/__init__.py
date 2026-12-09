@@ -29,6 +29,7 @@ from agentsandbox.client.types import (
     Limits,
     SandboxInfo,
     SandboxStats,
+    Snapshot,
 )
 
 __all__ = [
@@ -48,6 +49,7 @@ __all__ = [
     "ProtocolError",
     "SandboxInfo",
     "SandboxStats",
+    "Snapshot",
     "SandboxdClient",
     "SandboxdError",
     "TransportError",

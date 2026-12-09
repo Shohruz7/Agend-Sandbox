@@ -49,8 +49,11 @@ def create_body(
     limits: Limits | None,
     ttl_s: int | None,
     labels: Mapping[str, str] | None,
+    from_snapshot: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"image": image, "network": "none"}
+    if from_snapshot is not None:
+        body["from_snapshot"] = from_snapshot
     if limits is not None:
         body["limits"] = limits.to_json()
     if ttl_s is not None:
@@ -99,6 +102,14 @@ def new_idempotency_key() -> str:
 def sandbox_path(sandbox_id: str, suffix: str = "") -> str:
     """URL path for a sandbox; the id is percent-encoded so it can't alter the route."""
     return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
+
+
+def snapshot_path(snapshot_id: str) -> str:
+    return f"/v1/snapshots/{quote(snapshot_id, safe='')}"
+
+
+# A snapshot streams the whole workspace through tar; allow it more than a normal call.
+SNAPSHOT_HTTP_TIMEOUT_S = 600.0
 
 
 def lease_body(ttl_s: int | None) -> dict[str, int]:

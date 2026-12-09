@@ -301,6 +301,8 @@ impl Drop for Harness {
         let docker = self.docker.clone();
         let label = self.test_label.clone();
         let instance = self.state.cfg.instance.clone();
+        // Each test instance has its own snapshot store directory.
+        let _ = std::fs::remove_dir_all(self.state.cfg.snapshot_dir());
         let _ = std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()

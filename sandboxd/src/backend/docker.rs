@@ -20,7 +20,7 @@ use bollard::Docker;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::OnceCell;
+use tokio::sync::{mpsc, OnceCell};
 use tokio::time::Instant;
 
 use super::{
@@ -123,10 +123,19 @@ const DRAIN_AFTER_KILL: Duration = Duration::from_millis(500);
 const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Name suffix of the never-started container that prepares a workspace volume (ADR 0005).
 const INIT_SUFFIX: &str = "-init";
+/// A snapshot capture or restore taking longer than this fails (large workspaces stream at
+/// disk speed; this only stops a stuck one).
+const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
 /// Name prefix of the 1 MiB volume the startup quota check creates and removes.
 const QUOTA_CHECK_PREFIX: &str = "asbx-quota-check-";
 
 type OutputStream = Pin<Box<dyn Stream<Item = std::result::Result<LogOutput, DockerError>> + Send>>;
+
+/// What an exec reads on stdin.
+enum Stdin {
+    Bytes(Bytes),
+    Stream(mpsc::Receiver<Bytes>),
+}
 
 /// A started exec: its id, output stream, and the task feeding stdin (if any).
 struct RunningExec {
@@ -589,6 +598,16 @@ impl DockerBackend {
         env: Vec<String>,
         stdin: Option<Bytes>,
     ) -> Result<RunningExec> {
+        self.start_with(id, cmd, env, stdin.map(Stdin::Bytes)).await
+    }
+
+    async fn start_with(
+        &self,
+        id: &str,
+        cmd: Vec<String>,
+        env: Vec<String>,
+        stdin: Option<Stdin>,
+    ) -> Result<RunningExec> {
         let opts = CreateExecOptions::<String> {
             attach_stdin: Some(stdin.is_some()),
             attach_stdout: Some(true),
@@ -624,9 +643,18 @@ impl DockerBackend {
             return Err(Error::Backend("exec started detached".into()));
         };
         let (stdin_task, input) = match stdin {
-            Some(data) => {
+            Some(Stdin::Bytes(data)) => {
                 let task = tokio::spawn(async move {
                     input.write_all(&data).await?;
+                    input.shutdown().await
+                });
+                (Some(task), None)
+            }
+            Some(Stdin::Stream(mut rx)) => {
+                let task = tokio::spawn(async move {
+                    while let Some(chunk) = rx.recv().await {
+                        input.write_all(&chunk).await?;
+                    }
                     input.shutdown().await
                 });
                 (Some(task), None)
@@ -1098,6 +1126,124 @@ impl DockerBackend {
         }
     }
 
+    async fn capture_impl(&self, id: &str, sink: mpsc::Sender<Bytes>) -> Result<()> {
+        // pax keeps nanosecond mtimes (the default GNU format rounds to seconds). Its headers
+        // are made deterministic (no atime/ctime, no PID in header names), so the same files
+        // always give the same tar, and so the same snapshot id.
+        let cmd = [
+            "tar",
+            "-c",
+            "--format=posix",
+            "--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime",
+            "--sort=name",
+            "--numeric-owner",
+            "-f",
+            "-",
+            "-C",
+            WORKSPACE,
+            ".",
+        ];
+        let mut run = self
+            .start(id, cmd.map(String::from).to_vec(), Vec::new(), None)
+            .await?;
+        let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+        let mut stderr = Vec::new();
+        loop {
+            let next = tokio::time::timeout_at(deadline, run.output.next()).await;
+            match next {
+                Err(_) => return Err(Error::Backend("snapshot: tar timed out".into())),
+                Ok(None) => break,
+                Ok(Some(Err(e))) => return Err(Error::Backend(format!("snapshot: {e}"))),
+                Ok(Some(Ok(LogOutput::StdOut { message }))) => {
+                    if sink.send(message).await.is_err() {
+                        // The store stopped reading (e.g. full); it reports why.
+                        return Err(Error::Backend("snapshot: store stopped reading".into()));
+                    }
+                }
+                Ok(Some(Ok(LogOutput::StdErr { message }))) => {
+                    let room = 4096usize.saturating_sub(stderr.len());
+                    stderr.extend_from_slice(&message[..message.len().min(room)]);
+                }
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+        match self.exit_code(&run.exec_id).await {
+            Some(0) => Ok(()),
+            code => Err(Error::Backend(format!(
+                "snapshot: tar exited {code:?}: {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ))),
+        }
+    }
+
+    async fn restore_impl(&self, id: &str, source: mpsc::Receiver<Bytes>) -> Result<()> {
+        // -p: keep the archive's modes exactly (a non-root tar applies the umask otherwise).
+        // --no-same-owner: everything belongs to the sandbox user. GNU tar refuses `..`
+        // members and delays symlinks that point outside, so it never writes through them.
+        let cmd = [
+            "tar",
+            "-x",
+            "-p",
+            "--no-same-owner",
+            "-f",
+            "-",
+            "-C",
+            WORKSPACE,
+        ];
+        let mut run = self
+            .start_with(
+                id,
+                cmd.map(String::from).to_vec(),
+                Vec::new(),
+                Some(Stdin::Stream(source)),
+            )
+            .await?;
+        let mut stderr = Vec::new();
+        let finished = pump(
+            &mut run.output,
+            Instant::now() + SNAPSHOT_TIMEOUT,
+            |is_err, b| {
+                if is_err {
+                    let room = 4096usize.saturating_sub(stderr.len());
+                    stderr.extend_from_slice(&b[..b.len().min(room)]);
+                }
+            },
+        )
+        .await?;
+        if !finished {
+            return Err(Error::Backend("restore: tar timed out".into()));
+        }
+        let stdin_ok = match run.stdin_task.take() {
+            Some(task) => matches!(task.await, Ok(Ok(()))),
+            None => true,
+        };
+        let code = self.exit_code(&run.exec_id).await;
+        let stderr = String::from_utf8_lossy(&stderr);
+        match code {
+            Some(0) if stdin_ok => Ok(()),
+            // ENOSPC/EDQUOT under runc; a short write ("Wrote only N of M bytes") under gVisor.
+            _ if [
+                "No space left on device",
+                "Disk quota exceeded",
+                "Wrote only",
+            ]
+            .iter()
+            .any(|m| stderr.contains(m)) =>
+            {
+                Err(Error::LimitExceeded(
+                    "the snapshot doesn't fit in this sandbox's disk_mb".into(),
+                ))
+            }
+            Some(0) => Err(Error::Backend(
+                "restore: the archive was not fully delivered".into(),
+            )),
+            code => Err(Error::Backend(format!(
+                "restore: tar exited {code:?}: {}",
+                stderr.trim()
+            ))),
+        }
+    }
+
     async fn write_file_impl(&self, id: &str, rel: &str, data: Bytes) -> Result<()> {
         let cmd = vec![
             "sh".into(),
@@ -1264,6 +1410,20 @@ impl Backend for DockerBackend {
         Box::pin(async move {
             ensure_id(id)?;
             self.write_file_impl(id, rel, data).await
+        })
+    }
+
+    fn capture<'a>(&'a self, id: &'a str, sink: mpsc::Sender<Bytes>) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            ensure_id(id)?;
+            self.capture_impl(id, sink).await
+        })
+    }
+
+    fn restore<'a>(&'a self, id: &'a str, source: mpsc::Receiver<Bytes>) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            ensure_id(id)?;
+            self.restore_impl(id, source).await
         })
     }
 

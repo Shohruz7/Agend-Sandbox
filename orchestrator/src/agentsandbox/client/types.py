@@ -85,6 +85,25 @@ class ExecResult:
 
 
 @dataclass(frozen=True)
+class Snapshot:
+    """A stored workspace snapshot. The id is the sha256 of its tar: the same files give
+    the same id. `size_bytes` is the stored (compressed) size."""
+
+    snapshot_id: str
+    size_bytes: int
+    tar_bytes: int
+
+    @classmethod
+    def from_json(cls, data: object) -> Snapshot:
+        d = _obj(data)
+        return cls(
+            snapshot_id=_str(d, "snapshot_id"),
+            size_bytes=_int(d, "size_bytes"),
+            tar_bytes=_int(d, "tar_bytes"),
+        )
+
+
+@dataclass(frozen=True)
 class Lease:
     """A renewed lease: the sandbox lives until `expires_at` (unix seconds) unless renewed."""
 

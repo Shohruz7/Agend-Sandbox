@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 use bytes::Bytes;
 use serde::Serialize;
@@ -125,6 +126,12 @@ pub trait Backend: Send + Sync + 'static {
     /// reconciliation, ADR 0011). Tries all of them, even if some fail. Never touches
     /// sandboxes of other instances or containers sandboxd didn't create.
     fn reconcile(&self) -> BoxFut<'_, Reconciled>;
+    /// Stream the workspace out as a tar (ADR 0005: `tar -c` inside the sandbox) into `sink`.
+    /// Ok only if the whole archive was produced; stops early if `sink` is closed.
+    fn capture<'a>(&'a self, id: &'a str, sink: mpsc::Sender<Bytes>) -> BoxFut<'a, ()>;
+    /// Extract the tar streamed from `source` into the workspace (`tar -x` inside the
+    /// sandbox, as the sandbox user). The archive is never parsed on the host.
+    fn restore<'a>(&'a self, id: &'a str, source: mpsc::Receiver<Bytes>) -> BoxFut<'a, ()>;
 }
 
 #[cfg(test)]
