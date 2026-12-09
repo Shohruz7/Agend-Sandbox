@@ -68,10 +68,11 @@ s=$(stat -c %s -- "$p") || exit 6
 exec cat -- "$p""#;
 
 /// `sh -c WRITE_SCRIPT sh <rel>` with the content on stdin: resolve, confine, create parents,
-/// then write.
+/// then write. Anything that exists and isn't a regular file (directory, FIFO, device) is
+/// refused, so a FIFO can't stall the write.
 pub const WRITE_SCRIPT: &str = r#"p=$(realpath -m -- "/workspace/$1") || exit 3
 case "$p" in /workspace/*) ;; *) exit 4 ;; esac
-[ -d "$p" ] && exit 6
+if [ -e "$p" ] && [ ! -f "$p" ]; then exit 6; fi
 mkdir -p -- "$(dirname -- "$p")" || exit 8
 exec cat > "$p""#;
 

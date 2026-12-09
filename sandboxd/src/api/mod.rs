@@ -141,12 +141,19 @@ async fn create(
         }
         None => None,
     };
-    let backend = st.backend.clone();
-    let make = move || detached(async move { backend.create(spec).await });
-    let info = match key {
-        Some(k) => st.idempotency.get_or_create(&k, &req, make).await?,
-        None => make().await?,
-    };
+    // The whole create, including the idempotency bookkeeping, runs detached: if the client
+    // times out and hyper drops this handler, the result still lands in the cache, so the
+    // retry with the same key gets this sandbox instead of creating (and leaking) another.
+    let shared = st.clone();
+    let info = detached(async move {
+        let backend = shared.backend.clone();
+        let make = move || async move { backend.create(spec).await };
+        match key {
+            Some(k) => shared.idempotency.get_or_create(&k, &req, make).await,
+            None => make().await,
+        }
+    })
+    .await?;
     if st.backend.runtime().isolated() {
         tracing::info!(id = %info.id, start_ms = info.start_ms, runtime = info.runtime, "sandbox created");
     } else {
@@ -207,8 +214,9 @@ async fn destroy(
 ) -> Result<StatusCode> {
     let id = path_id(id)?;
     let backend = st.backend.clone();
+    let log_id = id.clone();
     detached(async move { backend.destroy(&id).await }).await?;
-    tracing::info!("sandbox destroyed");
+    tracing::info!(id = %log_id, "sandbox destroyed");
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -226,6 +234,8 @@ mod tests {
     struct FakeBackend {
         created: Mutex<Vec<SandboxSpec>>,
         files: Mutex<std::collections::HashMap<String, Bytes>>,
+        /// Simulated create latency (slow image, gVisor).
+        create_delay: std::time::Duration,
     }
 
     impl Backend for FakeBackend {
@@ -237,6 +247,7 @@ mod tests {
         }
         fn create(&self, spec: SandboxSpec) -> BoxFut<'_, SandboxInfo> {
             Box::pin(async move {
+                tokio::time::sleep(self.create_delay).await;
                 let mut c = self.created.lock().expect("lock");
                 c.push(spec);
                 Ok(SandboxInfo {
@@ -347,6 +358,36 @@ mod tests {
         let (_, b) = call(&app, mk()).await;
         assert_eq!(a, b);
         assert_eq!(fake.created.lock().expect("lock").len(), 1);
+    }
+
+    #[tokio::test]
+    async fn idempotent_retry_after_client_timeout_reuses_the_sandbox() {
+        // Regression: the first request is dropped mid-create (client timeout). The create
+        // must still complete and be remembered, so the retry gets the same sandbox.
+        let fake = Arc::new(FakeBackend {
+            create_delay: std::time::Duration::from_millis(300),
+            ..FakeBackend::default()
+        });
+        let st = Arc::new(AppState::new(fake.clone(), Arc::new(Config::default())));
+        let app = router(st);
+        let mk = || {
+            axum::http::Request::post("/v1/sandboxes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("Idempotency-Key", "slow-1")
+                .body(Body::from(json!({"image": "img"}).to_string()))
+                .expect("request")
+        };
+        let dropped = tokio::time::timeout(
+            std::time::Duration::from_millis(50),
+            app.clone().oneshot(mk()),
+        )
+        .await;
+        assert!(dropped.is_err(), "first request should have been cut off");
+        let (s, body) = call(&app, mk()).await;
+        assert_eq!(s, StatusCode::CREATED);
+        let v: Value = serde_json::from_slice(&body).expect("json");
+        assert_eq!(v["id"], format!("asbx-{:032x}", 1));
+        assert_eq!(fake.created.lock().expect("lock").len(), 1, "created twice");
     }
 
     #[tokio::test]

@@ -35,8 +35,6 @@ tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 uuid = { version = "1.29.3", features = ["v4"] }
 
 [dev-dependencies]
-# read response bodies in router tests
-http-body-util = "0.1.5"
 # temporary socket dirs in tests
 tempfile = "3.27.0"
 # Router::oneshot in tests (no network needed)

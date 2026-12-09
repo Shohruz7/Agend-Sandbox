@@ -302,3 +302,35 @@ async fn docker_unreachable_is_backend_error() {
     assert_eq!(v["docker"], "unreachable");
     h.assert_no_leaks().await;
 }
+
+#[tokio::test]
+async fn sandbox_survives_stray_signals_and_is_removed_if_killed() {
+    let Some(h) = docker_or_skip!() else { return };
+    let id = h.create(json!({})).await;
+
+    // Things agent code does by accident: kill every sleep, signal PID 1.
+    h.run(
+        &id,
+        &["sh", "-c", "pkill sleep; kill 1; kill -TERM -1; true"],
+    )
+    .await;
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+    let v = h.run(&id, &["echo", "still here"]).await;
+    assert_eq!(v["stdout"], "still here\n");
+
+    // Deliberately killing the keeper stops the container. sandboxd then reports not_found
+    // and removes the stopped container, so nothing lingers.
+    h.run(&id, &["sh", "-c", "kill -9 $(cat /proc/1/task/1/children)"])
+        .await;
+    let mut gone = false;
+    for _ in 0..50 {
+        let (s, _) = h.exec(&id, json!({"cmd": ["true"]})).await;
+        if s == StatusCode::NOT_FOUND {
+            gone = true;
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert!(gone, "exec on a stopped sandbox must be not_found");
+    h.assert_no_leaks().await;
+}

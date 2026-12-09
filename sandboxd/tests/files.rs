@@ -83,6 +83,16 @@ async fn missing_files_and_directories() {
         (StatusCode::BAD_REQUEST, "invalid_path".into())
     );
 
+    // A FIFO is refused immediately instead of blocking the write.
+    h.run(&id, &["mkfifo", "pipe"]).await;
+    let t0 = std::time::Instant::now();
+    let (s, b) = h.put_file(&id, "pipe", "x").await;
+    assert_eq!(
+        (s, code(&b)),
+        (StatusCode::BAD_REQUEST, "invalid_path".into())
+    );
+    assert!(t0.elapsed() < std::time::Duration::from_secs(5));
+
     // Parent is a file, so parents can't be created.
     h.put_file(&id, "plain", "x").await;
     let (s, b) = h.put_file(&id, "plain/child.txt", "x").await;

@@ -14,6 +14,11 @@ use crate::error::{Error, Result};
 /// Mount point of the writable workspace inside every sandbox.
 pub const WORKSPACE: &str = "/workspace";
 
+/// Small private tmpfs for sandboxd's exec bookkeeping (pidfiles, OOM markers), separate
+/// from `/tmp` so sandbox code filling `/tmp` can't break the timeout kill.
+pub const CONTROL_DIR: &str = "/run/asbx";
+const CONTROL_DIR_SIZE: &str = "1m";
+
 /// Limits as a create request may send them; missing fields take the configured defaults.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -111,6 +116,10 @@ pub fn host_config(l: &Limits, cfg: &Config) -> HostConfig {
                 "rw,nosuid,nodev,size={}m,uid={uid},gid={gid},mode=1777",
                 cfg.tmp_mb
             ),
+        ),
+        (
+            CONTROL_DIR.to_string(),
+            format!("rw,nosuid,nodev,noexec,size={CONTROL_DIR_SIZE},uid={uid},gid={gid},mode=0700"),
         ),
     ]);
     HostConfig {
@@ -255,13 +264,15 @@ mod tests {
     fn workspace_and_tmp_are_capped_tmpfs_owned_by_sandbox_user() {
         let hc = host_config(&limits(), &Config::default());
         let tmpfs = hc.tmpfs.expect("tmpfs");
-        assert_eq!(tmpfs.len(), 2);
+        assert_eq!(tmpfs.len(), 3);
         let ws = &tmpfs[WORKSPACE];
         assert!(ws.contains("size=256m"), "{ws}");
         assert!(ws.contains("uid=1000") && ws.contains("gid=1000"), "{ws}");
         assert!(ws.contains("nosuid"), "{ws}");
         let tmp = &tmpfs["/tmp"];
         assert!(tmp.contains("size=256m") && tmp.contains("nosuid") && tmp.contains("nodev"));
+        let ctl = &tmpfs[CONTROL_DIR];
+        assert!(ctl.contains("size=1m") && ctl.contains("noexec") && ctl.contains("mode=0700"));
     }
 
     #[test]

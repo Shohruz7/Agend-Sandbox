@@ -1,17 +1,16 @@
 //! Docker backend via bollard (ADR 0001, 0002). Runtime is `runc` or `runsc` from config.
 //!
-//! Docker is the source of truth for which sandboxes exist: the only in-memory state is the
-//! last seen OOM-kill counter per sandbox.
+//! Docker is the source of truth for which sandboxes exist: this backend keeps no state.
 
 use std::collections::{BTreeMap, HashMap};
 use std::pin::Pin;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
-use bollard::models::ContainerCreateBody;
+use bollard::models::{ContainerCreateBody, ContainerUpdateBody};
 use bollard::query_parameters::{CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder};
 use bollard::Docker;
 use bytes::Bytes;
@@ -25,7 +24,7 @@ use super::{
 };
 use crate::config::{Config, Runtime};
 use crate::error::{Error, Result};
-use crate::limits::{host_config, WORKSPACE};
+use crate::limits::{host_config, CONTROL_DIR, WORKSPACE};
 use crate::output::HeadTailBuffer;
 use crate::paths::{self, exit};
 use crate::MANAGED_LABEL;
@@ -38,23 +37,57 @@ use crate::MANAGED_LABEL;
 /// caller is already a group leader it forks, and `setsid -w` then misreports signal deaths
 /// (an OOM kill would not show up as 137). `wait` reports `128+signal` correctly. Background
 /// jobs get /dev/null as stdin, so stdin is passed through fd 3.
+///
+/// OOM attribution is per exec: the wrapper reads the cgroup's `oom_kill` counter (shell
+/// builtins only) before starting the command and again if it died with 137, and leaves a
+/// `<pidfile>.oom` marker when the counter went up in between.
+///
+/// The pidfile lives on its own small tmpfs (`CONTROL_DIR`), so a full `/tmp` can't break
+/// the timeout kill.
 const EXEC_WRAPPER: &str = r#"p=$1; c=$2; shift 2
 cd -- "$c" || exit 126
-mkdir -p /tmp/.asbx || exit 125
+f=/sys/fs/cgroup/memory.events
+[ -r "$f" ] || f=/sys/fs/cgroup/memory/memory.oom_control
+b=
+if [ -r "$f" ]; then while read -r k v; do [ "$k" = oom_kill ] && b=$v; done < "$f"; fi
 exec 3<&0
 setsid sh -c 'echo $$ > "$0"; exec "$@"' "$p" "$@" 0<&3 3<&- &
 exec 3<&-
 wait $!
 rc=$?
 rm -f -- "$p"
+if [ "$rc" = 137 ] && [ -n "$b" ]; then
+  a=
+  while read -r k v; do [ "$k" = oom_kill ] && a=$v; done < "$f"
+  if [ -n "$a" ] && [ "$a" -gt "$b" ]; then echo oom > "$p.oom"; fi
+fi
 exit $rc"#;
 
-/// Kills the process group recorded in the pidfile (`$0`).
-const KILL_GROUP: &str = r#"pg=$(cat -- "$0" 2>/dev/null) && [ -n "$pg" ] && kill -9 -"$pg""#;
+/// Kills the process group recorded in the pidfile (`$0`) and keeps killing until the
+/// group is empty (a fork bomb can fork while the first kill is delivered). Builtins only,
+/// apart from the exec itself, so it works with almost no free pids.
+/// Exit 0: group dead or already gone. 3: no pidfile (not started yet or already done).
+/// 4: group still alive after 100 rounds.
+const KILL_GROUP: &str = r#"[ -f "$0" ] || exit 3
+read -r pg < "$0" || exit 3
+[ -n "$pg" ] || exit 3
+kill -9 -"$pg" 2>/dev/null || exit 0
+i=0
+while kill -9 -"$pg" 2>/dev/null; do i=$((i+1)); [ "$i" -lt 100 ] || exit 4; done
+exit 0"#;
 
-/// Prints the cgroup's OOM-kill counter (cgroup v2, falling back to v1).
-const OOM_EVENTS: &str =
-    "cat /sys/fs/cgroup/memory.events 2>/dev/null || cat /sys/fs/cgroup/memory/memory.oom_control";
+/// Prints `oom` and removes the marker if the wrapper recorded an OOM kill for this exec.
+const TAKE_OOM_MARKER: &str = r#"[ -f "$0.oom" ] || exit 1
+rm -f -- "$0.oom"
+echo oom"#;
+
+/// Entrypoint of every sandbox: an idle keeper that ignores the signals sandbox code is most
+/// likely to send by accident (`pkill sleep`, `kill 1` forwarded by docker-init) and restarts
+/// its `sleep` if that's killed. Ignored dispositions are inherited by `sleep`.
+const KEEPER: &str = "trap '' HUP INT TERM QUIT USR1 USR2; while :; do sleep 2147483647; done";
+
+/// Extra pids granted for a moment when the timeout kill can't start (fork bomb).
+const PIDS_HEADROOM: i64 = 32;
 
 /// After a timeout kill, how long to keep collecting trailing output.
 const DRAIN_AFTER_KILL: Duration = Duration::from_millis(500);
@@ -67,7 +100,7 @@ type OutputStream = Pin<Box<dyn Stream<Item = std::result::Result<LogOutput, Doc
 struct RunningExec {
     exec_id: String,
     output: OutputStream,
-    stdin_task: Option<tokio::task::JoinHandle<()>>,
+    stdin_task: Option<tokio::task::JoinHandle<std::io::Result<()>>>,
     // Held so the hijacked connection's write half stays open when there is no stdin.
     _input: Option<Pin<Box<dyn tokio::io::AsyncWrite + Send>>>,
 }
@@ -86,12 +119,22 @@ struct HelperOutput {
     stdout: Vec<u8>,
     stdout_overflow: bool,
     stderr: Vec<u8>,
+    /// Whether all of stdin (if any) was delivered.
+    stdin_ok: bool,
+}
+
+/// Outcome of the timeout kill.
+#[derive(Debug, PartialEq, Eq)]
+enum KillOutcome {
+    Killed,
+    /// No pidfile: the command already finished (or never started).
+    NotRunning,
+    Failed(String),
 }
 
 pub struct DockerBackend {
     docker: Docker,
     cfg: Arc<Config>,
-    oom_seen: Mutex<HashMap<String, u64>>,
 }
 
 impl DockerBackend {
@@ -103,11 +146,7 @@ impl DockerBackend {
             None => Docker::connect_with_defaults(),
         }
         .map_err(|e| Error::Backend(format!("cannot build docker client: {e}")))?;
-        Ok(Self {
-            docker,
-            cfg,
-            oom_seen: Mutex::new(HashMap::new()),
-        })
+        Ok(Self { docker, cfg })
     }
 
     /// The underlying client (tests use it to inspect containers directly).
@@ -147,10 +186,10 @@ impl DockerBackend {
             image: Some(spec.image.clone()),
             user: Some(self.user()),
             hostname: Some("sandbox".into()),
-            // Bypass the image's entrypoint: PID 1 is docker-init, then an idle sleep.
-            entrypoint: Some(vec!["sleep".into()]),
-            cmd: Some(vec!["infinity".into()]),
-            // Only fixed values: the host environment never enters a sandbox.
+            // Bypass the image's entrypoint: PID 1 is docker-init, then the idle keeper.
+            entrypoint: Some(vec!["sh".into()]),
+            cmd: Some(vec!["-c".into(), KEEPER.into()]),
+            // The image's own ENV plus these; the host environment never enters a sandbox.
             env: Some(vec!["HOME=/tmp".into(), "LANG=C.UTF-8".into()]),
             working_dir: Some(WORKSPACE.into()),
             labels: Some(labels),
@@ -205,6 +244,19 @@ impl DockerBackend {
         }
     }
 
+    /// Map an exec-setup error. A sandbox that exists but isn't running (its keeper was
+    /// killed from inside) is removed here, so it can't linger as a stopped, labelled
+    /// container after the orchestrator treats `not_found` as "gone".
+    async fn exec_setup_error(&self, e: DockerError, id: &str) -> Error {
+        let err = map_exec_err(e, id);
+        if matches!(err, Error::NotFound(_)) {
+            if let Err(rm) = self.remove(id).await {
+                tracing::warn!(%id, error = %rm, "could not remove stopped sandbox");
+            }
+        }
+        err
+    }
+
     /// Create and start an attached exec in sandbox `id`.
     async fn start(
         &self,
@@ -225,12 +277,11 @@ impl DockerBackend {
             privileged: Some(false),
             ..Default::default()
         };
-        let created = self
-            .docker
-            .create_exec(id, opts)
-            .await
-            .map_err(|e| map_exec_err(e, id))?;
-        let started = self
+        let created = match self.docker.create_exec(id, opts).await {
+            Ok(c) => c,
+            Err(e) => return Err(self.exec_setup_error(e, id).await),
+        };
+        let started = match self
             .docker
             .start_exec(
                 &created.id,
@@ -241,16 +292,18 @@ impl DockerBackend {
                 }),
             )
             .await
-            .map_err(|e| map_exec_err(e, id))?;
+        {
+            Ok(s) => s,
+            Err(e) => return Err(self.exec_setup_error(e, id).await),
+        };
         let StartExecResults::Attached { output, mut input } = started else {
             return Err(Error::Backend("exec started detached".into()));
         };
         let (stdin_task, input) = match stdin {
             Some(data) => {
                 let task = tokio::spawn(async move {
-                    // Errors here mean the process exited without reading all of stdin.
-                    let _ = input.write_all(&data).await;
-                    let _ = input.shutdown().await;
+                    input.write_all(&data).await?;
+                    input.shutdown().await
                 });
                 (Some(task), None)
             }
@@ -302,28 +355,39 @@ impl DockerBackend {
                 "helper command in sandbox {id} timed out"
             )));
         }
+        let stdin_ok = match run.stdin_task.take() {
+            Some(task) => matches!(task.await, Ok(Ok(()))),
+            None => true,
+        };
         Ok(HelperOutput {
             exit_code: self.exit_code(&run.exec_id).await,
             stdout,
             stdout_overflow,
             stderr,
+            stdin_ok,
         })
     }
 
+    /// Exit code of a finished exec. Docker can close the output stream a moment before it
+    /// records the exit, so poll briefly while it still says "running".
     async fn exit_code(&self, exec_id: &str) -> Option<i64> {
-        match self.docker.inspect_exec(exec_id).await {
-            Ok(i) if i.running != Some(true) => i.exit_code,
-            Ok(_) => None,
-            Err(e) => {
-                tracing::warn!(exec_id, error = %e, "inspect exec failed");
-                None
+        for attempt in 0..10 {
+            match self.docker.inspect_exec(exec_id).await {
+                Ok(i) if i.running != Some(true) => return i.exit_code,
+                Ok(_) if attempt < 9 => tokio::time::sleep(Duration::from_millis(20)).await,
+                Ok(_) => return None,
+                Err(e) => {
+                    tracing::warn!(exec_id, error = %e, "inspect exec failed");
+                    return None;
+                }
             }
         }
+        None
     }
 
     async fn exec_impl(&self, id: &str, spec: ExecSpec) -> Result<ExecResult> {
         let t0 = Instant::now();
-        let pidfile = format!("/tmp/.asbx/{}.pid", uuid::Uuid::new_v4().simple());
+        let pidfile = format!("{CONTROL_DIR}/{}.pid", uuid::Uuid::new_v4().simple());
         let cwd = if spec.cwd.is_empty() {
             WORKSPACE.to_string()
         } else {
@@ -351,12 +415,27 @@ impl DockerBackend {
                 out.push(b)
             }
         };
-        let finished = pump(&mut run.output, deadline, &mut sink).await?;
+        let finished = match pump(&mut run.output, deadline, &mut sink).await {
+            Ok(f) => f,
+            Err(e) => {
+                // We lost the output stream, not the process: stop it before reporting, so
+                // a retried step never races a still-running copy of itself.
+                if let KillOutcome::Failed(why) = self.kill_group(id, &pidfile).await {
+                    tracing::error!(%id, %why, "could not stop command after stream error");
+                }
+                return Err(e);
+            }
+        };
 
         let mut killed = None;
         if !finished {
             killed = Some(Killed::Timeout);
-            self.kill_group(id, &pidfile).await;
+            if let KillOutcome::Failed(why) = self.kill_group(id, &pidfile).await {
+                tracing::error!(%id, %why, "timeout kill failed; sandbox state unknown");
+                return Err(Error::Backend(format!(
+                    "command timed out and could not be killed ({why}); destroy this sandbox"
+                )));
+            }
             // Collect whatever the dying processes still flush; errors no longer matter.
             let _ = pump(
                 &mut run.output,
@@ -366,7 +445,7 @@ impl DockerBackend {
             .await;
         }
         let exit_code = self.exit_code(&run.exec_id).await;
-        if killed.is_none() && exit_code == Some(137) && self.oom_happened(id).await {
+        if killed.is_none() && exit_code == Some(137) && self.took_oom(id, &pidfile).await {
             killed = Some(Killed::Oom);
         }
 
@@ -381,7 +460,7 @@ impl DockerBackend {
         })
     }
 
-    async fn kill_group(&self, id: &str, pidfile: &str) {
+    async fn try_kill(&self, id: &str, pidfile: &str) -> KillOutcome {
         let cmd = vec![
             "sh".into(),
             "-c".into(),
@@ -389,32 +468,67 @@ impl DockerBackend {
             pidfile.to_string(),
         ];
         match self.helper(id, cmd, None, 1024).await {
-            Ok(o) if o.exit_code == Some(0) => {}
-            Ok(o) => tracing::warn!(
-                %id,
-                exit_code = ?o.exit_code,
-                stderr = %String::from_utf8_lossy(&o.stderr),
-                "process-group kill after timeout did not succeed"
-            ),
-            Err(e) => tracing::warn!(%id, error = %e, "process-group kill after timeout failed"),
+            Ok(o) if o.exit_code == Some(0) => KillOutcome::Killed,
+            Ok(o) if o.exit_code == Some(3) => KillOutcome::NotRunning,
+            Ok(o) => KillOutcome::Failed(format!(
+                "kill exited {:?}: {}",
+                o.exit_code,
+                String::from_utf8_lossy(&o.stderr).trim()
+            )),
+            Err(e) => KillOutcome::Failed(e.to_string()),
         }
     }
 
-    /// Did the sandbox's cgroup OOM-kill something since we last looked?
-    async fn oom_happened(&self, id: &str) -> bool {
-        let cmd = vec!["sh".into(), "-c".into(), OOM_EVENTS.into()];
-        let count = match self.helper(id, cmd, None, 4096).await {
-            Ok(o) => parse_oom_kill(&String::from_utf8_lossy(&o.stdout)),
-            Err(_) => None,
+    /// Kill the exec's process group. If the kill exec itself can't start (the sandbox is out
+    /// of pids, e.g. a fork bomb), raise the pids limit by a little for the duration of the
+    /// kill, then restore it.
+    async fn kill_group(&self, id: &str, pidfile: &str) -> KillOutcome {
+        let first = self.try_kill(id, pidfile).await;
+        let KillOutcome::Failed(why) = first else {
+            return first;
         };
-        match count {
-            Some(n) => {
-                let mut seen = self.oom_seen.lock().unwrap_or_else(|p| p.into_inner());
-                let prev = seen.insert(id.to_string(), n).unwrap_or(0);
-                n > prev
-            }
-            // Counter unreadable (e.g. the container itself died): ask Docker.
-            None => self
+        tracing::warn!(%id, %why, "timeout kill failed; retrying with extra pids");
+        let limit = self
+            .docker
+            .inspect_container(id, None)
+            .await
+            .ok()
+            .and_then(|c| c.host_config)
+            .and_then(|h| h.pids_limit)
+            .filter(|l| *l > 0);
+        let Some(limit) = limit else {
+            return KillOutcome::Failed(why);
+        };
+        let set_pids = |pids: i64| ContainerUpdateBody {
+            pids_limit: Some(pids),
+            ..Default::default()
+        };
+        if let Err(e) = self
+            .docker
+            .update_container(id, set_pids(limit + PIDS_HEADROOM))
+            .await
+        {
+            return KillOutcome::Failed(format!("{why}; raising pids failed: {e}"));
+        }
+        let second = self.try_kill(id, pidfile).await;
+        if let Err(e) = self.docker.update_container(id, set_pids(limit)).await {
+            tracing::error!(%id, error = %e, "could not restore pids limit after kill");
+        }
+        second
+    }
+
+    /// Did the wrapper record an OOM kill during this exec? Falls back to Docker's
+    /// container-level flag if the sandbox can't run the check (e.g. it died).
+    async fn took_oom(&self, id: &str, pidfile: &str) -> bool {
+        let cmd = vec![
+            "sh".into(),
+            "-c".into(),
+            TAKE_OOM_MARKER.into(),
+            pidfile.to_string(),
+        ];
+        match self.helper(id, cmd, None, 64).await {
+            Ok(o) => o.exit_code == Some(0) && o.stdout.starts_with(b"oom"),
+            Err(_) => self
                 .docker
                 .inspect_container(id, None)
                 .await
@@ -454,6 +568,9 @@ impl DockerBackend {
         let max = self.cfg.max_file_bytes;
         let o = self.helper(id, cmd, Some(data), 0).await?;
         match o.exit_code {
+            Some(0) if !o.stdin_ok => Err(Error::Backend(format!(
+                "writing {rel:?}: content was not fully delivered"
+            ))),
             Some(0) => Ok(()),
             Some(code) => Err(file_error(code, rel, &o.stderr, max)),
             None => Err(Error::Backend(format!("writing {rel:?}: no exit status"))),
@@ -477,16 +594,6 @@ async fn pump(
             Ok(Some(Err(e))) => return Err(Error::Backend(format!("exec output stream: {e}"))),
         }
     }
-}
-
-fn parse_oom_kill(events: &str) -> Option<u64> {
-    events.lines().find_map(|l| {
-        let mut it = l.split_whitespace();
-        (it.next() == Some("oom_kill"))
-            .then(|| it.next())
-            .flatten()
-            .and_then(|n| n.parse().ok())
-    })
 }
 
 /// Exec on a missing or stopped container means the sandbox is gone.
@@ -576,12 +683,7 @@ impl Backend for DockerBackend {
                 // Can't be one of ours, so it's already "gone". Never touch foreign containers.
                 return Ok(());
             }
-            self.remove(id).await?;
-            self.oom_seen
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(id);
-            Ok(())
+            self.remove(id).await
         })
     }
 }
@@ -604,16 +706,6 @@ pub fn managed_filter(extra: &BTreeMap<String, String>) -> HashMap<String, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn parses_oom_kill_from_cgroup_v2_and_v1() {
-        let v2 = "low 0\nhigh 0\nmax 39\noom 1\noom_kill 3\noom_group_kill 0\n";
-        assert_eq!(parse_oom_kill(v2), Some(3));
-        let v1 = "oom_kill_disable 0\nunder_oom 0\noom_kill 2\n";
-        assert_eq!(parse_oom_kill(v1), Some(2));
-        assert_eq!(parse_oom_kill("garbage"), None);
-        assert_eq!(parse_oom_kill(""), None);
-    }
 
     #[test]
     fn file_exit_codes_map_to_stable_errors() {

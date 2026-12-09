@@ -47,7 +47,7 @@ async fn run(cfg: Config) -> Result<(), String> {
     match &cfg.listen {
         Listen::Unix(path) => {
             if let Some(dir) = path.parent() {
-                std::fs::create_dir_all(dir).map_err(|e| format!("create {dir:?}: {e}"))?;
+                secure_socket_dir(dir)?;
             }
             // Remove a stale socket from a previous run, but never a regular file.
             if let Ok(meta) = std::fs::symlink_metadata(path) {
@@ -78,6 +78,40 @@ async fn run(cfg: Config) -> Result<(), String> {
                 .map_err(|e| format!("server: {e}"))
         }
     }
+}
+
+/// Create the socket's directory as 0700, or accept an existing one only if no other user
+/// can write to it. Otherwise another local user could swap the socket for their own and
+/// receive (and forge) the orchestrator's sandbox traffic.
+fn secure_socket_dir(dir: &std::path::Path) -> Result<(), String> {
+    use std::os::unix::fs::DirBuilderExt;
+    match std::fs::DirBuilder::new().mode(0o700).create(dir) {
+        Ok(()) => return Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(e) => {
+            // Parent missing: create parents normally, then the final directory as 0700.
+            if let Some(parent) = dir.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| format!("create {parent:?}: {e}"))?;
+            }
+            return std::fs::DirBuilder::new()
+                .mode(0o700)
+                .create(dir)
+                .map_err(|e2| format!("create {dir:?}: {e}; {e2}"));
+        }
+    }
+    let meta = std::fs::symlink_metadata(dir).map_err(|e| format!("stat {dir:?}: {e}"))?;
+    if !meta.is_dir() {
+        return Err(format!(
+            "{dir:?} exists and is not a directory (symlinks refused)"
+        ));
+    }
+    if meta.permissions().mode() & 0o022 != 0 {
+        return Err(format!(
+            "{dir:?} is writable by group or others (mode {:o}); refusing to put the socket there",
+            meta.permissions().mode() & 0o777
+        ));
+    }
+    Ok(())
 }
 
 async fn shutdown() {

@@ -775,7 +775,6 @@ dependencies = [
  "bytes",
  "clap",
  "futures-util",
- "http-body-util",
  "serde",
  "serde_json",
  "tempfile",

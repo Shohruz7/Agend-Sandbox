@@ -50,14 +50,19 @@ pub struct Harness {
 impl Harness {
     pub async fn new(cfg: Config) -> Option<Self> {
         let cfg = Arc::new(cfg);
-        let backend = DockerBackend::connect(cfg.clone()).ok()?;
-        if let Err(e) = backend.ping().await {
+        let backend = DockerBackend::connect(cfg.clone());
+        let ping = match &backend {
+            Ok(b) => b.ping().await,
+            Err(e) => Err(e.clone()),
+        };
+        if let Err(e) = ping {
             if std::env::var("ASBX_REQUIRE_DOCKER").as_deref() == Ok("1") {
                 panic!("ASBX_REQUIRE_DOCKER=1 but Docker is unavailable: {e}");
             }
             eprintln!("SKIP: Docker unavailable ({e})");
             return None;
         }
+        let backend = backend.ok()?;
         let docker = backend.docker().clone();
         ensure_image(&docker, &image()).await;
         let state = Arc::new(AppState::new(Arc::new(backend), cfg));
