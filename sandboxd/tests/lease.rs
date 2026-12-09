@@ -150,3 +150,104 @@ async fn capacity_refuses_then_frees_on_destroy() {
     assert_eq!(h.destroy(&b).await, StatusCode::NO_CONTENT);
     h.assert_no_leaks().await;
 }
+
+#[tokio::test]
+async fn restart_reconciles_its_own_instance_only() {
+    let instance = common::unique_instance();
+    let mine = sandboxd::config::Config {
+        instance: instance.clone(),
+        ..common::test_config()
+    };
+    // The "crashed" daemon: it leaves a sandbox behind and never destroys it.
+    let Some(crashed) = docker_or_skip!(mine.clone()) else {
+        return;
+    };
+    let orphan = crashed.create(json!({})).await;
+    // A daemon of another instance on the same Docker.
+    let Some(other) = docker_or_skip!(common::test_config()) else {
+        return;
+    };
+    let neighbour = other.create(json!({})).await;
+
+    // Restart: a new daemon with the crashed one's instance reconciles before serving.
+    let Some(restarted) = docker_or_skip!(mine) else {
+        return;
+    };
+    assert!(
+        crashed.remaining().await.is_empty(),
+        "orphan {orphan} survived reconciliation"
+    );
+    assert_eq!(restarted.state.reaped_orphan.load(Ordering::Relaxed), 1);
+    assert_eq!(
+        other.remaining().await.len(),
+        1,
+        "another instance's sandbox was touched"
+    );
+    assert_eq!(other.run(&neighbour, &["true"]).await["exit_code"], 0);
+
+    let (_, health) = restarted
+        .call_json(
+            axum::http::Request::get("/health")
+                .body(axum::body::Body::empty())
+                .expect("req"),
+        )
+        .await;
+    assert_eq!(health["reconciled"], true);
+    assert_eq!(health["reaped"]["orphan"], 1);
+    assert_eq!(health["instance"], instance.as_str());
+
+    // The restarted daemon doesn't know the orphan's id: it's not_found, never touched.
+    assert_eq!(
+        restarted.exec(&orphan, json!({"cmd": ["true"]})).await.0,
+        StatusCode::NOT_FOUND
+    );
+    assert_eq!(other.destroy(&neighbour).await, StatusCode::NO_CONTENT);
+    other.assert_no_leaks().await;
+    crashed.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn reconciliation_skips_containers_sandboxd_did_not_name() {
+    use bollard::models::ContainerCreateBody;
+    use bollard::query_parameters::{CreateContainerOptionsBuilder, RemoveContainerOptionsBuilder};
+    let cfg = common::test_config();
+    let Some(h) = docker_or_skip!(cfg.clone()) else {
+        return;
+    };
+    // Someone copied our labels onto a container of their own.
+    let name = format!("not-a-sandbox-{}", uuid::Uuid::new_v4().simple());
+    let labels = std::collections::HashMap::from([
+        ("asbx.managed".to_string(), "true".to_string()),
+        ("asbx.instance".to_string(), cfg.instance.clone()),
+    ]);
+    let body = ContainerCreateBody {
+        image: Some(common::image()),
+        cmd: Some(vec!["true".into()]),
+        labels: Some(labels),
+        ..Default::default()
+    };
+    h.docker
+        .create_container(
+            Some(CreateContainerOptionsBuilder::default().name(&name).build()),
+            body,
+        )
+        .await
+        .expect("create foreign container");
+
+    let Some(restarted) = docker_or_skip!(cfg) else {
+        return;
+    };
+    let still_there = h.docker.inspect_container(&name, None).await.is_ok();
+    let _ = h
+        .docker
+        .remove_container(
+            &name,
+            Some(RemoveContainerOptionsBuilder::default().force(true).build()),
+        )
+        .await;
+    assert!(
+        still_there,
+        "reconciliation removed a container it didn't create"
+    );
+    assert_eq!(restarted.state.reaped_orphan.load(Ordering::Relaxed), 0);
+}

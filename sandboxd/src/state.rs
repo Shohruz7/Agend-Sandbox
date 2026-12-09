@@ -24,6 +24,8 @@ pub struct AppState {
     pub reaped_lease: AtomicU64,
     /// Sandboxes of this instance left over from an earlier process, destroyed at startup.
     pub reaped_orphan: AtomicU64,
+    /// Set once startup reconciliation has run (ADR 0011).
+    reconciled: OnceCell<()>,
 }
 
 impl AppState {
@@ -40,7 +42,38 @@ impl AppState {
             registry,
             reaped_lease: AtomicU64::new(0),
             reaped_orphan: AtomicU64::new(0),
+            reconciled: OnceCell::new(),
         }
+    }
+
+    /// Run startup reconciliation once: destroy every sandbox of this instance that an
+    /// earlier process left behind. A fresh daemon's table is empty, so all of them are
+    /// orphans (ADR 0011). Called before serving, and lazily before the first create if
+    /// Docker was down at startup. A failure is retried on the next call.
+    pub async fn ensure_reconciled(&self) -> Result<()> {
+        self.reconciled
+            .get_or_try_init(|| async {
+                let n = self.backend.reconcile().await?;
+                self.reaped_orphan
+                    .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                if n > 0 {
+                    tracing::warn!(
+                        destroyed = n,
+                        instance = %self.cfg.instance,
+                        "reconciliation: destroyed sandboxes left by an earlier process"
+                    );
+                } else {
+                    tracing::info!(instance = %self.cfg.instance, "reconciliation: nothing to clean up");
+                }
+                Ok(())
+            })
+            .await
+            .map(|_| ())
+    }
+
+    /// Whether startup reconciliation has completed.
+    pub fn reconciled(&self) -> bool {
+        self.reconciled.initialized()
     }
 
     /// `not_found` unless `id` is a live sandbox of this daemon with a valid lease. Nothing

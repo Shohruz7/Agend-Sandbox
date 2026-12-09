@@ -102,6 +102,10 @@ pub trait Backend: Send + Sync + 'static {
     /// Write a workspace file, creating parent directories; `rel` is already confined.
     fn write_file<'a>(&'a self, id: &'a str, rel: &'a str, data: Bytes) -> BoxFut<'a, ()>;
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
+    /// Destroy every sandbox of this daemon's instance that exists in the backend (startup
+    /// reconciliation, ADR 0011). Returns how many were destroyed. Never touches sandboxes
+    /// of other instances or containers sandboxd didn't create.
+    fn reconcile(&self) -> BoxFut<'_, usize>;
 }
 
 #[cfg(test)]

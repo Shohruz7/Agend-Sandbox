@@ -13,7 +13,7 @@ use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
 use bollard::models::ContainerCreateBody;
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, EventsOptionsBuilder, KillContainerOptionsBuilder,
-    RemoveContainerOptionsBuilder,
+    ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
 };
 use bollard::Docker;
 use bytes::Bytes;
@@ -229,6 +229,43 @@ impl DockerBackend {
             })
             .await
             .map(|_| ())
+    }
+
+    async fn reconcile_impl(&self) -> Result<usize> {
+        let filters = HashMap::from([(
+            "label".to_string(),
+            vec![
+                format!("{MANAGED_LABEL}=true"),
+                format!("{INSTANCE_LABEL}={}", self.cfg.instance),
+            ],
+        )]);
+        let opts = ListContainersOptionsBuilder::default()
+            .all(true)
+            .filters(&filters)
+            .build();
+        let found = self
+            .docker
+            .list_containers(Some(opts))
+            .await
+            .map_err(|e| Error::Backend(format!("list containers: {e}")))?;
+        let mut removed = 0;
+        for c in found {
+            // Belt and braces: only names sandboxd generates, so a hand-made container that
+            // copied our labels is still never touched.
+            let Some(name) = c
+                .names
+                .unwrap_or_default()
+                .into_iter()
+                .map(|n| n.trim_start_matches('/').to_string())
+                .find(|n| is_sandbox_id(n))
+            else {
+                continue;
+            };
+            self.mark_destroying(&name);
+            self.remove(&name).await?;
+            removed += 1;
+        }
+        Ok(removed)
     }
 
     async fn create_impl(&self, spec: SandboxSpec) -> Result<SandboxInfo> {
@@ -996,6 +1033,10 @@ impl Backend for DockerBackend {
             ensure_id(id)?;
             self.write_file_impl(id, rel, data).await
         })
+    }
+
+    fn reconcile(&self) -> BoxFut<'_, usize> {
+        Box::pin(self.reconcile_impl())
     }
 
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {

@@ -52,6 +52,11 @@ async fn run(cfg: Config) -> Result<(), String> {
         Err(e) => tracing::warn!(error = %e, "docker not reachable yet; /health reports degraded"),
     }
     let state = Arc::new(AppState::new(Arc::new(backend), cfg.clone()));
+    // Startup reconciliation before serving: destroy this instance's sandboxes left by an
+    // earlier process (ADR 0011). If Docker isn't reachable yet, the first create does it.
+    if let Err(e) = state.ensure_reconciled().await {
+        tracing::warn!(error = %e, "reconciliation deferred until Docker is reachable");
+    }
     let app = sandboxd::api::router(state.clone());
     let reaper = lease::spawn_reaper(state.clone());
 

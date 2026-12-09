@@ -130,6 +130,7 @@ async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
         "isolated": runtime.isolated(),
         "docker": if docker_ok { "ok" } else { "unreachable" },
         "instance": st.cfg.instance,
+        "reconciled": st.reconciled(),
         "sandboxes": st.registry.stats(),
         "reaped": {
             "lease": st.reaped_lease.load(Ordering::Relaxed),
@@ -160,6 +161,8 @@ async fn create(
     // retry with the same key gets this sandbox instead of creating (and leaking) another.
     let shared = st.clone();
     let info = detached(async move {
+        // Leftovers of an earlier process go first, so they never count as ours.
+        shared.ensure_reconciled().await?;
         let st = shared.clone();
         // Capacity is held from before the container exists until it's destroyed, so
         // concurrent creates can't overshoot. A failed create drops the reservation.
@@ -329,6 +332,9 @@ mod tests {
         fail_destroy: std::sync::atomic::AtomicBool,
         execs: std::sync::atomic::AtomicUsize,
         destroyed: Mutex<Vec<String>>,
+        /// Leftover sandboxes `reconcile` reports.
+        orphans: usize,
+        reconciles: std::sync::atomic::AtomicUsize,
     }
 
     impl Backend for FakeBackend {
@@ -394,6 +400,13 @@ mod tests {
             Box::pin(async move {
                 self.files.lock().expect("lock").insert(rel.into(), data);
                 Ok(())
+            })
+        }
+        fn reconcile(&self) -> BoxFut<'_, usize> {
+            Box::pin(async move {
+                self.reconciles
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                Ok(self.orphans)
             })
         }
         fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
@@ -904,6 +917,26 @@ mod tests {
         assert_eq!(crate::lease::drain(&st, Duration::from_secs(5)).await, 3);
         assert_eq!(fake.destroyed.lock().expect("lock").len(), 3);
         assert_eq!(st.registry.stats().used, 0);
+    }
+
+    #[tokio::test]
+    async fn reconciliation_runs_once_before_the_first_create() {
+        let fake = FakeBackend {
+            orphans: 3,
+            ..FakeBackend::default()
+        };
+        let (app, fake, st) = app_state(Config::default(), fake);
+        assert!(!st.reconciled());
+        for _ in 0..2 {
+            create_id(&app, json!({"image": "img"})).await;
+        }
+        assert_eq!(fake.reconciles.load(std::sync::atomic::Ordering::SeqCst), 1);
+        let req = axum::http::Request::get("/health")
+            .body(Body::empty())
+            .expect("request");
+        let v: Value = serde_json::from_slice(&call(&app, req).await.1).expect("json");
+        assert_eq!(v["reconciled"], true);
+        assert_eq!(v["reaped"]["orphan"], 3);
     }
 
     #[tokio::test]

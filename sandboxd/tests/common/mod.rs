@@ -98,6 +98,9 @@ impl Harness {
         let docker = backend.docker().clone();
         ensure_image(&docker, &image()).await;
         let state = Arc::new(AppState::new(Arc::new(backend), cfg));
+        // As in the daemon: reconcile before serving. Each test has its own instance, so
+        // this only ever finds what an earlier harness of the same instance left.
+        state.ensure_reconciled().await.expect("reconciliation");
         let label = uuid::Uuid::new_v4().simple().to_string();
         Some(Self::from_parts(state, docker, label, runtime))
     }
