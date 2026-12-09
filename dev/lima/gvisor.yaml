@@ -1,0 +1,59 @@
+# Dev VM for running sandboxd's tests under gVisor on a Mac (M2, ADR 0001 amendment).
+#
+#   make vm-up                         # create/start the VM, install Docker + pinned runsc
+#   RUNTIME=runsc make test            # tests from the Mac against the VM's Docker
+#   make vm-down / make vm-delete
+#
+# Ubuntu LTS (image list and digests from Lima's own template) with rootful Docker.
+# gVisor itself is installed by dev/gvisor/install-runsc.sh (same script as CI), which
+# `make vm-up` copies in, so the pinned version lives in one place.
+#
+# No Mac folders are mounted: sandboxd and the tests stay on the Mac and only talk to
+# the VM's Docker API through the forwarded socket below.
+
+minimumLimaVersion: 2.0.0
+
+base:
+- template:_images/ubuntu-lts
+
+vmType: vz
+cpus: 4
+memory: 6GiB
+disk: 30GiB
+
+mounts: []
+
+containerd:
+  system: false
+  user: false
+
+provision:
+- mode: system
+  script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    command -v docker >/dev/null 2>&1 && exit 0
+    export DEBIAN_FRONTEND=noninteractive
+    curl -fsSL https://get.docker.com | sh
+- mode: yq
+  path: /etc/systemd/system/docker.socket.d/override.conf
+  format: ini
+  expression: .Socket.SocketUser="{{.User}}"
+
+probes:
+- script: |
+    #!/bin/bash
+    set -eux -o pipefail
+    if ! timeout 120s bash -c "until command -v docker >/dev/null 2>&1; do sleep 3; done"; then
+      echo >&2 "docker is not installed yet"
+      exit 1
+    fi
+    if ! timeout 60s bash -c "until pgrep dockerd; do sleep 3; done"; then
+      echo >&2 "dockerd is not running"
+      exit 1
+    fi
+  hint: See "/var/log/cloud-init-output.log" in the guest
+
+portForwards:
+- guestSocket: "/var/run/docker.sock"
+  hostSocket: "{{.Dir}}/sock/docker.sock"

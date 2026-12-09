@@ -1,4 +1,14 @@
-.PHONY: setup build dev fmt lint test test-fast escape e2e images eval bench bench-up bench-down
+.PHONY: setup build dev fmt lint test test-fast escape e2e images eval bench bench-up bench-down \
+	vm-up vm-down vm-delete vm-shell
+
+# Runtime for Docker-backed tests: runc (default, not isolated) or runsc (gVisor).
+# On macOS, RUNTIME=runsc talks to the Lima gVisor VM (make vm-up); on Linux, to local Docker.
+RUNTIME ?= runc
+VM := asbx-gvisor
+export ASBX_TEST_RUNTIME := $(RUNTIME)
+ifeq ($(RUNTIME)$(shell uname -s),runscDarwin)
+export DOCKER_HOST := unix://$(HOME)/.lima/$(VM)/sock/docker.sock
+endif
 
 PY := cd orchestrator && uv run
 
@@ -56,3 +66,20 @@ bench-up:
 
 bench-down:
 	cd infra && npx cdk destroy BenchStack
+
+# gVisor dev VM (macOS). Config: dev/lima/gvisor.yaml; runsc pinned in dev/gvisor/install-runsc.sh.
+vm-up:
+	@if limactl list -q 2>/dev/null | grep -qx $(VM); then limactl start $(VM); \
+	else limactl start --name=$(VM) --tty=false dev/lima/gvisor.yaml; fi
+	limactl copy dev/gvisor/install-runsc.sh $(VM):/tmp/install-runsc.sh
+	limactl shell $(VM) sudo sh /tmp/install-runsc.sh
+	@echo "VM ready: RUNTIME=runsc make test"
+
+vm-down:
+	limactl stop $(VM)
+
+vm-delete:
+	limactl delete --force $(VM)
+
+vm-shell:
+	limactl shell $(VM)

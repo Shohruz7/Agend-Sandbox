@@ -1,0 +1,30 @@
+# M2 decisions
+
+## Spike: gVisor vs. what M1 relies on (2026-12-09)
+**Setup:**
+- gVisor `release-20261130.0`, arm64, in the Lima VM (Docker 29.10.1).
+- Containers started with M1's exact flags under `runsc`, compared against `runc` in the same VM.
+- The scripts were throwaway; the findings are below.
+
+| What M1 relies on | runc | runsc (gVisor) | Decision |
+|---|---|---|---|
+| Proof of runtime from inside | normal kernel | `uname -r` = `4.19.0-gvisor`; `dmesg` not readable by uid 1000 | The gVisor proof test checks `uname -r` |
+| Caps, `NoNewPrivs`, uid, read-only root | as configured | same | No change |
+| tmpfs `uid=`/`gid=`/`mode=`/`size=` | honoured | honoured (64 MiB cap stops at 64 MiB) | No change |
+| cgroup files inside | v2 (`memory.max`, `pids.max`, `memory.events`) | v1-style (`memory/memory.limit_in_bytes`); no v2 files, no `memory.events` | Limits are checked from outside via `docker inspect`; in-sandbox checks branch per runtime |
+| Network | lo only, no routes | no `/sys/class/net`; empty route table; connect → `ENETUNREACH` | Network test uses `/proc/net` (present in both) |
+| `setsid` + `kill -9 -PGID`; `wait $!` → 137 | works | works | No change |
+| Keeper vs. stray signals | survives | survives | No change |
+| **Process limit** (`--pids-limit`) | enforced inside; a fork bomb gets "Cannot fork" | Counts **gVisor's own host threads**: an idle sandbox already uses ~33, and each process adds ~3. Not enforced inside (`pids.max` = `max`). Hitting it **crashes the sandbox** (exit 2), even at 1024 | **runsc: in-sandbox limit = `--ulimit nproc=<pids>`** (enforced by gVisor's own kernel; the bomb gets "Cannot fork" and the sandbox survives); host `pids_limit` = `128 + 4 × pids`, a budget for gVisor's own threads. **runc: unchanged**, and never `nproc` (on runc it counts all of uid 1000's processes across every sandbox on the host) |
+| **New exec during a fork bomb** | starts (M1 raised the pids limit) | **fails** ("try again") under the `nproc` limit, so M1's kill exec can't start | **Kill fallback = `docker kill -s USR1`.** Init forwards it to the keeper, which kills every registered exec group using builtins only (nothing new forks). Works on both runtimes. It replaces M1's `update_container` pids raise |
+| **Out of memory** | the process is killed (137), `memory.events` `oom_kill` +1, sandbox keeps running | **the whole sandbox dies** (`OOMKilled=true`, exit 137); the exec fails with a gVisor RPC EOF | Exec returns `killed:"oom"`, and the dead sandbox is removed (afterwards `not_found`). Per-exec attribution is moot: the sandbox is gone. Recovery is SPEC §11 (new sandbox from a snapshot) |
+| Sandbox crash for another reason | — | — | Exec returns `backend_error` ("sandbox died during exec"), and the sandbox is removed |
+
+**Found along the way (not gVisor-specific):** Docker mounts tmpfs `noexec` by default, so M1's `/workspace` and `/tmp` are already `noexec` under both runtimes (`./script.sh` fails; `sh script.sh` and `python x.py` work). Left as is for M2: it's extra hardening, and the workspace design is ADR 0005 (M3). Recorded in [followups.md](followups.md).
+
+## Made while building
+| Decision | Why |
+|---|---|
+| Pinned gVisor (`20261130.0`), with both arches' SHA-512 values checked into `dev/gvisor/install-runsc.sh`; one script for the VM and CI | The checksums live in the repo, not fetched from the same bucket; one place to upgrade |
+| The Lima VM builds on Lima's Ubuntu LTS image and does its own Docker setup, not the stock Docker template | The stock template mounts your home folder; ours mounts nothing |
+| `RUNTIME=runsc` on macOS points `DOCKER_HOST` at the VM; on Linux it uses local Docker | Same commands on the Mac and in CI |
