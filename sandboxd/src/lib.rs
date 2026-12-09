@@ -7,6 +7,7 @@ pub mod api;
 pub mod backend;
 pub mod config;
 pub mod error;
+pub mod lease;
 pub mod limits;
 pub mod output;
 pub mod paths;
