@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::AtomicU64;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,20 +12,45 @@ use crate::api::types::CreateRequest;
 use crate::backend::{Backend, SandboxInfo};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::lease::{Capacity, Registry};
 
 pub struct AppState {
     pub backend: Arc<dyn Backend>,
     pub cfg: Arc<Config>,
     pub idempotency: IdempotencyCache,
+    /// The live table: leases and capacity (ADR 0011).
+    pub registry: Registry,
+    /// Sandboxes destroyed because their lease ran out.
+    pub reaped_lease: AtomicU64,
+    /// Sandboxes of this instance left over from an earlier process, destroyed at startup.
+    pub reaped_orphan: AtomicU64,
 }
 
 impl AppState {
     pub fn new(backend: Arc<dyn Backend>, cfg: Arc<Config>) -> Self {
         let ttl = Duration::from_secs(cfg.idempotency_ttl_s);
+        let registry = Registry::new(Capacity {
+            sandboxes: cfg.capacity_sandboxes,
+            mem_mb: cfg.capacity_mem_mb,
+        });
         Self {
             backend,
             cfg,
             idempotency: IdempotencyCache::new(ttl),
+            registry,
+            reaped_lease: AtomicU64::new(0),
+            reaped_orphan: AtomicU64::new(0),
+        }
+    }
+
+    /// `not_found` unless `id` is a live sandbox of this daemon with a valid lease. Nothing
+    /// outside the table is ever passed to the backend: not other instances' sandboxes, not
+    /// reaped ones.
+    pub fn ensure_live(&self, id: &str) -> Result<()> {
+        if self.registry.contains(id, Instant::now()) {
+            Ok(())
+        } else {
+            Err(Error::NotFound(format!("sandbox {id:?} not found")))
         }
     }
 }

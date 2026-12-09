@@ -2,7 +2,9 @@
 
 pub mod types;
 
+use std::sync::atomic::Ordering;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use axum::extract::rejection::{BytesRejection, JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{DefaultBodyLimit, FromRequest, Path, Query, Request, State};
@@ -13,6 +15,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use bytes::Bytes;
 use serde::de::DeserializeOwned;
+use serde::Serialize;
 use serde_json::{json, Value};
 
 use crate::backend::{ExecResult, SandboxInfo};
@@ -20,7 +23,7 @@ use crate::config::Listen;
 use crate::error::{Error, Result};
 use crate::paths;
 use crate::state::{validate_key, AppState};
-use types::{CreateRequest, ExecRequest, FileQuery};
+use types::{CreateRequest, ExecRequest, FileQuery, LeaseRequest};
 
 /// Build the router. Bearer auth is enforced only in TCP mode.
 pub fn router(state: Arc<AppState>) -> Router {
@@ -35,6 +38,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sandboxes", post(create))
         .route("/v1/sandboxes/{id}", axum::routing::delete(destroy))
         .route("/v1/sandboxes/{id}/exec", post(exec))
+        .route("/v1/sandboxes/{id}/lease", post(lease))
         .route("/v1/sandboxes/{id}/files", get(read_file).put(write_file))
         .fallback(|| async { Error::NotFound("no such endpoint".into()) })
         .layer(DefaultBodyLimit::max(body_limit))
@@ -125,6 +129,12 @@ async fn health(State(st): State<Arc<AppState>>) -> Json<Value> {
         "runtime_available": runtime_ok,
         "isolated": runtime.isolated(),
         "docker": if docker_ok { "ok" } else { "unreachable" },
+        "instance": st.cfg.instance,
+        "sandboxes": st.registry.stats(),
+        "reaped": {
+            "lease": st.reaped_lease.load(Ordering::Relaxed),
+            "orphan": st.reaped_orphan.load(Ordering::Relaxed),
+        },
     }))
 }
 
@@ -150,8 +160,17 @@ async fn create(
     // retry with the same key gets this sandbox instead of creating (and leaking) another.
     let shared = st.clone();
     let info = detached(async move {
-        let backend = shared.backend.clone();
-        let make = move || async move { backend.create(spec).await };
+        let st = shared.clone();
+        // Capacity is held from before the container exists until it's destroyed, so
+        // concurrent creates can't overshoot. A failed create drops the reservation.
+        let make = move || async move {
+            let reservation = st.registry.reserve(spec.limits.mem_mb)?;
+            let ttl = Duration::from_secs(spec.ttl_s);
+            let info = st.backend.create(spec).await?;
+            st.registry
+                .commit(reservation, info.id.clone(), ttl, Instant::now());
+            Ok(info)
+        };
         match key {
             Some(k) => shared.idempotency.get_or_create(&k, &req, make).await,
             None => make().await,
@@ -174,9 +193,57 @@ async fn exec(
     let id = path_id(id)?;
     let ApiJson(req) = body?;
     let spec = req.to_spec(&st.cfg)?;
-    let backend = st.backend.clone();
-    let result = detached(async move { backend.exec(&id, spec).await }).await?;
+    st.ensure_live(&id)?;
+    let shared = st.clone();
+    let result = detached(async move {
+        let r = shared.backend.exec(&id, spec).await;
+        // The backend says the container is gone (stopped or removed): forget it, so the
+        // capacity is freed and later calls fail fast.
+        if matches!(r, Err(Error::NotFound(_))) {
+            shared.registry.remove(&id);
+        }
+        r
+    })
+    .await?;
     Ok(Json(result))
+}
+
+/// `POST /v1/sandboxes/{id}/lease` response.
+#[derive(Debug, Serialize)]
+struct LeaseInfo {
+    id: String,
+    ttl_s: u64,
+    /// Unix seconds when the lease ends unless renewed again.
+    expires_at: u64,
+}
+
+/// Renew a lease: the heartbeat that keeps a sandbox alive (ADR 0011). The body
+/// (`{ttl_s}`) is optional.
+async fn lease(
+    State(st): State<Arc<AppState>>,
+    id: std::result::Result<Path<String>, PathRejection>,
+    body: std::result::Result<Bytes, BytesRejection>,
+) -> Result<Json<LeaseInfo>> {
+    let id = path_id(id)?;
+    let body = body.map_err(bytes_rejection)?;
+    let req: LeaseRequest = if body.iter().all(u8::is_ascii_whitespace) {
+        LeaseRequest::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| Error::InvalidRequest(format!("invalid lease body: {e}")))?
+    };
+    let ttl_s = req.ttl_s(&st.cfg)?;
+    st.registry
+        .renew(&id, Duration::from_secs(ttl_s), Instant::now())?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    Ok(Json(LeaseInfo {
+        id,
+        ttl_s,
+        expires_at: now + ttl_s,
+    }))
 }
 
 async fn read_file(
@@ -186,6 +253,7 @@ async fn read_file(
 ) -> Result<Response> {
     let id = path_id(id)?;
     let rel = file_query(q)?;
+    st.ensure_live(&id)?;
     let max = st.cfg.max_file_bytes;
     let backend = st.backend.clone();
     let data = detached(async move { backend.read_file(&id, &rel, max).await }).await?;
@@ -207,6 +275,7 @@ async fn write_file(
             st.cfg.max_file_bytes
         )));
     }
+    st.ensure_live(&id)?;
     let backend = st.backend.clone();
     detached(async move { backend.write_file(&id, &rel, data).await }).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -217,9 +286,21 @@ async fn destroy(
     id: std::result::Result<Path<String>, PathRejection>,
 ) -> Result<StatusCode> {
     let id = path_id(id)?;
-    let backend = st.backend.clone();
+    // Not in the table: nothing of ours to destroy (already gone, reaped, or another
+    // instance's). Idempotent success, and the backend is never asked to touch it.
+    if !st.registry.begin_destroy(&id) {
+        return Ok(StatusCode::NO_CONTENT);
+    }
+    let shared = st.clone();
     let log_id = id.clone();
-    detached(async move { backend.destroy(&id).await }).await?;
+    detached(async move {
+        shared.backend.destroy(&id).await?;
+        // Only now is the capacity free. If destroy failed, the entry stays marked and the
+        // reaper retries it.
+        shared.registry.remove(&id);
+        Ok(())
+    })
+    .await?;
     tracing::info!(id = %log_id, "sandbox destroyed");
     Ok(StatusCode::NO_CONTENT)
 }
@@ -242,6 +323,12 @@ mod tests {
         create_delay: std::time::Duration,
         /// Simulate Docker without the configured runtime.
         runtime_missing: bool,
+        /// Simulate Docker failing every create.
+        fail_create: bool,
+        /// Simulate a destroy that fails (Docker error).
+        fail_destroy: std::sync::atomic::AtomicBool,
+        execs: std::sync::atomic::AtomicUsize,
+        destroyed: Mutex<Vec<String>>,
     }
 
     impl Backend for FakeBackend {
@@ -264,6 +351,9 @@ mod tests {
         fn create(&self, spec: SandboxSpec) -> BoxFut<'_, SandboxInfo> {
             Box::pin(async move {
                 tokio::time::sleep(self.create_delay).await;
+                if self.fail_create {
+                    return Err(Error::Backend("create container: boom".into()));
+                }
                 let mut c = self.created.lock().expect("lock");
                 c.push(spec);
                 Ok(SandboxInfo {
@@ -276,6 +366,10 @@ mod tests {
         }
         fn exec<'a>(&'a self, _id: &'a str, spec: ExecSpec) -> BoxFut<'a, ExecResult> {
             Box::pin(async move {
+                self.execs.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if spec.cmd == ["vanish"] {
+                    return Err(Error::NotFound("container is gone".into()));
+                }
                 Ok(ExecResult {
                     exit_code: Some(0),
                     stdout: spec.cmd.join(" "),
@@ -302,15 +396,40 @@ mod tests {
                 Ok(())
             })
         }
-        fn destroy<'a>(&'a self, _id: &'a str) -> BoxFut<'a, ()> {
-            Box::pin(async { Ok(()) })
+        fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+            Box::pin(async move {
+                if self.fail_destroy.load(std::sync::atomic::Ordering::SeqCst) {
+                    return Err(Error::Backend("remove container: boom".into()));
+                }
+                self.destroyed.lock().expect("lock").push(id.to_string());
+                Ok(())
+            })
         }
     }
 
     fn app_with(cfg: Config) -> (Router, Arc<FakeBackend>) {
-        let fake = Arc::new(FakeBackend::default());
+        let (app, fake, _) = app_state(cfg, FakeBackend::default());
+        (app, fake)
+    }
+
+    fn app_state(cfg: Config, fake: FakeBackend) -> (Router, Arc<FakeBackend>, Arc<AppState>) {
+        let fake = Arc::new(fake);
         let st = Arc::new(AppState::new(fake.clone(), Arc::new(cfg)));
-        (router(st), fake)
+        (router(st.clone()), fake, st)
+    }
+
+    /// Create a sandbox through the API and return its id.
+    async fn create_id(app: &Router, body: Value) -> String {
+        let (s, b) = call(app, post_json("/v1/sandboxes", body)).await;
+        assert_eq!(s, StatusCode::CREATED, "{}", String::from_utf8_lossy(&b));
+        let v: Value = serde_json::from_slice(&b).expect("json");
+        v["id"].as_str().expect("id").to_string()
+    }
+
+    fn delete(uri: &str) -> axum::http::Request<Body> {
+        axum::http::Request::delete(uri)
+            .body(Body::empty())
+            .expect("request")
     }
 
     fn app() -> (Router, Arc<FakeBackend>) {
@@ -445,7 +564,8 @@ mod tests {
     #[tokio::test]
     async fn file_round_trip_through_http() {
         let (app, _) = app();
-        let uri = format!("/v1/sandboxes/asbx-{:032x}/files?path=dir%2Fa.txt", 1);
+        let id = create_id(&app, json!({"image": "img"})).await;
+        let uri = format!("/v1/sandboxes/{id}/files?path=dir%2Fa.txt");
         let put = axum::http::Request::put(&uri)
             .body(Body::from("hello"))
             .expect("request");
@@ -472,6 +592,236 @@ mod tests {
         let (s, b) = call(&app, req).await;
         assert_eq!(s, StatusCode::PAYLOAD_TOO_LARGE);
         assert_eq!(code(&b), "limit_exceeded");
+    }
+
+    #[tokio::test]
+    async fn lease_renews_and_reports_expiry() {
+        let (app, _) = app();
+        let id = create_id(&app, json!({"image": "img", "ttl_s": 5})).await;
+        let uri = format!("/v1/sandboxes/{id}/lease");
+        let (s, b) = call(&app, post_json(&uri, json!({"ttl_s": 60}))).await;
+        assert_eq!(s, StatusCode::OK, "{}", String::from_utf8_lossy(&b));
+        let v: Value = serde_json::from_slice(&b).expect("json");
+        assert_eq!(v["id"], id.as_str());
+        assert_eq!(v["ttl_s"], 60);
+        let now = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .expect("clock")
+            .as_secs();
+        let exp = v["expires_at"].as_u64().expect("expires_at");
+        assert!((now + 59..=now + 61).contains(&exp), "{exp} vs {now}");
+
+        // An empty body renews by the default TTL.
+        let req = axum::http::Request::post(&uri)
+            .body(Body::empty())
+            .expect("request");
+        let (s, b) = call(&app, req).await;
+        assert_eq!(s, StatusCode::OK);
+        let v: Value = serde_json::from_slice(&b).expect("json");
+        assert_eq!(v["ttl_s"], Config::default().default_ttl_s);
+    }
+
+    #[tokio::test]
+    async fn lease_errors_are_typed() {
+        let (app, _) = app();
+        let unknown = format!("/v1/sandboxes/asbx-{:032x}/lease", 99);
+        let (s, b) = call(&app, post_json(&unknown, json!({}))).await;
+        assert_eq!((s, code(&b).as_str()), (StatusCode::NOT_FOUND, "not_found"));
+
+        let id = create_id(&app, json!({"image": "img"})).await;
+        let uri = format!("/v1/sandboxes/{id}/lease");
+        let max = Config::default().max_ttl_s;
+        for (body, want) in [
+            (json!({"ttl_s": max + 1}), "limit_exceeded"),
+            (json!({"ttl_s": 0}), "invalid_request"),
+            (json!({"ttl": 5}), "invalid_request"),
+        ] {
+            let (_, b) = call(&app, post_json(&uri, body.clone())).await;
+            assert_eq!(code(&b), want, "{body}");
+        }
+        let garbage = axum::http::Request::post(&uri)
+            .body(Body::from("{nope"))
+            .expect("request");
+        assert_eq!(code(&call(&app, garbage).await.1), "invalid_request");
+
+        assert_eq!(
+            call(&app, delete(&format!("/v1/sandboxes/{id}"))).await.0,
+            StatusCode::NO_CONTENT
+        );
+        let (s, _) = call(&app, post_json(&uri, json!({}))).await;
+        assert_eq!(
+            s,
+            StatusCode::NOT_FOUND,
+            "a destroyed sandbox can't be renewed"
+        );
+    }
+
+    #[tokio::test]
+    async fn unknown_ids_never_reach_the_backend() {
+        let (app, fake) = app();
+        let id = format!("asbx-{:032x}", 42);
+        let (s, b) = call(
+            &app,
+            post_json(
+                &format!("/v1/sandboxes/{id}/exec"),
+                json!({"cmd": ["true"]}),
+            ),
+        )
+        .await;
+        assert_eq!((s, code(&b).as_str()), (StatusCode::NOT_FOUND, "not_found"));
+        let get = axum::http::Request::get(format!("/v1/sandboxes/{id}/files?path=a"))
+            .body(Body::empty())
+            .expect("request");
+        assert_eq!(call(&app, get).await.0, StatusCode::NOT_FOUND);
+        // Destroying a sandbox that isn't ours is an idempotent no-op.
+        assert_eq!(
+            call(&app, delete(&format!("/v1/sandboxes/{id}"))).await.0,
+            StatusCode::NO_CONTENT
+        );
+        assert_eq!(fake.execs.load(std::sync::atomic::Ordering::SeqCst), 0);
+        assert!(fake.destroyed.lock().expect("lock").is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_vanished_container_is_forgotten() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        let id = create_id(&app, json!({"image": "img"})).await;
+        let exec = format!("/v1/sandboxes/{id}/exec");
+        let (s, _) = call(&app, post_json(&exec, json!({"cmd": ["vanish"]}))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(st.registry.stats().used, 0, "capacity freed");
+        let (s, _) = call(&app, post_json(&exec, json!({"cmd": ["true"]}))).await;
+        assert_eq!(s, StatusCode::NOT_FOUND);
+        assert_eq!(
+            fake.execs.load(std::sync::atomic::Ordering::SeqCst),
+            1,
+            "second call fails fast"
+        );
+    }
+
+    #[tokio::test]
+    async fn capacity_is_enforced_and_freed_by_destroy() {
+        let cfg = Config {
+            capacity_sandboxes: 2,
+            capacity_mem_mb: 3000,
+            ..Config::default()
+        };
+        let (app, fake, st) = app_state(cfg, FakeBackend::default());
+        let a = create_id(&app, json!({"image": "img", "limits": {"mem_mb": 1024}})).await;
+        let _b = create_id(&app, json!({"image": "img", "limits": {"mem_mb": 1024}})).await;
+        let (s, b) = call(
+            &app,
+            post_json(
+                "/v1/sandboxes",
+                json!({"image": "img", "limits": {"mem_mb": 16}}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "capacity")
+        );
+        assert_eq!(
+            fake.created.lock().expect("lock").len(),
+            2,
+            "no container for a refused create"
+        );
+
+        assert_eq!(
+            call(&app, delete(&format!("/v1/sandboxes/{a}"))).await.0,
+            StatusCode::NO_CONTENT
+        );
+        // Memory: 1024 used, 3000 max, so 2048 fits but 2049 doesn't.
+        let (s, b) = call(
+            &app,
+            post_json(
+                "/v1/sandboxes",
+                json!({"image": "img", "limits": {"mem_mb": 2049}}),
+            ),
+        )
+        .await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::SERVICE_UNAVAILABLE, "capacity")
+        );
+        create_id(&app, json!({"image": "img", "limits": {"mem_mb": 1976}})).await;
+        assert_eq!(st.registry.stats().mem_mb_reserved, 3000);
+    }
+
+    #[tokio::test]
+    async fn failed_create_releases_its_reservation() {
+        let fake = FakeBackend {
+            fail_create: true,
+            ..FakeBackend::default()
+        };
+        let (app, _, st) = app_state(Config::default(), fake);
+        let (s, b) = call(&app, post_json("/v1/sandboxes", json!({"image": "img"}))).await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::BAD_GATEWAY, "backend_error")
+        );
+        assert_eq!(st.registry.stats().used, 0);
+        assert_eq!(st.registry.stats().mem_mb_reserved, 0);
+    }
+
+    #[tokio::test]
+    async fn idempotent_retry_reserves_once() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        for _ in 0..3 {
+            let req = axum::http::Request::post("/v1/sandboxes")
+                .header(header::CONTENT_TYPE, "application/json")
+                .header("idempotency-key", "k1")
+                .body(Body::from(json!({"image": "img"}).to_string()))
+                .expect("request");
+            assert_eq!(call(&app, req).await.0, StatusCode::CREATED);
+        }
+        assert_eq!(fake.created.lock().expect("lock").len(), 1);
+        assert_eq!(st.registry.stats().used, 1);
+    }
+
+    #[tokio::test]
+    async fn failed_destroy_keeps_capacity_until_retried() {
+        let (app, fake, st) = app_state(Config::default(), FakeBackend::default());
+        let id = create_id(&app, json!({"image": "img"})).await;
+        fake.fail_destroy
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (s, b) = call(&app, delete(&format!("/v1/sandboxes/{id}"))).await;
+        assert_eq!(
+            (s, code(&b).as_str()),
+            (StatusCode::BAD_GATEWAY, "backend_error")
+        );
+        let stats = st.registry.stats();
+        assert_eq!(
+            (stats.live, stats.used),
+            (0, 1),
+            "hidden, but still holding capacity"
+        );
+        assert_eq!(
+            st.registry.take_expired(Instant::now()),
+            vec![id],
+            "the reaper retries it"
+        );
+    }
+
+    #[tokio::test]
+    async fn health_reports_instance_capacity_and_reaping() {
+        let cfg = Config {
+            instance: "unit-1".into(),
+            ..Config::default()
+        };
+        let (app, _) = app_with(cfg);
+        create_id(&app, json!({"image": "img", "limits": {"mem_mb": 512}})).await;
+        let req = axum::http::Request::get("/health")
+            .body(Body::empty())
+            .expect("request");
+        let (_, b) = call(&app, req).await;
+        let v: Value = serde_json::from_slice(&b).expect("json");
+        assert_eq!(v["instance"], "unit-1");
+        assert_eq!(v["sandboxes"]["live"], 1);
+        assert_eq!(v["sandboxes"]["mem_mb_reserved"], 512);
+        assert_eq!(v["sandboxes"]["capacity_sandboxes"], 32);
+        assert_eq!(v["reaped"]["lease"], 0);
+        assert_eq!(v["reaped"]["orphan"], 0);
     }
 
     #[tokio::test]
