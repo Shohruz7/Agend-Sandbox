@@ -337,3 +337,33 @@ def test_refuses_to_start_on_a_runtime_docker_lacks() -> None:
         assert not os.path.exists(f"{tmp}/sd.sock"), "must exit before listening"
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+
+
+def test_refuses_to_start_in_volume_mode_without_xfs_quotas() -> None:
+    """No silent fallback to an uncapped workspace (ADR 0005): on a Docker without XFS project
+    quotas (Docker Desktop; the Makefile picks tmpfs there), volume mode fails fast."""
+    if os.environ.get("ASBX_WORKSPACE") != "tmpfs":
+        pytest.skip("this Docker has XFS quotas (ASBX_WORKSPACE != tmpfs)")
+    if not BINARY.exists():
+        _skip_or_fail(f"{BINARY} not built (run `cargo build -p sandboxd`)")
+    if not _docker_ok():
+        _skip_or_fail("Docker is unavailable")
+    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108 - short socket path
+    try:
+        env = {
+            **os.environ,
+            "ASBX_LISTEN": f"unix://{tmp}/sd.sock",
+            "ASBX_LOG": "error",
+            "ASBX_RUNTIME": RUNTIME,
+            "ASBX_WORKSPACE": "volume",
+            "ASBX_INSTANCE": f"py-{uuid.uuid4().hex[:12]}",
+        }
+        proc = subprocess.run(
+            [str(BINARY)], env=env, capture_output=True, text=True, timeout=30, check=False
+        )
+        assert proc.returncode != 0
+        logs = proc.stdout + proc.stderr
+        assert "prjquota" in logs and "--workspace tmpfs" in logs, logs
+        assert not os.path.exists(f"{tmp}/sd.sock"), "must exit before listening"
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)

@@ -49,3 +49,21 @@
 | `/health` reconciles inline only on the first probe; the reaper retries | A stuck leftover made every probe slow |
 | The harness's leak check also lists the instance's containers, minus idle pool entries | A pool-claimed sandbox carries no caller label, so label-scoped checks can't see it |
 | Pool-mode escape suite runs under runc in CI too | The destroy path differs by runtime (gVisor thaws first) |
+
+## M3c (workspace volumes, snapshots)
+| Decision | Why |
+|---|---|
+| The volumes filesystem is mounted `prjquota,nosuid`, without `nodev` | Docker's quota control needs its `backingFsBlockDev` device node; with `nodev` every quota volume fails. Sandboxes can't make device nodes (no `CAP_MKNOD`) |
+| `w/` subdirectory made by a tar upload through a never-started helper container | The volume root is root's; nothing runs as root, and the sandbox can't replace its own mount point. Hand-built tar header: no tar crate for one entry |
+| The quota check runs with the runtime check (at startup; on the first create if Docker was down then) | Same pattern as the gVisor check: a misconfigured host is refused, never silently uncapped |
+| `make test` picks `WORKSPACE=tmpfs` only for runc on macOS | Docker Desktop has no XFS quotas; every other setup tests the default |
+| Snapshot tar is deterministic pax (no atime/ctime, fixed header names) | GNU's default format loses sub-second mtimes; plain pax puts the PID and atime in headers, so ids would never repeat |
+| A snapshot is committed only after both the in-sandbox `tar` and the store succeed | A capture that fails at the end must not keep a prefix, and must not delete an identical snapshot already stored |
+| Restore re-checks the sha256 on the host | A corrupt or swapped store file fails the create instead of producing a silently wrong workspace |
+| A gVisor "Wrote only N of M bytes" counts as `limit_exceeded` | gVisor reports a full quota to tar as a short write, not ENOSPC |
+| Default snapshot dir is per instance | `used` bytes are counted per daemon; two daemons sharing a store would miscount |
+| New dependencies: `sha2`, `zstd` | Reasons in `sandboxd/Cargo.toml`: ids must be computed by the host, not the sandbox; zstd is faster and smaller than gzip |
+
+### Verified (2026-12-09, this Mac)
+- `make test`: runc on Docker Desktop (tmpfs), runc in the VM (volume), runsc in the VM (volume): all pass, no leaked containers, volumes or snapshot directories.
+- `make escape`: 12/12 in runsc and runc-volume (cold and pool) and runc-tmpfs (cold).

@@ -1,9 +1,9 @@
 # M3: Warm pool, snapshots, leases
 
-**Status:** in progress.
+**Status:** built; E3 result rows wait for the full benchmark runs.
 - **M3a** (leases, reaper, reconciliation, capacity): done; reviewer findings fixed.
-- **M3b** (warm pool, E3 start latency): built; the E3 result rows wait for the full benchmark runs.
-- **M3c** (workspace volumes, snapshots): next.
+- **M3b** (warm pool, E3 start latency): done; reviewer findings fixed. The E3 rows wait for the full benchmark runs.
+- **M3c** (workspace volumes, snapshots): built.
 
 Branch `task/M3-pool-snapshots-leases` · task file `docs/tasks/M3.md` · ADRs 0005, 0011 (M3 amendment), 0002 (M3a and M3b amendments)
 
@@ -25,6 +25,12 @@ Branch `task/M3-pool-snapshots-leases` · task file `docs/tasks/M3.md` · ADRs 0
 - **`GET /v1/pool`** reports per-pool ready, hits, misses, broken entries and refill lag; the Python client has `pool_stats()`.
 - **Escape suite pool mode:** `make escape SOURCE=pool` runs every attack in a pool sandbox (12/12 under runc and runsc); CI and the nightly run it too.
 - **E3 bench:** `bench/sandbox_start.py --pool --concurrency N`.
+
+## What changed (M3c)
+- **Workspace volumes** (ADR 0005, `--workspace volume`, the default): each sandbox's `/workspace` is its own XFS-quota Docker volume of `disk_mb`. On disk rather than in memory, exec allowed (`/tmp` stays `noexec`), removed with the sandbox and by reconciliation. sandboxd refuses to create sandboxes on a Docker that can't set a quota. `--workspace tmpfs` keeps the old memory-backed workspace (Docker Desktop).
+- **XFS everywhere tests run:** the Lima VM gets a 20 GiB XFS disk for Docker's volumes (`make vm-up`), CI and the nightly mount an XFS file (`dev/xfs/setup-docker-volumes-xfs.sh`). `make test` on a Mac uses tmpfs for runc (Docker Desktop) and volumes for runsc (the VM).
+- **Snapshots:** `POST /v1/sandboxes/{id}/snapshot`, `from_snapshot` on create, `DELETE /v1/snapshots/{id}`. `tar` runs inside the sandbox; the host names each snapshot by the sha256 of its tar and stores it zstd-compressed, within a store limit.
+- **Python client:** `snapshot()`, `delete_snapshot()`, `create(from_snapshot=...)`, `sandbox(from_snapshot=...)`.
 
 ## How to see it
 ```bash

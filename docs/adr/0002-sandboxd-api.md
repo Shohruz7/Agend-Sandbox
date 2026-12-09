@@ -147,6 +147,13 @@ Implements the pool parts of ADR 0011's M3 amendment.
 - **Matching is exact:** `python:3.12-slim` and `docker.io/library/python:3.12-slim` are different images to the pool, and idle entries have no maximum age, so after a `docker pull` of the same tag they keep serving the old image until claimed or the daemon restarts.
 - **Destroy under gVisor thaws first:** Docker can't kill a paused gVisor sandbox (`rm -f` waits 10 s, then fails with "PID is zombie"), so sandboxd unpauses before removing under runsc (about 0.1 s).
 
+### Amendment 2026-12-09 (M3c: workspace volumes and snapshots, ADR 0005)
+- **`POST /v1/sandboxes/{id}/snapshot`** → `201 {snapshot_id, size_bytes, tar_bytes}`. `snapshot_id` is the lowercase hex sha256 of the workspace tar, so the same files give the same id; `size_bytes` is the stored (zstd) size. `not_found` for a sandbox this daemon doesn't own; `capacity` when the store is full; `backend_error` if `tar` fails in the sandbox (nothing is kept).
+- **`POST /v1/sandboxes`** accepts `from_snapshot: <snapshot_id>`. An unknown id gives `not_found` and makes no sandbox; a malformed one `invalid_request`. The new sandbox (pool or cold) has the snapshot extracted into its workspace before the response; `limit_exceeded` if it doesn't fit `disk_mb`, `backend_error` for a corrupt or unextractable snapshot. A sandbox whose restore failed is destroyed, never returned. Idempotency covers the whole create, restore included.
+- **`DELETE /v1/snapshots/{snapshot_id}`** → `204`, idempotent; `invalid_request` for a malformed id.
+- **`/health`** adds `workspace: "volume" | "tmpfs"`.
+- **Workspace storage** follows ADR 0005; the interim tmpfs workspace above is now `--workspace tmpfs`, an explicit opt-in.
+
 ## Consequences
 - Easier: `curl --unix-socket` debugging; a ~300-line Python client; retries are safe; errors are branchable.
 - Harder: request and response types are written twice (Rust serde, Python dataclasses). The Python round-trip test guards against drift.

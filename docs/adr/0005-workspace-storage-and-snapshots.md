@@ -104,12 +104,23 @@ Volumes are owned by root when Docker creates them, and `docker cp` won't re-own
   - Under gVisor, small-file I/O on the volume is about 1.4× slower than tmpfs. Measured properly in E3 (M10).
   - Snapshots need a process slot and memory inside the sandbox. A sandbox at its process limit or out of memory can't be snapshotted: `backend_error`, and the step restarts from the previous snapshot (§11).
   - Each snapshot stores the whole workspace. Identical states share an id, but nothing is shared between different states.
-- **Must check before relying on it (M3c acceptance):** on the Lima VM's real XFS disk, a workspace file as large as `mem_mb` doesn't get the sandbox OOM-killed. If it does, the volume still gives exec and a bigger cap, but the memory benefit doesn't hold; this ADR gets amended with the measured behaviour.
+- **Checked in M3c (passed; see the amendment below):** on the Lima VM's real XFS disk, a workspace file as large as `mem_mb` doesn't get the sandbox OOM-killed. If it does, the volume still gives exec and a bigger cap, but the memory benefit doesn't hold; this ADR gets amended with the measured behaviour.
 - **New image requirement:** GNU `tar`. Debian/Ubuntu and the SWE-bench images have it.
 - Revisit if:
   - the snapshot store grows too fast on SWE-bench runs (measure in M8); then a per-file content-addressed store;
   - gVisor volume I/O makes test suites noticeably slower (E3); then tmpfs with a larger memory limit for those tasks, recorded per task;
   - Docker fixes or changes quota handling.
+
+### Amendment 2026-12-09 (M3c: as built)
+No decision reversed; these are the details the build settled.
+- **The memory check passed.** On the Lima VM's XFS disk, a 128 MiB sandbox wrote a 256 MiB workspace file and read it back twice without being OOM-killed, under runc and gVisor (`sandboxd/tests/workspace.rs`, `workspace_data_is_not_charged_as_sandbox_memory`). Workspace data is on disk, not charged as sandbox memory.
+- **No `nodev` on the volumes filesystem.** Docker's quota control uses a device node (`backingFsBlockDev`) inside `/var/lib/docker/volumes`; on a `nodev` mount every quota volume fails with "quota size requested but no quota support". The XFS mount is `prjquota,nosuid` (`dev/xfs/setup-docker-volumes-xfs.sh`). Device nodes can't be made in a sandbox anyway: no `CAP_MKNOD`, and Docker's device rules.
+- **Measured mount flags of `/workspace`:** under runc `xfs rw,nosuid`; under gVisor the gofer's `9p` mount. Setuid in the workspace can't give root on either: every file there belongs to uid 1000 (restore uses `--no-same-owner`), and `no-new-privileges` is set.
+- **How the volume is made:** a Docker `local` volume named after the sandbox id with `size=<disk_mb>m` and the sandbox's labels. A never-started helper container (`<id>-init`) receives a one-entry tar that makes the uid-1000 subdirectory `w/`; the sandbox mounts only `w/` (volume subpath) at `/workspace`, so the volume root stays root's. Nothing runs in the helper; it's removed at once, and reconciliation removes one left by a crash.
+- **The startup check** creates and removes a 1 MiB volume (`asbx-quota-check-<uuid>`) together with the runtime check: on a Docker without quotas sandboxd exits before listening, with the fix in the message. If Docker was unreachable at startup, the same check runs on the first create and refuses it.
+- **Snapshot format:** `tar -c --format=posix --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime --sort=name --numeric-owner`. The default GNU format rounds mtimes to whole seconds; pax keeps nanoseconds, and these options keep its headers deterministic. A restored workspace snapshots to the same id (tested).
+- **Restore:** `tar -x -p --no-same-owner` (`-p` keeps modes; a non-root tar would apply the umask). The host checks the decompressed stream's sha256 against the id; a corrupt or swapped file fails the create. A restore that runs out of disk gives `limit_exceeded` (ENOSPC under runc; tar's "Wrote only N of M bytes" under gVisor). Any failed restore destroys the new sandbox.
+- **Store:** `--snapshot-dir` (default `/tmp/asbx/snapshots/<instance>`: one store per daemon), `--max-snapshot-store-mb` (default 10240) on the compressed size. A snapshot is kept only when both the sandbox's `tar` and the store succeed, so a failed capture never replaces or removes a stored one.
 
 ## Interview angle
 - **Q: Why not snapshot the container's overlay upper directory, like the original design said?**
