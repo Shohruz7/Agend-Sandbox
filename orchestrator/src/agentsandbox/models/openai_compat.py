@@ -22,7 +22,7 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime
 from typing import Any
 
@@ -99,6 +99,8 @@ DEEPSEEK_FLASH = ProviderConfig(
     price_model="deepseek-flash",
     extra_body={"thinking": {"type": "enabled"}},
 )
+# The fallback model (ADR 0008): the same adapter, one config entry away.
+DEEPSEEK_V4_PRO = replace(DEEPSEEK_FLASH, model="deepseek-v4-pro", price_model="deepseek-v4-pro")
 
 
 class OpenAICompatibleModel:

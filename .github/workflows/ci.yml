@@ -59,6 +59,9 @@ jobs:
       - name: Test (runc)
         run: make test RUNTIME=runc
 
+      - name: End-to-end toy run, fake model (runc)
+        run: make e2e RUNTIME=runc
+
       - name: Escape suite (runc, not an isolation boundary)
         run: make escape RUNTIME=runc
 
@@ -106,6 +109,9 @@ jobs:
 
       - name: Test (runsc)
         run: make test RUNTIME=runsc
+
+      - name: End-to-end toy run, fake model (runsc)
+        run: make e2e RUNTIME=runsc
 
       - name: Escape suite (runsc)
         run: make escape RUNTIME=runsc

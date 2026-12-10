@@ -1,0 +1,186 @@
+"""End to end through a real sandboxd with the fake model (make e2e).
+
+Proves the plumbing, not the model: all 10 toy tasks solved, complete and valid traces,
+hidden tests and gold patches never reaching the agent, and a sandbox lost mid-task
+ending cleanly.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from agentsandbox.agents.coder import Coder, Hooks
+from agentsandbox.client import AsyncSandboxdClient
+from agentsandbox.devtools.sandboxd import Spawned
+from agentsandbox.models.fake import FakeModel
+from agentsandbox.models.types import AssistantMessage, Message, Params, Response, ToolSpec
+from agentsandbox.toy.__main__ import main
+from agentsandbox.toy.runner import RunSummary, run_tasks
+from agentsandbox.toy.suite import ToySuite
+from agentsandbox.trace import TraceWriter, validate_line
+
+pytestmark = [pytest.mark.e2e, pytest.mark.docker]
+SUITE = ToySuite()
+
+
+def read_trace(path: Path) -> list[dict[str, Any]]:
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def forbidden(task_id: str) -> list[str]:
+    """Strings that must never reach the agent: hidden test text and names, the gold
+    patch, and the names of grader-only files."""
+    g = SUITE.grader_task(task_id)
+    names = [t.split("::")[1] for t in g.fail_to_pass + g.pass_to_pass if "hidden" in t]
+    texts = [d.decode() for d in g.hidden_files.values()]
+    return [*names, *texts, g.gold_patch, "hidden_tests", "gold.diff", "meta.toml"]
+
+
+def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: Path) -> None:
+    async def go() -> RunSummary:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            return await run_tasks(c, SUITE.ids(), image=toy_image, trace_dir=tmp_path)
+
+    summary = asyncio.run(go())
+    assert summary.solved == SUITE.ids(), summary.table()
+    for rec in summary.records:
+        task_id = rec.coder.task_id
+        assert rec.coder.outcome == "submitted" and rec.coder.ended_by == "submit"
+        script = json.loads(SUITE.fake_script(task_id).read_text())["steps"]
+        coder = read_trace(tmp_path / f"{task_id}.jsonl")
+        graded = read_trace(tmp_path / f"{task_id}.grade.jsonl")
+        for line in coder + graded:
+            assert validate_line(line) == [], line
+            assert line["run_id"] == summary.run_id and line["task_id"] == task_id
+        kinds = [x["event"] for x in coder]
+        assert kinds[0] == "task_start" and kinds[-1] == "task_end"
+        # Every model call and every tool call the script made is in the trace.
+        assert kinds.count("model_call") == len(script)
+        assert kinds.count("tool_call") == sum(len(s["tool_calls"]) for s in script)
+        ops = [x["op"] for x in coder if x["event"] == "sandbox_op"]
+        assert ops[0] == "create" and ops[-1] == "destroy" and "exec" in ops
+        assert all(x["ok"] for x in coder if x["event"] == "sandbox_op")
+        assert graded[-1]["event"] == "grade" and graded[-1]["solved"]
+        text = (tmp_path / f"{task_id}.jsonl").read_text()
+        for s in forbidden(task_id):
+            assert s not in text, f"{task_id}: {s[:60]!r} in the coder trace"
+    assert json.loads((tmp_path / "summary.json").read_text())["solved_count"] == 10
+
+
+class Recording:
+    def __init__(self, inner: FakeModel) -> None:
+        self.inner, self.name = inner, inner.name
+        self.requests: list[list[Message]] = []
+
+    async def complete(
+        self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
+    ) -> Response:
+        self.requests.append(list(messages))
+        return await self.inner.complete(messages, tools, params)
+
+
+@pytest.mark.parametrize("task_id", ["toy-04-units", "toy-07-memo"])
+def test_hidden_tests_and_gold_never_reach_the_agent(
+    sandboxd: Spawned, toy_image: str, tmp_path: Path, task_id: str
+) -> None:
+    listing: list[str] = []
+    contents: list[str] = []
+
+    async def snoop(c: AsyncSandboxdClient, sid: str) -> None:
+        r = await c.exec(
+            sid, ["find", ".", "-path", "./.git", "-prune", "-o", "-type", "f", "-print"]
+        )
+        listing.extend(r.stdout.split())
+        r = await c.exec(sid, ["sh", "-c", "find . -path ./.git -prune -o -type f -exec cat {} +"])
+        contents.append(r.stdout)
+
+    model = Recording(FakeModel.from_file(SUITE.fake_script(task_id)))
+    trace_path = tmp_path / "t.jsonl"
+
+    async def go() -> None:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            with TraceWriter(trace_path, "run", task_id) as trace:
+                res = await Coder(model).solve(  # type: ignore[arg-type]
+                    c,
+                    toy_image,
+                    SUITE.agent_task(task_id),
+                    trace,
+                    hooks=Hooks(before_destroy=snoop),
+                )
+            assert res.outcome == "submitted"
+
+    asyncio.run(go())
+    assert listing and not any(
+        "hidden" in p or p.endswith(("gold.diff", "meta.toml", "fake_script.json", "issue.md"))
+        for p in listing
+    ), listing
+    # Everything the model was sent, except its own replies.
+    sent = "\n".join(
+        str(m) for req in model.requests for m in req if not isinstance(m, AssistantMessage)
+    )
+    for s in forbidden(task_id):
+        assert s not in sent, f"{s[:60]!r} was sent to the model"
+        assert s not in contents[0], f"{s[:60]!r} is in the agent's sandbox"
+        assert s not in trace_path.read_text(), f"{s[:60]!r} is in the trace"
+
+
+def test_a_sandbox_destroyed_mid_task_ends_it_cleanly(
+    sandboxd: Spawned, toy_image: str, tmp_path: Path
+) -> None:
+    task_id = "toy-01-pagination"
+    holder: dict[str, Any] = {}
+
+    async def remember(c: AsyncSandboxdClient, sid: str) -> None:
+        holder["client"], holder["sid"] = c, sid
+
+    class Reaping(Recording):
+        async def complete(
+            self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
+        ) -> Response:
+            if len(self.requests) == 2:  # before the third reply: the sandbox goes away
+                await holder["client"].destroy(holder["sid"])
+            return await super().complete(messages, tools, params)
+
+    model = Reaping(FakeModel.from_file(SUITE.fake_script(task_id)))
+
+    async def go() -> Any:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            with TraceWriter(tmp_path / "t.jsonl", "run", task_id) as trace:
+                return await Coder(model).solve(  # type: ignore[arg-type]
+                    c,
+                    toy_image,
+                    SUITE.agent_task(task_id),
+                    trace,
+                    hooks=Hooks(after_setup=remember),
+                )
+
+    res = asyncio.run(go())
+    assert res.outcome == "error:sandbox" and res.ended_by == "error" and res.patch == ""
+    lines = read_trace(tmp_path / "t.jsonl")
+    assert all(validate_line(x) == [] for x in lines)
+    assert lines[-1]["event"] == "task_end" and lines[-1]["outcome"] == "error:sandbox"
+
+
+def test_the_cli_runs_one_task(sandboxd: Spawned, toy_image: str, tmp_path: Path) -> None:
+    code = main(
+        [
+            "--sandboxd",
+            f"unix://{sandboxd.socket}",
+            "--tasks",
+            "toy-01-pagination",
+            "--image",
+            toy_image,
+            "--trace-dir",
+            str(tmp_path),
+            "--expect-solved",
+            "1",
+        ]
+    )
+    assert code == 0
+    assert (tmp_path / "toy-01-pagination.jsonl").exists()

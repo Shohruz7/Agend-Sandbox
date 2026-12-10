@@ -38,8 +38,11 @@ setup:
 build:
 	cargo build --release
 
+# One toy task, end to end, with the fake model: a private sandboxd on the runtime chosen by
+# RUNTIME, the coder, the grader. Free. Needs the toy image (make toy-image).
 dev:
-	@echo "make dev: available from M4 (sandboxd + one toy task with the fake model)"; exit 1
+	cargo build -q -p sandboxd
+	$(PY) python -m agentsandbox.toy --spawn-sandboxd --tasks toy-01-pagination --expect-solved 1
 
 fmt:
 	cargo fmt --all
@@ -57,7 +60,7 @@ lint:
 # Full suite. Docker-backed tests skip with a message when Docker is unavailable.
 test:
 	cargo test --all-targets
-	$(PY) pytest -q
+	$(PY) pytest -q -m "not e2e"
 	$(PY) pytest -q ../bench/tests
 
 # Unit tests only: no Docker, no network. Used by the Claude Stop hook.
@@ -76,8 +79,11 @@ escape:
 escape-report:
 	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --source $(SOURCE) $(ARGS)
 
+# All 10 toy tasks through a real sandboxd with the fake model (must solve 10/10), plus the
+# isolation and failure-path end-to-end tests. Free; proves the plumbing, not the model.
 e2e:
-	@echo "make e2e: available from M4 (toy suite, fake model)"; exit 1
+	cargo build -q -p sandboxd
+	$(PY) pytest -q -m e2e
 
 # Toy task image (M4), built with no context so hidden tests never reach the daemon.
 # On macOS it's built into Docker Desktop and into the Lima gVisor VM (if it's running).
