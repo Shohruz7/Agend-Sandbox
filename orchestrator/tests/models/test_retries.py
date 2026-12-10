@@ -11,6 +11,7 @@ from agentsandbox.models import (
     ModelAuthError,
     ModelBalanceError,
     ModelRequestError,
+    ModelResponseError,
     ModelUnavailableError,
     Params,
     UserMessage,
@@ -29,7 +30,7 @@ def err(
     return httpx.Response(status, json={"error": {"message": message}}, headers=headers or {})
 
 
-@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+@pytest.mark.parametrize("status", [429, 500, 503, 504])
 def test_retryable_status_then_success(status: int) -> None:
     sleeps = Sleeps()
     rec = Recorder([err(status), err(status), ok(completion(content="finally"))])
@@ -104,12 +105,77 @@ def test_the_per_attempt_deadline_is_overall_and_retried() -> None:
     assert calls == 3 and len(ei.value.attempts) == 3
 
 
-@pytest.mark.parametrize("finish", ["insufficient_system_resource", "aborted"])
-def test_a_200_without_an_answer_is_retried(finish: str) -> None:
-    rec = Recorder([ok(completion(finish=finish)), ok(completion(content="ok"))])
+def test_a_200_without_an_answer_is_retried_and_its_tokens_counted() -> None:
+    rec = Recorder(
+        [
+            ok(completion(finish="insufficient_system_resource", hit=0, miss=1000, out=50)),
+            ok(completion(content="ok", hit=0, miss=1000, out=10)),
+        ]
+    )
     r = run(make_model(rec).complete(MSG, [], Params()))
     assert r.message.text == "ok"
-    assert r.attempts[0].error == f"finish_reason {finish}"
+    wasted, answered = r.attempts
+    assert wasted.error == "finish_reason insufficient_system_resource"
+    assert wasted.usage is not None and wasted.cost_usd > 0
+    # cost_usd is everything the call spent; usage is the answering attempt's.
+    assert r.cost_usd == pytest.approx(wasted.cost_usd + answered.cost_usd)
+    assert r.usage == answered.usage
+
+
+@pytest.mark.parametrize("status", [501, 502, 505])
+def test_other_5xx_fail_at_once_as_adr_0008_lists_only_500_503_504(status: int) -> None:
+    rec = Recorder([err(status, "bad gateway"), ok(completion())])
+    with pytest.raises(ModelUnavailableError, match=f"HTTP {status} \\(not retried\\)") as ei:
+        run(make_model(rec).complete(MSG, [], Params()))
+    assert len(rec.requests) == 1 and len(ei.value.attempts) == 1
+
+
+def test_aborted_is_not_retried() -> None:
+    rec = Recorder([ok(completion(finish="aborted")), ok(completion())])
+    with pytest.raises(ModelResponseError, match="aborted") as ei:
+        run(make_model(rec).complete(MSG, [], Params()))
+    assert len(rec.requests) == 1 and len(ei.value.attempts) == 1
+
+
+def test_every_error_carries_the_attempts_made() -> None:
+    rec = Recorder([err(429), err(429), err(400, "bad")])
+    with pytest.raises(ModelRequestError) as ei:
+        run(make_model(rec).complete(MSG, [], Params()))
+    assert [a.status for a in ei.value.attempts] == [429, 429, 400]
+
+
+def test_a_body_that_cant_be_decoded_is_a_typed_error() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        # A stream, so decoding happens when the client reads it, as on the wire.
+        return httpx.Response(
+            200, headers={"content-encoding": "gzip"}, stream=httpx.ByteStream(b"not gzip")
+        )
+
+    with pytest.raises(ModelResponseError, match="DecodingError") as ei:
+        run(make_model(handler).complete(MSG, [], Params()))
+    assert len(ei.value.attempts) == 1
+
+
+def test_the_deadline_is_overall_not_reset_by_keepalive_lines() -> None:
+    async def keepalive() -> Any:
+        while True:  # DeepSeek-style blank lines, forever
+            yield b"\n"
+            await asyncio.sleep(0.01)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, stream=_Stream(keepalive()))
+
+    with pytest.raises(ModelUnavailableError, match="no response within 0.1s"):
+        run(make_model(handler, attempt_deadline_s=0.1, max_attempts=2).complete(MSG, [], Params()))
+
+
+class _Stream(httpx.AsyncByteStream):
+    def __init__(self, gen: Any) -> None:
+        self._gen = gen
+
+    async def __aiter__(self) -> Any:
+        async for chunk in self._gen:
+            yield chunk
 
 
 @pytest.mark.parametrize(

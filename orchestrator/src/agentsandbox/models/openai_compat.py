@@ -32,9 +32,11 @@ from agentsandbox.models.errors import (
     MissingApiKey,
     ModelAuthError,
     ModelBalanceError,
+    ModelError,
     ModelRequestError,
     ModelResponseError,
     ModelUnavailableError,
+    UnknownModelPrice,
 )
 from agentsandbox.models.prices import PriceTable
 from agentsandbox.models.types import (
@@ -50,6 +52,7 @@ from agentsandbox.models.types import (
     ToolSpec,
     Usage,
     UserMessage,
+    parse_tool_arguments,
 )
 
 log = logging.getLogger(__name__)
@@ -63,8 +66,10 @@ _FINISH: dict[str, StopReason] = {
     "length": "max_tokens",
     "content_filter": "content_filter",
 }
-# A 200 with one of these carries no answer; DeepSeek uses them for server-side trouble.
-_RETRY_FINISH = frozenset({"insufficient_system_resource", "aborted"})
+# Retried, as ADR 0008 lists them. Other 5xx fail at once with ModelUnavailableError.
+_RETRY_STATUS = frozenset({429, 500, 503, 504})
+# A 200 with this carries no answer; DeepSeek uses it for server-side trouble.
+_RETRY_FINISH = frozenset({"insufficient_system_resource"})
 _KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
 TOOL_ERROR_PREFIX = "[tool error] "
 
@@ -113,6 +118,9 @@ class OpenAICompatibleModel:
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
+        if config.price_model not in prices.models():
+            # Checked up front: finding out after a paid call would lose its answer.
+            raise UnknownModelPrice(f"no price for model {config.price_model!r} in the price table")
         self.name = config.model
         self.config = config
         self._prices = prices
@@ -156,8 +164,15 @@ class OpenAICompatibleModel:
     async def complete(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
     ) -> Response:
-        body = self.request_body(messages, tools, params)
         attempts: list[Attempt] = []
+        try:
+            return await self._complete(self.request_body(messages, tools, params), attempts)
+        except ModelError as e:
+            if not e.attempts:
+                e.attempts = tuple(attempts)
+            raise
+
+    async def _complete(self, body: dict[str, Any], attempts: list[Attempt]) -> Response:
         call_t0 = time.monotonic()
         async with httpx.AsyncClient(
             base_url=self.config.base_url,
@@ -173,6 +188,8 @@ class OpenAICompatibleModel:
                 started = self._now()
                 t0 = time.monotonic()
                 retry_after: float | None = None
+                usage: Usage | None = None
+                cost = 0.0
                 try:
                     async with asyncio.timeout(self._deadline):
                         resp = await client.post(
@@ -184,36 +201,52 @@ class OpenAICompatibleModel:
                     status, error = None, f"no response within {self._deadline:g}s"
                 except httpx.TransportError as e:
                     status, error = None, _scrub(f"{type(e).__name__}: {e}", key)
+                except httpx.RequestError as e:  # decoding, redirects: not transient
+                    attempts.append(Attempt(started, time.monotonic() - t0, None, type(e).__name__))
+                    raise ModelResponseError(
+                        _scrub(f"{self.config.name}: {type(e).__name__}: {e}", key)
+                    ) from e
                 else:
                     status = resp.status_code
+                    latency = time.monotonic() - t0
                     if status == 200:
-                        data = _json(resp.content)
-                        finish = _finish_reason(data)
-                        if finish in _RETRY_FINISH:
-                            error = f"finish_reason {finish}"
-                        else:
-                            latency = time.monotonic() - t0
-                            attempts.append(Attempt(started, latency, 200, None))
-                            return self._response(
-                                data, finish, started, attempts, time.monotonic() - call_t0
-                            )
-                    elif status == 429 or status >= 500:
+                        try:
+                            data = _json(resp.content)
+                            finish = _finish_reason(data)
+                            if finish in _RETRY_FINISH:
+                                usage = _usage_or_none(data)
+                                if usage is not None:
+                                    cost = self._prices.cost(
+                                        self.config.price_model, usage, started
+                                    )[0]
+                                error = f"finish_reason {finish}"
+                            else:
+                                return self._response(
+                                    data, finish, started, latency, attempts, call_t0
+                                )
+                        except ModelResponseError as e:
+                            attempts.append(Attempt(started, latency, 200, str(e)[:200]))
+                            raise
+                    elif status in _RETRY_STATUS:
                         error = f"HTTP {status}: {_error_text(resp, key)}"
                         retry_after = _retry_after(resp)
                     else:
-                        attempts.append(
-                            Attempt(started, time.monotonic() - t0, status, _error_text(resp, key))
-                        )
-                        raise _client_error(self.config.name, status, _error_text(resp, key))
+                        text = _error_text(resp, key)
+                        attempts.append(Attempt(started, latency, status, text))
+                        if status >= 500:
+                            raise ModelUnavailableError(
+                                f"{self.config.name}: HTTP {status} (not retried): {text}"
+                            )
+                        raise _client_error(self.config.name, status, text)
                 latency = time.monotonic() - t0
                 if n == self._max_attempts:
-                    attempts.append(Attempt(started, latency, status, error))
+                    attempts.append(Attempt(started, latency, status, error, 0.0, usage, cost))
                     raise ModelUnavailableError(
                         f"{self.config.name}: {n} attempts failed; last: {error}",
                         attempts=attempts,
                     )
                 wait = self._wait(n, retry_after)
-                attempts.append(Attempt(started, latency, status, error, wait))
+                attempts.append(Attempt(started, latency, status, error, wait, usage, cost))
                 log.warning(
                     "%s attempt %d/%d failed (%s); retrying in %.1fs",
                     self.config.name,
@@ -258,24 +291,30 @@ class OpenAICompatibleModel:
         data: dict[str, Any],
         finish: str,
         started: datetime,
-        attempts: list[Attempt],
         latency: float,
+        attempts: list[Attempt],
+        call_t0: float,
     ) -> Response:
+        """Parse a 200 answer. Appends the answering attempt to `attempts`."""
         stop = _FINISH.get(finish)
         if stop is None:
             raise ModelResponseError(f"unknown finish_reason {finish!r}")
         try:
             msg = data["choices"][0]["message"]
             model_returned = data["model"]
-            usage = _usage(data["usage"])
         except (KeyError, IndexError, TypeError) as e:
             raise ModelResponseError(f"response is missing {e}: {_excerpt(data)}") from e
         if not isinstance(model_returned, str) or not isinstance(msg, dict):
             raise ModelResponseError(f"malformed response: {_excerpt(data)}")
-        calls = tuple(_tool_call(c) for c in msg.get("tool_calls") or [])
+        usage = _usage(data.get("usage"))
+        raw_calls = msg.get("tool_calls") or []
+        if not isinstance(raw_calls, list):
+            raise ModelResponseError(f"tool_calls is not a list: {_excerpt(data)}")
+        calls = tuple(_tool_call(c) for c in raw_calls)
         text = msg.get("content")
         reasoning = msg.get("reasoning_content")
         cost, window = self._prices.cost(self.config.price_model, usage, started)
+        attempts.append(Attempt(started, latency, 200, None, 0.0, usage, cost))
         return Response(
             message=AssistantMessage(
                 text=text if isinstance(text, str) else None,
@@ -284,11 +323,11 @@ class OpenAICompatibleModel:
             ),
             stop_reason=stop,
             usage=usage,
-            cost_usd=cost,
+            cost_usd=sum(a.cost_usd for a in attempts),
             price_window=window,
             model_requested=self.config.model,
             model_returned=model_returned,
-            latency_s=latency,
+            latency_s=time.monotonic() - call_t0,
             attempts=tuple(attempts),
         )
 
@@ -313,38 +352,75 @@ def _finish_reason(data: dict[str, Any]) -> str:
     return finish
 
 
+def _count(d: dict[str, Any], key: str) -> int | None:
+    v = d.get(key)
+    if v is None:
+        return None
+    if isinstance(v, bool) or not isinstance(v, int) or v < 0:
+        raise ModelResponseError(f"usage.{key} is not a token count: {v!r}")
+    return v
+
+
+def _details(d: dict[str, Any], key: str) -> dict[str, Any]:
+    v = d.get(key)
+    if v is None:
+        return {}
+    if not isinstance(v, dict):
+        raise ModelResponseError(f"usage.{key} is not an object: {v!r}")
+    return v
+
+
 def _usage(u: Any) -> Usage:
+    """Usage from DeepSeek's shape (cache hit/miss) or plain OpenAI's (cached_tokens).
+
+    Input is never undercounted: a missing half is derived from prompt_tokens, and
+    counts that don't add up are an error rather than a guess.
+    """
     if not isinstance(u, dict):
-        raise TypeError("usage")
-    output = int(u["completion_tokens"])
-    if "prompt_cache_hit_tokens" in u or "prompt_cache_miss_tokens" in u:
-        hit = int(u.get("prompt_cache_hit_tokens", 0))
-        miss = int(u.get("prompt_cache_miss_tokens", 0))
-    else:  # plain OpenAI shape
-        prompt = int(u["prompt_tokens"])
-        hit = int((u.get("prompt_tokens_details") or {}).get("cached_tokens", 0))
+        raise ModelResponseError("response has no usage object")
+    output = _count(u, "completion_tokens")
+    if output is None:
+        raise ModelResponseError("usage.completion_tokens is missing")
+    prompt = _count(u, "prompt_tokens")
+    hit = _count(u, "prompt_cache_hit_tokens")
+    miss = _count(u, "prompt_cache_miss_tokens")
+    if hit is None and miss is None:
+        hit = _count(_details(u, "prompt_tokens_details"), "cached_tokens") or 0
+    if hit is None:
+        if prompt is None or miss is None:
+            raise ModelResponseError("usage has neither both cache counts nor prompt_tokens")
+        hit = prompt - miss
+    if miss is None:
+        if prompt is None:
+            raise ModelResponseError("usage has neither both cache counts nor prompt_tokens")
         miss = prompt - hit
-    reasoning = int((u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0))
+    if hit < 0 or miss < 0 or (prompt is not None and hit + miss != prompt):
+        raise ModelResponseError(
+            f"usage doesn't add up: hit {hit} + miss {miss} != prompt_tokens {prompt}"
+        )
+    reasoning = _count(_details(u, "completion_tokens_details"), "reasoning_tokens") or 0
     return Usage(input_cache_hit=hit, input_cache_miss=miss, output=output, reasoning=reasoning)
+
+
+def _usage_or_none(data: dict[str, Any]) -> Usage | None:
+    try:
+        return _usage(data.get("usage"))
+    except ModelResponseError:
+        return None
 
 
 def _tool_call(c: Any) -> ToolCall:
     try:
         cid, fn = c["id"], c["function"]
         name, raw = fn["name"], fn.get("arguments", "")
-    except (KeyError, TypeError) as e:
+    except (KeyError, TypeError, AttributeError) as e:
         raise ModelResponseError(f"malformed tool call: {str(c)[:200]}") from e
+    if not (isinstance(cid, str) and cid and isinstance(name, str) and name):
+        raise ModelResponseError(f"tool call needs a string id and name: {str(c)[:200]}")
     if not isinstance(raw, str):
         raw = json.dumps(raw)
-    if raw.strip() == "":
-        return ToolCall(id=cid, name=name, arguments={}, raw_arguments=raw)
-    try:
-        args = json.loads(raw)
-    except ValueError as e:
-        return ToolCall(cid, name, None, raw, f"arguments are not valid JSON: {e}")
-    if not isinstance(args, dict):
-        return ToolCall(cid, name, None, raw, "arguments must be a JSON object")
-    return ToolCall(cid, name, args, raw)
+    args, error = parse_tool_arguments(raw)
+    return ToolCall(id=cid, name=name, arguments=args, raw_arguments=raw, error=error)
 
 
 def _client_error(provider: str, status: int, text: str) -> ModelRequestError:

@@ -6,6 +6,7 @@ an adapter sees provider JSON.
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -37,6 +38,19 @@ class ToolCall:
     arguments: dict[str, Any] | None
     raw_arguments: str
     error: str | None = None
+
+
+def parse_tool_arguments(raw: str) -> tuple[dict[str, Any] | None, str | None]:
+    """Arguments as the model sent them -> (object, None) or (None, why not)."""
+    if raw.strip() == "":
+        return {}, None
+    try:
+        args = json.loads(raw)
+    except ValueError as e:
+        return None, f"arguments are not valid JSON: {e}"
+    if not isinstance(args, dict):
+        return None, "arguments must be a JSON object"
+    return args, None
 
 
 @dataclass(frozen=True)
@@ -91,17 +105,25 @@ class Usage:
 
 @dataclass(frozen=True)
 class Attempt:
-    """One HTTP attempt. `wait_s` is the backoff slept after it (0 for the last)."""
+    """One HTTP attempt. `wait_s` is the backoff slept after it (0 for the last).
+
+    `usage` and `cost_usd` are set when the attempt reported usage, including a 200
+    that carried no answer and was retried: those tokens may be billed too."""
 
     started_at: datetime
     latency_s: float
     status: int | None
     error: str | None
     wait_s: float = 0.0
+    usage: Usage | None = None
+    cost_usd: float = 0.0
 
 
 @dataclass(frozen=True)
 class Response:
+    """`usage` is the answering attempt's; `cost_usd` is everything the call spent,
+    answerless retried attempts included (the sum over `attempts`)."""
+
     message: AssistantMessage
     stop_reason: StopReason
     usage: Usage

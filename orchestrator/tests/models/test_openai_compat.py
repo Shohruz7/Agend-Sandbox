@@ -236,3 +236,70 @@ def test_reasoning_content_can_be_turned_off_for_other_providers() -> None:
     )
     run(m.complete(conversation(), TOOLS, Params()))
     assert all("reasoning_content" not in msg for msg in rec.bodies()[0]["messages"])
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        # Only the hit count: miss is derived from prompt_tokens, never assumed 0.
+        ({"prompt_tokens": 120, "completion_tokens": 3, "prompt_cache_hit_tokens": 100}, (100, 20)),
+        ({"prompt_tokens": 120, "completion_tokens": 3, "prompt_cache_miss_tokens": 20}, (100, 20)),
+    ],
+)
+def test_a_missing_cache_count_is_derived(usage: dict[str, Any], expected: tuple[int, int]) -> None:
+    data = completion()
+    data["usage"] = usage
+    r = run(make_model(Recorder([ok(data)])).complete([UserMessage("hi")], [], Params()))
+    assert (r.usage.input_cache_hit, r.usage.input_cache_miss) == expected
+
+
+@pytest.mark.parametrize(
+    "usage",
+    [
+        {"prompt_tokens": 120, "completion_tokens": "3"},
+        {"prompt_tokens": 120, "completion_tokens": True},
+        {"prompt_tokens": 120, "completion_tokens": -1},
+        {
+            "prompt_tokens": 10,
+            "completion_tokens": 3,
+            "prompt_cache_hit_tokens": 8,
+            "prompt_cache_miss_tokens": 9,
+        },
+        {"completion_tokens": 3, "prompt_cache_hit_tokens": 8},
+        {"prompt_tokens": 10, "completion_tokens": 3, "completion_tokens_details": "x"},
+        {"prompt_tokens": 10, "completion_tokens": 3, "prompt_tokens_details": 5},
+    ],
+)
+def test_bad_usage_is_a_response_error(usage: dict[str, Any]) -> None:
+    data = completion()
+    data["usage"] = usage
+    with pytest.raises(ModelResponseError) as ei:
+        run(make_model(Recorder([ok(data)])).complete([UserMessage("hi")], [], Params()))
+    assert len(ei.value.attempts) == 1 and ei.value.attempts[0].status == 200
+
+
+@pytest.mark.parametrize(
+    "call",
+    [
+        {"id": None, "type": "function", "function": {"name": "read_file", "arguments": "{}"}},
+        {"id": "c1", "type": "function", "function": {"name": 5, "arguments": "{}"}},
+        {"id": "", "type": "function", "function": {"name": "read_file"}},
+        {"id": "c1", "type": "function", "function": "read_file"},
+    ],
+)
+def test_tool_calls_need_string_ids_and_names(call: dict[str, Any]) -> None:
+    rec = Recorder([ok(completion(tool_calls=[call], finish="tool_calls"))])
+    with pytest.raises(ModelResponseError):
+        run(make_model(rec).complete([UserMessage("hi")], TOOLS, Params()))
+
+
+def test_an_unpriced_model_is_refused_before_any_call() -> None:
+    from dataclasses import replace
+
+    from agentsandbox.models import UnknownModelPrice
+    from agentsandbox.models.openai_compat import OpenAICompatibleModel
+
+    with pytest.raises(UnknownModelPrice, match="deepseek-typo"):
+        OpenAICompatibleModel(
+            replace(DEEPSEEK_FLASH, price_model="deepseek-typo"), PriceTable.load()
+        )

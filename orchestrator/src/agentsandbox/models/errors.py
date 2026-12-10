@@ -14,7 +14,13 @@ if TYPE_CHECKING:
 
 
 class ModelError(Exception):
-    """Base class for everything the model layer raises."""
+    """Base class for everything the model layer raises.
+
+    `attempts` holds every HTTP attempt the failed call made (empty if it made none),
+    so traces can record retries and spend even when the call fails.
+    """
+
+    attempts: tuple[Attempt, ...] = ()
 
 
 class ModelRequestError(ModelError):
@@ -36,7 +42,7 @@ class ModelBalanceError(ModelRequestError):
 class ModelUnavailableError(ModelError):
     """Every attempt failed with a retryable error."""
 
-    def __init__(self, message: str, *, attempts: Sequence[Attempt]) -> None:
+    def __init__(self, message: str, *, attempts: Sequence[Attempt] = ()) -> None:
         super().__init__(message)
         self.attempts = tuple(attempts)
 
