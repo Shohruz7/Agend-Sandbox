@@ -15,7 +15,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 ## Next
 1. M4a (model layer): done; reviewer findings fixed
 2. M4b: done (tools, coder, 10 toy tasks, grader, traces, `make e2e`/`make dev`); reviewer findings fixed; push for CI
-3. M4c: the paid toy recording run (1-task trial and your OK first)
+3. M4c: done: 10/10 toy tasks on `deepseek-flash` (`bench/results/toy-coder-deepseek-flash-20261210-b342994.json`); cassettes replay in `make e2e`
+4. CI on PR #4, then `/wrap` M4
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -54,6 +55,10 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated), c=1 | 186.0 ms | 407.1 ms | `bench/results/sandbox-start-cold-runc-c1-20261210-768040b.json` | 2026-12-10 |
 | Cold create, gVisor, Lima VM (4 CPUs), c=1 | 135.0 ms | 199.2 ms | `bench/results/sandbox-start-cold-runsc-c1-20261210-768040b.json` | 2026-12-10 |
 | Warm-pool create, gVisor, Lima VM (4 CPUs), c=1 | 10.9 ms | 671.3 ms | `bench/results/sandbox-start-pool-runsc-c1-20261210-768040b.json` | 2026-12-10 |
+
+| What | Result | Cost | Results file | Date |
+|---|---|---|---|---|
+| Toy suite, coder only, `deepseek-flash`, runsc | 10/10 solved | $0.018204585 (price table) | `bench/results/toy-coder-deepseek-flash-20261210-b342994.json` | 2026-12-10 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.

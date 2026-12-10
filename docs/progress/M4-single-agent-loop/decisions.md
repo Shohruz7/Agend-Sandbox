@@ -54,3 +54,11 @@ The `reviewer` subagent found 1 blocking issue (recording a gzip reply crashed),
 | The leak check runs after each test while sandboxd is up | sandboxd destroys what it owns on shutdown, so checking afterwards hides leaks |
 | A destroy that fails after the loop ended and the patch was captured is `cleanup_error`, not an outcome change | The agent's work isn't relabelled by an infrastructure hiccup; the error is still recorded |
 
+## Made during M4c
+| Decision | Why |
+|---|---|
+| `search` runs `rg --sort=path`; the sandbox env sets `PYTHONHASHSEED=0` | Tool output must be identical run to run, or recorded requests stop matching (the trial's first cassette failed on rg's parallel order) |
+| Replay requires the workspace storage it was recorded on (XFS volume); the replay test skips on tmpfs (runc on macOS) and runs in CI | A `find` the model ran lists files in the filesystem's own order, which differs between tmpfs and XFS |
+| The trial cassette was re-recorded once after the fix ($0.0017) and replaced by the full run's recording | The full run records all 10 tasks with one run id and one results file |
+| Hard cap $1.00 for the recording run (not $3) | The trial projected about $0.02 off-peak for all 10 |
+

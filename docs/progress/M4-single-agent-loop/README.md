@@ -3,7 +3,7 @@
 **Status:** in progress.
 - **M4a** (model layer): done 2026-12-10; reviewer findings fixed.
 - **M4b** (tools, coder, toy suite, traces, `make e2e`): done 2026-12-10; reviewer findings fixed; CI on GitHub pending your push.
-- **M4c** (the paid toy recording run): not started; needs your OK after a 1-task trial.
+- **M4c** (the paid toy recording run): done 2026-12-10: 10/10 solved on `deepseek-flash`, $0.018204585 by the price table (`bench/results/toy-coder-deepseek-flash-20261210-b342994.json`).
 
 Branch `task/M4-single-agent-loop` · task file `docs/tasks/M4.md` · ADR 0008 (model abstraction and testing)
 
@@ -11,6 +11,16 @@ Branch `task/M4-single-agent-loop` · task file `docs/tasks/M4.md` · ADR 0008 (
 |---|---|
 | [decisions.md](decisions.md) | Decisions made while building |
 | [followups.md](followups.md) | Known limits and later work |
+
+## What changed (M4c)
+- **Re-checked before spending (2026-12-10):** DeepSeek's pricing page still lists `deepseek-flash` as DeepSeek-V4.1-Flash-1017, at the prices and UTC windows in `config/prices.toml`.
+- **1-task trial** (`toy-01-pagination`): solved; the re-recorded trial cost $0.0017. Its first recording didn't replay: `search` returned matches in a different order each run. Fixed with `rg --sort=path` and `PYTHONHASHSEED=0` in the sandbox env.
+- **Recording run** at `b342994` (clean tree), under runsc with XFS volume workspaces, all calls off-peak, hard cap $1.00:
+  - **10/10 solved**, $0.018204585 total by the price table, prompt `coder-v1`; every answer from `deepseek-flash`.
+  - Results: `bench/results/toy-coder-deepseek-flash-20261210-b342994.json`. Cassettes: `orchestrator/tests/cassettes/toy/deepseek-flash/` (10 files, 1.6 MB).
+  - Every graded test PASSED; no suspicious paths, no grading or cleanup errors; the key is in no cassette, trace or results file.
+- **Replay** (`tests/e2e/test_toy_replay.py`, in `make e2e`): no key, no network (DNS and TCP fail the test), and every task's outcome, turns, tokens and cost match the results file. Checked under runsc and under runc on the VM's XFS Docker.
+- **Results files** (`--out`) record the commit, dirty flag, runtime, workspace storage, image id and price-table date.
 
 ## What changed (M4b)
 - **Toy image** (`tasks/toy/Dockerfile`, `make toy-image`): `python:3.12-slim` pinned by digest, plus pinned git, ripgrep and pytest. Built with no context, into Docker Desktop and the Lima VM on macOS, and in both CI jobs.

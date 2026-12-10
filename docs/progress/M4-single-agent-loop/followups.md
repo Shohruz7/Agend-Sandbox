@@ -6,6 +6,12 @@
 - **M4b must decide on `message.tool_calls`, not `stop_reason`:** some OpenAI-compatible servers send `finish_reason: "stop"` together with tool calls.
 - **Malformed tool arguments are sent back to the provider as the model wrote them.** If DeepSeek rejects invalid JSON in history with a 400, one bad tool call would end the task instead of letting the model recover. M4b should test this path with the fake model; M4c's trial shows what DeepSeek does.
 
+## From M4c
+- **The model often sends patches in OpenAI's `*** Begin Patch` format.** 16 `apply_patch` calls failed across 9 of the 10 tasks (traces of the recording run); it recovered every time, at the cost of extra turns. Options before experiment prompts are frozen (M6/M8): describe the expected unified-diff format in the tool description, or accept the format. Changing either needs a new prompt/tool version.
+- **10/10 means the toy suite doesn't separate models or pipelines.** It proves the loop works end to end; it says nothing about SWE-bench difficulty. That's M7/M8's job.
+- **Check the computed cost against DeepSeek's billing page once** (task file risk): the price table gives $0.018204585 for the run, plus $0.0014 and $0.0017 for the two trial recordings.
+- **Cassettes depend on workspace storage** (XFS volume). If CI's storage changes, replay will mismatch and must be re-recorded rather than loosened.
+
 ## From M4b
 - **A call cut off by the time limit may still be billed.** Its usage is unknown, so the cost and the run's USD cap can undercount by one call. The trace marks it `cancelled`.
 - **A command cut off by the time limit may keep running in the sandbox** while the patch is captured, so a `git` lock could make the capture fail (`error:sandbox`). sandboxd's own exec deadline still ends it.
