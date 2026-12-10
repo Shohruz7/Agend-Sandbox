@@ -57,7 +57,7 @@ The E3 start-latency result rows are not in this PR yet: they need the full benc
 - **`make escape`:** 12/12 contained in each setup, with cold and pooled sandboxes.
 - **ADR 0005's open memory check passed:** a 128 MiB sandbox wrote a 256 MiB workspace file and read it back under runc and gVisor without being OOM-killed.
 - **Reviewer subagent** on each part (M3a, M3b, M3c): no blocking findings left; should-fix items fixed or recorded in `followups.md` (disk isn't part of capacity yet).
-- **CI on this PR:** pending. This is the first run of the XFS loop-file step on GitHub runners.
+- **CI on this PR:** all three jobs passed (runc, gVisor, nightly escape under gVisor). The XFS loop-file step mounted `/var/lib/docker/volumes` with `prjquota` on GitHub's runners; the escape suite was 12/12 cold and pool under both runtimes; no leaked containers or volumes.
 
 ## Acceptance criteria
 - [x] Unrenewed sandbox destroyed within ttl plus one reaper interval; a renewed one outlives several TTLs
@@ -76,7 +76,7 @@ The E3 start-latency result rows are not in this PR yet: they need the full benc
 - [x] Python client covers the new endpoints; the heartbeat keeps a sandbox past its TTL
 - [ ] E3 start-latency results committed and cited (the full runs are long and need approval first)
 - [x] ADR 0005 accepted; ADRs 0011 and 0002 amended
-- [ ] `make lint` and `make test` pass in CI (pending this PR's run)
+- [x] `make lint` and `make test` pass in CI
 
 ## Review closely
 1. **Capacity bookkeeping** in `sandboxd/src/lease.rs` and `pool.rs`. A slot is held by a reservation, a table entry or a destroy in progress. Check each hand-off between them: refill, pause failure, broken entry, eviction, drain.
