@@ -13,7 +13,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 
 ## Next
-1. M4a (model layer): built; reviewer pass, then M4b
+1. M4a (model layer): done; reviewer findings fixed
 2. M4b: tools, coder, toy suite, traces, `make e2e`; free
 3. M4c: the paid toy recording run (1-task trial and your OK first)
 
@@ -42,6 +42,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
+
+- ADR 0008 retries only 429/500/503/504 and `insufficient_system_resource`. Amend it to also retry 502 (gateway) and `finish_reason: aborted`, or keep it as is?
 
 ## Later / ideas (not in scope yet)
 - Export the exec kill reasons and start latency as Prometheus metrics (M9)

@@ -1,7 +1,7 @@
 # M4: Single-agent loop
 
 **Status:** in progress.
-- **M4a** (model layer): built 2026-12-10; review pending.
+- **M4a** (model layer): done 2026-12-10; reviewer findings fixed.
 - **M4b** (tools, coder, toy suite, traces, `make e2e`): not started.
 - **M4c** (the paid toy recording run): not started; needs your OK after a 1-task trial.
 
@@ -10,6 +10,7 @@ Branch `task/M4-single-agent-loop` · task file `docs/tasks/M4.md` · ADR 0008 (
 | File | What's in it |
 |---|---|
 | [decisions.md](decisions.md) | Decisions made while building |
+| [followups.md](followups.md) | Known limits and later work |
 
 ## What changed (M4a)
 Package `orchestrator/src/agentsandbox/models/`:
@@ -18,8 +19,8 @@ Package `orchestrator/src/agentsandbox/models/`:
 - **DeepSeek adapter** (`openai_compat.py`): one httpx adapter for OpenAI-compatible APIs.
   - `reasoning_content` goes back on every later assistant turn.
   - Malformed tool arguments are kept raw for the loop to report back to the model.
-  - Retries: up to 5 attempts on 429, 5xx, transport errors, a 300 s overall deadline per attempt, and answerless 200s. Waits use full jitter capped at 60 s, and `retry-after` is honoured.
-  - Other 4xx errors are typed (`ModelAuthError`, `ModelBalanceError`, `ModelRequestError`).
+  - Retries: up to 5 attempts on 429, 500, 503, 504, transport errors, a 300 s overall deadline per attempt, and a 200 with `insufficient_system_resource`. Waits use full jitter capped at 60 s, and `retry-after` is honoured.
+  - Everything else is a typed error (`ModelAuthError`, `ModelBalanceError`, `ModelRequestError`, `ModelResponseError`, `ModelUnavailableError`), and each carries the attempts made.
 - **Fake model** (`fake.py`): plays a JSON script of tool calls and text; running out of script, or drifting from it, is an error.
 - **Cassettes** (`cassette.py`): `recording_model` and `replay_model`.
   - One file per task: an ordered list of steps, each checked against a normalised copy of the request.
