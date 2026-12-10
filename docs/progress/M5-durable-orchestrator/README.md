@@ -1,6 +1,6 @@
 # M5: Durable orchestrator
 
-**Status:** M5a done 2026-12-10 (reviewer findings: see below); M5b and M5c not started.
+**Status:** M5a done 2026-12-10, reviewer findings fixed (below); M5b and M5c not started.
 - **M5a** (event store, durable steps, budgets, loop detection, resume property test, engine-backed runner): done 2026-12-10.
 - **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): next.
 - **M5c** (chaos harness, 200 injections, nightly): after M5b.
@@ -30,3 +30,14 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 ## Bugs found while building
 - **The diff hash staged into the real git index**, so the agent's next `git diff` looked different from the recording. Caught by the M4 cassette replay; it now stages into a throwaway index, with a Docker regression test.
 - **A resumed turn re-ran the pre-call budget check** against spend that already included its own cached call, ending the task a turn early. Caught by the property test (5 of 10 seeds); the check is now replayed, not re-made, with a regression test.
+- **Copying the git index without its timestamp hid edits** made in the same second as the base commit with the same file size (git's "racily clean" check). Caught by `make e2e` (toy-04 unsolved) once capture also staged aside; fixed with `cp -p`, with a Docker regression test.
+
+## Reviewer findings (fixed)
+- **Blocking: a lone surrogate in model output** crashed the task (`error:internal`) and lost the call's spend: canonical JSON is now ASCII-only.
+- **A worker that lost its lease could still pay for model calls.** The heartbeat now cancels the engine when the lease is lost or not renewed within its TTL; the engine renews (fenced) right before each model call; spend paid after the lease was lost still counts against the run (`unowned_spend` event).
+- **A failed model call is cached**, so a resume replays the failure instead of re-checking budgets and paying again.
+- **Outcomes:** a patch lost to infrastructure is `error:sandbox`, not `no_patch`; an agent that breaks its repo (deleted `.git`) is not restarted as a lost sandbox; a grader bug keeps the patch and the prediction; exhausted `coder_end` and `predict` steps end the task cleanly.
+- **Cleanup:** an abandoned session destroys its sandbox; a sandbox whose lease call fails right after creation is destroyed.
+- **Worker robustness:** a busy store leaves the task for resume instead of failing it; one task's failed report doesn't stop the others; a stale session doesn't overwrite the new owner's result; one lease TTL for worker and engine.
+- **Tests added:** the run cap; active time across a resume; the property test now prices calls and varies cost and run-cap budgets (outcome mix checked); worker tests for each path above; Docker tests for git trouble the agent caused.
+- **ADR 0008 amendment** (replay by turn) drafted, awaiting acceptance.
