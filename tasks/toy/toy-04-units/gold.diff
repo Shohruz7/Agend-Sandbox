@@ -1,0 +1,26 @@
+diff --git a/units/convert.py b/units/convert.py
+index d01b432..a845520 100644
+--- a/units/convert.py
++++ b/units/convert.py
+@@ -14,7 +14,7 @@ def _to_kelvin(value: float, unit: str) -> float:
+         return value
+     if unit == "C":
+         return value + 273.15
+-    return value * 5 / 9 + 273.15
++    return (value - 32) * 5 / 9 + 273.15
+ 
+ 
+ def _from_kelvin(value: float, unit: str) -> float:
+diff --git a/units/table.py b/units/table.py
+index 34ca38e..c96e570 100644
+--- a/units/table.py
++++ b/units/table.py
+@@ -7,7 +7,7 @@ LENGTH = {
+     "km": 1000.0,
+     "in": 0.0254,
+     "ft": 0.3048,
+-    "mi": 1.609344,
++    "mi": 1609.344,
+ }
+ 
+ MASS = {

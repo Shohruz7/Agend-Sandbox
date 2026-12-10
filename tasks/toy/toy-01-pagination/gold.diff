@@ -1,0 +1,13 @@
+diff --git a/pager/__init__.py b/pager/__init__.py
+index a59a55c..5f83421 100644
+--- a/pager/__init__.py
++++ b/pager/__init__.py
+@@ -30,7 +30,7 @@ def page_count(total: int, per_page: int) -> int:
+         raise ValueError("per_page must be positive")
+     if total < 0:
+         raise ValueError("total must not be negative")
+-    return total // per_page
++    return (total + per_page - 1) // per_page
+ 
+ 
+ def paginate(items: Sequence[T], page: int, per_page: int = 10) -> Page[T]:

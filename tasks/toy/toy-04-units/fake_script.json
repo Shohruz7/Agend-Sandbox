@@ -1,0 +1,65 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "units/table.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "write_file",
+     "arguments": {
+      "path": "units/table.py",
+      "content": "\"\"\"Conversion factors to each dimension's base unit (metre, kilogram).\"\"\"\n\nLENGTH = {\n    \"mm\": 0.001,\n    \"cm\": 0.01,\n    \"m\": 1.0,\n    \"km\": 1000.0,\n    \"in\": 0.0254,\n    \"ft\": 0.3048,\n    \"mi\": 1609.344,\n}\n\nMASS = {\n    \"g\": 0.001,\n    \"kg\": 1.0,\n    \"oz\": 0.028349523125,\n    \"lb\": 0.45359237,\n}\n\nTEMPERATURE = (\"C\", \"F\", \"K\")\n"
+     }
+    },
+    {
+     "name": "write_file",
+     "arguments": {
+      "path": "units/convert.py",
+      "content": "\"\"\"Convert between units of the same dimension.\"\"\"\n\nfrom __future__ import annotations\n\nfrom units.table import LENGTH, MASS, TEMPERATURE\n\n\nclass UnitError(ValueError):\n    pass\n\n\ndef _to_kelvin(value: float, unit: str) -> float:\n    if unit == \"K\":\n        return value\n    if unit == \"C\":\n        return value + 273.15\n    return (value - 32) * 5 / 9 + 273.15\n\n\ndef _from_kelvin(value: float, unit: str) -> float:\n    if unit == \"K\":\n        return value\n    if unit == \"C\":\n        return value - 273.15\n    return (value - 273.15) * 9 / 5 + 32\n\n\ndef convert(value: float, from_unit: str, to_unit: str) -> float:\n    for table in (LENGTH, MASS):\n        if from_unit in table and to_unit in table:\n            return value * table[from_unit] / table[to_unit]\n    if from_unit in TEMPERATURE and to_unit in TEMPERATURE:\n        return _from_kelvin(_to_kelvin(value, from_unit), to_unit)\n    raise UnitError(f\"can't convert {from_unit!r} to {to_unit!r}\")\n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-04-units."
+     }
+    }
+   ]
+  }
+ ]
+}

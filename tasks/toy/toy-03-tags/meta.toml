@@ -1,0 +1,14 @@
+id = "toy-03-tags"
+kind = "mutable-default"
+test_cmd = "python -m pytest -q -rA -p no:cacheprovider --noconftest hidden_tests tests"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_items_do_not_share_default_tags",
+  "hidden_tests/test_issue.py::test_callers_list_is_not_modified",
+]
+pass_to_pass = [
+  "hidden_tests/test_issue.py::test_explicit_tags_still_work",
+  "tests/test_item.py::test_add_and_check",
+  "tests/test_item.py::test_no_duplicates",
+  "tests/test_item.py::test_empty_tag_rejected",
+]

@@ -1,0 +1,16 @@
+diff --git a/appconfig/loader.py b/appconfig/loader.py
+index fa46bcc..28f6a30 100644
+--- a/appconfig/loader.py
++++ b/appconfig/loader.py
+@@ -20,8 +20,10 @@ def load_config(path: str | Path) -> dict[str, Any]:
+     try:
+         with open(path, encoding="utf-8") as f:
+             data = json.load(f)
+-    except Exception:
++    except FileNotFoundError:
+         return dict(DEFAULTS)
++    except json.JSONDecodeError as e:
++        raise ConfigError(f"{path}: invalid JSON at line {e.lineno}: {e.msg}") from e
+     if not isinstance(data, dict):
+         raise ConfigError(f"{path}: top level must be an object")
+     config = dict(DEFAULTS)

@@ -1,0 +1,93 @@
+"""The toy suite's files are complete and consistent (no Docker needed)."""
+
+from __future__ import annotations
+
+import ast
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from agentsandbox.models.fake import parse_script
+from agentsandbox.toy.suite import ToySuite, ToyTaskError
+
+SUITE = ToySuite()
+IDS = SUITE.ids()
+
+
+def test_ten_tasks_with_a_mix_of_bug_kinds() -> None:
+    assert len(IDS) == 10
+    kinds = {SUITE.grader_task(t).kind for t in IDS}
+    assert len(kinds) >= 6, kinds
+
+
+@pytest.mark.parametrize("task_id", IDS)
+def test_agent_view_holds_only_the_issue_and_the_repo(task_id: str) -> None:
+    task = SUITE.agent_task(task_id)
+    assert task.issue.strip() and task.files
+    for path in task.files:
+        assert not path.startswith(("hidden_tests", "/")) and ".." not in path
+        assert Path(path).name not in {"gold.diff", "meta.toml", "fake_script.json"}
+    grader = SUITE.grader_task(task_id)
+    assert task.files == grader.repo_files
+    for hidden in grader.hidden_files.values():
+        assert hidden not in task.files.values()
+    assert "hidden" not in task.issue.lower()
+
+
+@pytest.mark.parametrize("task_id", IDS)
+def test_every_graded_test_exists(task_id: str) -> None:
+    g = SUITE.grader_task(task_id)
+    files = {**g.repo_files, **g.hidden_files}
+    for test_id in g.fail_to_pass + g.pass_to_pass:
+        path, name = test_id.split("::")
+        tree = ast.parse(files[path])
+        names = {n.name for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)}
+        assert name in names, test_id
+    assert all(t.startswith("hidden_tests/") for t in g.fail_to_pass)
+
+
+@pytest.mark.parametrize("task_id", IDS)
+@pytest.mark.skipif(shutil.which("git") is None, reason="git not installed")
+def test_gold_patch_applies_to_the_base_repo(task_id: str, tmp_path: Path) -> None:
+    g = SUITE.grader_task(task_id)
+    for rel, data in g.repo_files.items():
+        (tmp_path / rel).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / rel).write_bytes(data)
+    subprocess.run(["git", "init", "-q"], cwd=tmp_path, check=True)
+    r = subprocess.run(
+        ["git", "apply", "--check", "-"],
+        cwd=tmp_path,
+        input=g.gold_patch,
+        text=True,
+        capture_output=True,
+        check=False,
+    )
+    assert r.returncode == 0, r.stderr
+    assert not any(line.startswith("+++ b/hidden_tests") for line in g.gold_patch.splitlines())
+
+
+@pytest.mark.parametrize("task_id", IDS)
+def test_fake_script_is_valid_and_not_the_gold_patch(task_id: str) -> None:
+    data = json.loads(SUITE.fake_script(task_id).read_text())
+    steps = parse_script(data)
+    assert steps[-1].tool_calls[-1].name == "submit"
+    # The fake agent's fix is written independently of gold.diff, so a scan for the gold
+    # patch's text can't be fooled by the fake model's own output.
+    gold = SUITE.grader_task(task_id).gold_patch
+    patches = [
+        c.arguments["patch"] for st in steps for c in st.tool_calls if c.name == "apply_patch"
+    ]
+    assert all(p != gold for p in patches)
+
+
+def test_unknown_task_and_bad_meta_are_errors(tmp_path: Path) -> None:
+    with pytest.raises(ToyTaskError, match="no toy task"):
+        SUITE.agent_task("toy-99")
+    d = tmp_path / "toy-x"
+    (d / "repo").mkdir(parents=True)
+    (d / "meta.toml").write_text('id = "toy-x"\nkind = "k"\ntest_cmd = "t"\ntimeout_s = 0\n')
+    with pytest.raises(ToyTaskError, match="timeout_s"):
+        ToySuite(tmp_path).grader_task("toy-x")

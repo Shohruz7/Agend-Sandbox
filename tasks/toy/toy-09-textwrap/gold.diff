@@ -1,0 +1,13 @@
+diff --git a/textfmt/wrap.py b/textfmt/wrap.py
+index db7ba50..1f559e4 100644
+--- a/textfmt/wrap.py
++++ b/textfmt/wrap.py
+@@ -4,7 +4,7 @@ from __future__ import annotations
+ 
+ 
+ def _width(s: str) -> int:
+-    return len(s.encode("utf-8"))
++    return len(s)
+ 
+ 
+ def wrap(text: str, width: int) -> list[str]:

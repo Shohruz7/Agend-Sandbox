@@ -1,0 +1,14 @@
+id = "toy-10-money"
+kind = "numeric"
+test_cmd = "python -m pytest -q -rA -p no:cacheprovider --noconftest hidden_tests tests"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_halves_round_up",
+  "hidden_tests/test_issue.py::test_negative_halves_round_away_from_zero",
+  "hidden_tests/test_issue.py::test_split_uses_rounded_total",
+]
+pass_to_pass = [
+  "tests/test_cents.py::test_plain_rounding",
+  "tests/test_cents.py::test_split_adds_up",
+  "tests/test_cents.py::test_split_needs_people",
+]

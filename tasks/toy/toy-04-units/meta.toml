@@ -1,0 +1,15 @@
+id = "toy-04-units"
+kind = "two-files"
+test_cmd = "python -m pytest -q -rA -p no:cacheprovider --noconftest hidden_tests tests"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_miles",
+  "hidden_tests/test_issue.py::test_fahrenheit_to_celsius",
+  "hidden_tests/test_issue.py::test_round_trip",
+]
+pass_to_pass = [
+  "tests/test_convert.py::test_length",
+  "tests/test_convert.py::test_mass",
+  "tests/test_convert.py::test_celsius_kelvin",
+  "tests/test_convert.py::test_mixed_dimensions_rejected",
+]

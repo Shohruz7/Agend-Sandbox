@@ -1,0 +1,58 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "appconfig/loader.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "write_file",
+     "arguments": {
+      "path": "appconfig/loader.py",
+      "content": "\"\"\"Load an app config from a JSON file, filling in defaults.\"\"\"\n\nfrom __future__ import annotations\n\nimport json\nfrom pathlib import Path\nfrom typing import Any\n\n\nclass ConfigError(Exception):\n    pass\n\n\nDEFAULTS: dict[str, Any] = {\"name\": \"app\", \"workers\": 4, \"debug\": False}\nTYPES: dict[str, type] = {\"name\": str, \"workers\": int, \"debug\": bool}\n\n\ndef load_config(path: str | Path) -> dict[str, Any]:\n    \"\"\"Defaults if the file doesn't exist; ConfigError for anything wrong in it.\"\"\"\n    try:\n        with open(path, encoding=\"utf-8\") as f:\n            data = json.load(f)\n    except FileNotFoundError:\n        return dict(DEFAULTS)\n    except json.JSONDecodeError as e:\n        raise ConfigError(f\"{path}: invalid JSON at line {e.lineno}: {e.msg}\") from e\n    if not isinstance(data, dict):\n        raise ConfigError(f\"{path}: top level must be an object\")\n    config = dict(DEFAULTS)\n    for key, value in data.items():\n        if key not in TYPES:\n            raise ConfigError(f\"{path}: unknown key {key!r}\")\n        if type(value) is not TYPES[key]:\n            raise ConfigError(f\"{path}: {key} must be {TYPES[key].__name__}\")\n        config[key] = value\n    return config\n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-08-config."
+     }
+    }
+   ]
+  }
+ ]
+}
