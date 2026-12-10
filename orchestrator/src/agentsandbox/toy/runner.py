@@ -1,8 +1,9 @@
-"""Run the coder on toy tasks, one after another, and grade each one.
+"""Run the coder on toy tasks through the durable engine, and grade each one.
 
-Each task gets two traces: `<task>.jsonl` (the coder: every model call, tool call and
-sandbox operation) and `<task>.grade.jsonl` (the grader's sandbox and the grade). They're
-kept apart so the coder's trace never contains anything from the hidden tests.
+The run's event store is `<trace dir>/store.db` unless given. Each task gets two traces:
+`<task>.jsonl` (the coder: every model call, tool call and sandbox operation) and
+`<task>.grade.jsonl` (the grader's sandbox and the grade). They're kept apart so the
+coder's trace never contains anything from the hidden tests.
 """
 
 from __future__ import annotations
@@ -14,14 +15,14 @@ import platform
 import subprocess
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from agentsandbox.agents.coder import Coder, CoderLimits, CoderResult
+from agentsandbox.agents.coder import CoderResult
 from agentsandbox.agents.prompt import load_prompt
-from agentsandbox.client import AsyncSandboxdClient, SandboxdError
+from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.eval.toy import GradeResult, grade
 from agentsandbox.models.base import Model
 from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
@@ -34,8 +35,13 @@ from agentsandbox.models.openai_compat import (
 )
 from agentsandbox.models.prices import PriceTable
 from agentsandbox.toy.suite import ToySuite
-from agentsandbox.toy.workspace import WorkspaceError
 from agentsandbox.trace import TracedClient, TraceWriter
+from agentsandbox.workflow.budgets import Budgets
+from agentsandbox.workflow.engine import EngineConfig, TaskEngine, TaskOutcome
+from agentsandbox.workflow.ops import DockerOps
+from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
+from agentsandbox.workflow.store import Lease
+from agentsandbox.workflow.worker import Job, Worker
 
 CassetteMode = Literal["off", "record", "replay"]
 REAL_MODELS: dict[str, ProviderConfig] = {c.model: c for c in (DEEPSEEK_FLASH, DEEPSEEK_V4_PRO)}
@@ -161,6 +167,14 @@ def make_model(
     return OpenAICompatibleModel(config, prices), None
 
 
+@dataclass(frozen=True)
+class RunHooks:
+    """Test hooks: wrap each task's model; run code at the engine's step points."""
+
+    wrap_model: Callable[[Model], Model] | None = None
+    at_point: Callable[[str, TaskEngine], Awaitable[None]] | None = None
+
+
 async def run_tasks(
     client: AsyncSandboxdClient,
     task_ids: Sequence[str],
@@ -170,17 +184,25 @@ async def run_tasks(
     model: str = "fake",
     cassette: CassetteMode = "off",
     cassette_dir: Path | None = None,
-    limits: CoderLimits | None = None,
+    budgets: Budgets | None = None,
     max_usd: float | None = None,
     suite: ToySuite | None = None,
     run_id: str | None = None,
+    concurrency: int = 1,
+    store_path: Path | None = None,
+    hooks: RunHooks | None = None,
 ) -> RunSummary:
+    """Run the coder on `task_ids` through the durable engine (ADR 0003): each task's steps
+    go to the event store, so a crashed task can be resumed from it."""
     check_model_setup(model, cassette, max_usd)
     suite = suite or ToySuite()
-    limits = limits or CoderLimits()
+    hooks = hooks or RunHooks()
+    budgets = budgets or Budgets()
+    if max_usd is not None:
+        budgets = replace(budgets, run_cost_usd=max_usd)
     prices = PriceTable.load()
     cassette_dir = cassette_dir or CASSETTE_ROOT / model
-    # Small local file writes; the run is sequential, so blocking briefly is harmless.
+    # Small local file writes; blocking briefly is harmless.
     os.makedirs(trace_dir, exist_ok=True)
     summary = RunSummary(
         run_id=run_id or f"toy-{uuid.uuid4().hex[:12]}",
@@ -195,23 +217,100 @@ async def run_tasks(
     summary.runtime, summary.isolated = health.runtime, health.isolated
     if not health.isolated:
         log.warning("sandboxd runs %s: sandboxes are NOT isolated (dev only)", health.runtime)
-    try:
-        for task_id in task_ids:
-            await _run_one(
-                client,
-                summary,
-                suite,
-                task_id,
-                image,
-                trace_dir,
-                model,
-                cassette,
-                cassette_dir,
-                limits,
-                max_usd,
-                prices,
+
+    store = AsyncStore(SQLiteStore(store_path or trace_dir / "store.db"))
+    config = {"model": model, "cassette": cassette, "image": image, "budgets": budgets.to_json()}
+    await store.create_run(summary.run_id, config, _sh("git", "rev-parse", "HEAD"), time.time())
+    await store.add_tasks(summary.run_id, list(task_ids))
+    tapes: dict[str, Cassette | None] = {}
+    records: dict[str, TaskRecord] = {}
+
+    async def factory(lease: Lease) -> Job:
+        task_id = lease.task_id
+        task = suite.agent_task(task_id)
+        llm, tape = make_model(suite, task_id, model, cassette, cassette_dir, prices)
+        tapes[task_id] = tape
+        if hooks.wrap_model is not None:
+            llm = hooks.wrap_model(llm)
+        session = f"{lease.worker}@{lease.epoch}"
+        trace = TraceWriter(
+            trace_dir / f"{task_id}.jsonl", summary.run_id, task_id, append=True, session=session
+        )
+        gtrace = TraceWriter(
+            trace_dir / f"{task_id}.grade.jsonl",
+            summary.run_id,
+            task_id,
+            append=True,
+            session=session,
+        )
+        ops = DockerOps(
+            TracedClient(client, trace), image, labels={"role": "coder", "task": task_id}
+        )
+
+        async def grader(patch: str) -> dict[str, Any]:
+            g = await grade(TracedClient(client, gtrace), image, suite.grader_task(task_id), patch)
+            gtrace.emit(
+                "grade",
+                solved=g.solved,
+                applied=g.applied,
+                error=g.error,
+                fail_to_pass=dict(g.fail_to_pass),
+                pass_to_pass=dict(g.pass_to_pass),
+                suspicious_paths=list(g.suspicious_paths),
             )
-            _write_summary(trace_dir, summary)
+            return g.to_record()
+
+        holder: dict[str, TaskEngine] = {}
+
+        async def at_point(point: str) -> None:
+            if hooks.at_point is not None:
+                await hooks.at_point(point, holder["engine"])
+
+        engine = TaskEngine(
+            store,
+            lease,
+            ops,
+            llm,
+            grader,
+            trace,
+            config=EngineConfig(budgets=budgets, image=image),
+            crash=at_point,
+        )
+        holder["engine"] = engine
+
+        async def close() -> None:
+            await ops.close()
+            trace.close()
+            gtrace.close()
+
+        return Job(engine, task, close)
+
+    async def on_result(lease: Lease, out: TaskOutcome | None, err: BaseException | None) -> None:
+        task_id = lease.task_id
+        if out is None:
+            record = TaskRecord(
+                _internal_error(task_id, summary.prompt_version, err or RuntimeError("?")), None
+            )
+        else:
+            grade_result = GradeResult.from_record(out.grade) if out.grade is not None else None
+            record = TaskRecord(
+                out.result,
+                grade_result,
+                grade_error=None if grade_result is not None else "grading failed",
+            )
+            tape = tapes.get(task_id)
+            if tape is not None and cassette == "replay":
+                try:
+                    tape.assert_complete()
+                except CassetteError as e:
+                    record.cassette_error = str(e)
+        records[task_id] = record
+        summary.records = [records[t] for t in task_ids if t in records]
+        _write_summary(trace_dir, summary)
+
+    worker = Worker(store, summary.run_id, f"worker-{os.getpid()}", concurrency=concurrency)
+    try:
+        await worker.run(factory, on_result)
     finally:
         _write_summary(trace_dir, summary)
     return summary
@@ -221,73 +320,7 @@ def _write_summary(trace_dir: Path, summary: RunSummary) -> None:
     (trace_dir / "summary.json").write_text(json.dumps(summary.to_json(), indent=1) + "\n")
 
 
-async def _run_one(
-    client: AsyncSandboxdClient,
-    summary: RunSummary,
-    suite: ToySuite,
-    task_id: str,
-    image: str,
-    trace_dir: Path,
-    model: str,
-    cassette: CassetteMode,
-    cassette_dir: Path,
-    limits: CoderLimits,
-    max_usd: float | None,
-    prices: PriceTable,
-) -> None:
-    """One task: coder, then grader. Anything unexpected is recorded as error:internal
-    for this task, and the run goes on (the summary is still written)."""
-    task_limits = limits
-    if max_usd is not None:
-        left = max_usd - summary.cost_usd
-        if left <= 0:
-            summary.skipped.append(task_id)
-            return
-        cap = left if limits.max_cost_usd is None else min(left, limits.max_cost_usd)
-        task_limits = replace(limits, max_cost_usd=cap)
-    try:
-        llm, tape = make_model(suite, task_id, model, cassette, cassette_dir, prices)
-        with TraceWriter(trace_dir / f"{task_id}.jsonl", summary.run_id, task_id) as trace:
-            result = await Coder(llm, limits=task_limits).solve(
-                client, image, suite.agent_task(task_id), trace
-            )
-    except Exception as e:  # noqa: BLE001 - one task's bug must not end a paid run
-        log.exception("task %s failed inside the orchestrator", task_id)
-        summary.records.append(
-            TaskRecord(_internal_error(task_id, summary.prompt_version, e), None)
-        )
-        return
-    record = TaskRecord(result, None)
-    if tape is not None and cassette == "replay":
-        try:
-            tape.assert_complete()
-        except CassetteError as e:
-            record.cassette_error = str(e)
-    gpath = trace_dir / f"{task_id}.grade.jsonl"
-    with TraceWriter(gpath, summary.run_id, task_id) as gtrace:
-        try:
-            record.grade = await grade(
-                TracedClient(client, gtrace), image, suite.grader_task(task_id), result.patch
-            )
-        except (SandboxdError, WorkspaceError) as e:
-            record.grade_error = str(e)
-        except Exception as e:  # noqa: BLE001
-            log.exception("grading %s failed inside the orchestrator", task_id)
-            record.grade_error = f"internal: {type(e).__name__}: {e}"
-        g = record.grade
-        gtrace.emit(
-            "grade",
-            solved=bool(g and g.solved),
-            applied=bool(g and g.applied),
-            error=(g.error if g else record.grade_error),
-            fail_to_pass=dict(g.fail_to_pass) if g else {},
-            pass_to_pass=dict(g.pass_to_pass) if g else {},
-            suspicious_paths=list(g.suspicious_paths) if g else [],
-        )
-    summary.records.append(record)
-
-
-def _internal_error(task_id: str, prompt_version: str, e: Exception) -> CoderResult:
+def _internal_error(task_id: str, prompt_version: str, e: BaseException) -> CoderResult:
     """A task the orchestrator itself failed on. Its spend, if any, is unknown here: the
     trace's model_call lines up to the failure hold what was recorded."""
     return CoderResult(

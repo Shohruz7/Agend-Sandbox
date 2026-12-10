@@ -1,4 +1,7 @@
-"""A planted API key never reaches a task trace, through retries and failures too."""
+"""A planted API key never reaches a task trace, through retries and failures too.
+
+The task runs through the engine against the in-memory world, whose `run` tool prints
+the key back as a leaky program in a sandbox might."""
 
 from __future__ import annotations
 
@@ -9,29 +12,14 @@ from typing import Any
 
 import httpx
 import pytest
+from harness import Harness
+from memworld import MemWorld
 
-from agentsandbox.agents.coder import Coder, CoderLimits
 from agentsandbox.models.openai_compat import DEEPSEEK_FLASH, OpenAICompatibleModel
 from agentsandbox.models.prices import PriceTable
-from agentsandbox.models.types import ToolCall, ToolSpec
-from agentsandbox.tools import ToolResult
-from agentsandbox.tools.schema import SCHEMAS
-from agentsandbox.toy.suite import AgentTask
-from agentsandbox.trace import TraceWriter
+from agentsandbox.workflow.budgets import Budgets
 
 KEY = "sk-REDACT-TEST-trace-0123456789abcdef"
-
-
-class EchoTools:
-    """A tool that (badly) echoes the key back, as a leaky program in a sandbox might."""
-
-    def specs(self) -> list[ToolSpec]:
-        return [ToolSpec(n, d, s) for n, (d, s) in SCHEMAS.items()]
-
-    async def call(self, call: ToolCall) -> ToolResult:
-        if call.name == "submit":
-            return ToolResult("submitted", submitted=True)
-        return ToolResult(f"env says DEEPSEEK_API_KEY={KEY}")
 
 
 def completion(tool: str, args: dict[str, Any]) -> dict[str, Any]:
@@ -91,15 +79,12 @@ def test_key_never_reaches_the_trace(
         transport=httpx.MockTransport(handler),
         sleep=no_sleep,
     )
-    path = tmp_path / "t.jsonl"
-    with TraceWriter(path, "run", "toy-x") as trace:
-        res = asyncio.run(
-            Coder(model, limits=CoderLimits(max_turns=5)).run_loop(
-                AgentTask("toy-x", "issue", {}), EchoTools(), trace
-            )
-        )
+    world = MemWorld(run_output=f"env says DEEPSEEK_API_KEY={KEY}")
+    h = Harness(tmp_path, model_factory=lambda: model, world=world, budgets=Budgets(turns=5))
+    out = asyncio.run(h.run())
+    res = out.result
     assert res.ended_by == ("submit" if ending == "submit" else "error")
-    text = path.read_text()
+    text = h.trace_path.read_text()
     assert KEY not in text and KEY not in repr(res)
     # The 429 (and the 401) that echoed the key are traced, scrubbed by the adapter.
     assert "key [redacted]" in text

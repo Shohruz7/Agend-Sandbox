@@ -23,6 +23,7 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient, Limits
 from agentsandbox.toy.suite import GraderTask
@@ -64,6 +65,24 @@ class GradeResult:
             "suspicious_paths": list(self.suspicious_paths),
             "duration_s": round(self.duration_s, 3),
         }
+
+    def to_record(self) -> dict[str, Any]:
+        """Lossless form for the event store (`to_json` plus the raw statuses)."""
+        return {**self.to_json(), "statuses": dict(self.statuses), "duration_s": self.duration_s}
+
+    @classmethod
+    def from_record(cls, d: Mapping[str, Any]) -> GradeResult:
+        return cls(
+            task_id=d["task_id"],
+            solved=d["solved"],
+            applied=d["applied"],
+            error=d["error"],
+            statuses=dict(d.get("statuses", {})),
+            fail_to_pass=dict(d["fail_to_pass"]),
+            pass_to_pass=dict(d["pass_to_pass"]),
+            suspicious_paths=tuple(d["suspicious_paths"]),
+            duration_s=d["duration_s"],
+        )
 
 
 def patch_paths(patch: str) -> set[str]:

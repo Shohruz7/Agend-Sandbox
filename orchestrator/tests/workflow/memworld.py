@@ -52,6 +52,7 @@ class MemWorld:
     kill_at_tool_call: set[int] = field(default_factory=set)
     fail_destroy: bool = False
     fail_tool: str | None = None  # calls to this tool find the sandbox gone
+    run_output: str | None = None  # what `run` prints (default: the command and exit 0)
     slow_tool_s: float = 0.0
 
     def live(self) -> list[str]:
@@ -111,7 +112,7 @@ class MemTools:
                 hits = [p for p in sorted(files) if pat in files[p]]
                 return ToolResult("\n".join(hits) or "no matches")
             case "run":
-                return ToolResult(f"$ {a.get('command')}\nexit 0")
+                return ToolResult(w.run_output or f"$ {a.get('command')}\nexit 0")
             case "apply_patch":
                 return ToolResult("patch does not apply", is_error=True)
             case "submit":

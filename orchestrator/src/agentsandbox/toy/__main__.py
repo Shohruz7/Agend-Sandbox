@@ -19,7 +19,6 @@ import time
 from collections.abc import Iterator
 from pathlib import Path
 
-from agentsandbox.agents.coder import CoderLimits
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import SandboxdUnavailable, spawn_sandboxd
 from agentsandbox.toy.runner import (
@@ -31,6 +30,7 @@ from agentsandbox.toy.runner import (
     write_results,
 )
 from agentsandbox.toy.suite import ToySuite
+from agentsandbox.workflow.budgets import Budgets
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
 
@@ -51,8 +51,15 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p.add_argument(
         "--max-usd", type=float, help="hard USD cap for the whole run (required for a paid run)"
     )
-    p.add_argument("--max-turns", type=int, default=CoderLimits.max_turns)
-    p.add_argument("--max-wall-s", type=float, default=CoderLimits.max_wall_s)
+    p.add_argument("--max-turns", type=int, default=Budgets.turns, help="per-task turn budget")
+    p.add_argument(
+        "--max-active-s",
+        type=float,
+        default=Budgets.time_s,
+        help="per-task active-time budget, in seconds (ADR 0007)",
+    )
+    p.add_argument("--concurrency", type=int, default=1, help="tasks run at once")
+    p.add_argument("--store", type=Path, help="event store file; default: <trace dir>/store.db")
     p.add_argument(
         "--out", type=Path, help="also write the results file into this directory (bench/results)"
     )
@@ -83,9 +90,11 @@ async def _run(args: argparse.Namespace, socket: str, ids: list[str]) -> RunSumm
             model=args.model,
             cassette=args.cassette,
             cassette_dir=args.cassette_dir,
-            limits=CoderLimits(max_turns=args.max_turns, max_wall_s=args.max_wall_s),
+            budgets=Budgets(turns=args.max_turns, time_s=args.max_active_s),
             max_usd=args.max_usd,
             run_id=run_id,
+            concurrency=args.concurrency,
+            store_path=args.store,
         )
 
 
@@ -99,8 +108,8 @@ def main(argv: list[str] | None = None) -> int:
         check_model_setup(args.model, args.cassette, args.max_usd)
         if args.model != "fake" and args.cassette != "replay":
             print(
-                f"paid run: hard cap ${args.max_usd} for the run. The cap is checked after each"
-                " model call, so the last call can go over it by that call's cost.",
+                f"paid run: hard cap ${args.max_usd} for the run. It is checked before and"
+                " after each model call, so each task running can go over it by one call.",
                 file=sys.stderr,
             )
         with sandboxd_socket(args) as socket:
