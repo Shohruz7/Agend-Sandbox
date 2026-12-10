@@ -1,0 +1,5 @@
+# Every prompt version and the sha256 of its body (everything after the "---" line).
+# Changing a prompt's text means a new version string here and in the prompt's first line;
+# results record the version, so a run can always be tied to the exact prompt (SPEC §6.8).
+[coder]
+"coder-v1" = "0aadc4de1b8fb80f85b1e86e3a45dcbc9a27cea4ca87db026464d0a2b3377b2d"
