@@ -13,7 +13,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 
 ## Next
-1. `/milestone M4` → M4a: model layer (protocol, price table, DeepSeek adapter on a mock transport, fake model, cassettes); free
+1. M4a (model layer): built; reviewer pass, then M4b
 2. M4b: tools, coder, toy suite, traces, `make e2e`; free
 3. M4c: the paid toy recording run (1-task trial and your OK first)
 
