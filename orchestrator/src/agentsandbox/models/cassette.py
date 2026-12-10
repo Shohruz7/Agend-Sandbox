@@ -23,6 +23,7 @@ import logging
 import os
 import re
 import tempfile
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -47,10 +48,14 @@ _RULES: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
     (re.compile(r"\(\d+:\d{2}:\d{2}\)"), "(<dur>)"),  # pytest's "(0:01:15)"
     (re.compile(r"\b\d+(?:\.\d+)?\s?(?:ms|s|secs?|seconds)\b"), "<dur>"),
-    (re.compile(r"/tmp/[^\s'\"\]\)]*"), "/tmp/<tmp>"),  # noqa: S108 - a pattern, not a path we use
+    # Stops at ':' and ',' so "rg" output keeps its line numbers and matched text.
+    (re.compile(r"/tmp/[^\s'\"\]\),:]*"), "/tmp/<tmp>"),  # noqa: S108 - a pattern, not a path
     (re.compile(r"\b0x[0-9a-fA-F]{6,}\b"), "0x<addr>"),
-    (re.compile(r"\b[0-9a-f]{12,}\b"), "<hex>"),
+    # Needs a letter, so long decimal numbers (real values) are never hidden.
+    (re.compile(r"\b(?=[0-9a-f]*[a-f])[0-9a-f]{12,}\b"), "<hex>"),
 )
+# Headers that describe the wire encoding; dropped when a read body is handed on.
+_ENCODING_HEADERS = ("content-encoding", "content-length", "transfer-encoding")
 
 
 class CassetteError(ModelError):
@@ -102,8 +107,22 @@ def first_difference(a: Any, b: Any, path: str = "$") -> tuple[str, str, str] | 
             return f"{path}.length", str(len(a)), str(len(b))
         return None
     if a != b:
+        if isinstance(a, str) and isinstance(b, str):
+            return _string_difference(path, a, b)
         return path, _short(a), _short(b)
     return None
+
+
+def _string_difference(path: str, a: str, b: str, context: int = 80) -> tuple[str, str, str]:
+    """Excerpts around the first differing character, so long tool output stays readable."""
+    i = next((k for k, (x, y) in enumerate(zip(a, b, strict=False)) if x != y), min(len(a), len(b)))
+    start = max(0, i - context)
+
+    def cut(s: str) -> str:
+        piece = s[start : i + context]
+        return ("…" if start else "") + piece + ("…" if i + context < len(s) else "")
+
+    return f"{path} (character {i})", json.dumps(cut(a)), json.dumps(cut(b))
 
 
 def _short(v: Any) -> str:
@@ -113,10 +132,11 @@ def _short(v: Any) -> str:
 
 @dataclass
 class Step:
-    request: dict[str, Any]
-    request_sha256: str
+    request: dict[str, Any]  # normalised when recorded
+    request_sha256: str  # of `request` as stored: a check on the file, not on the rules
     status: int
     body: Any
+    started_at: str  # when the recorded attempt started (UTC ISO); replay prices by it
 
 
 class Cassette:
@@ -138,7 +158,10 @@ class Cassette:
 
     @classmethod
     def load(cls, path: Path) -> Cassette:
-        data = json.loads(path.read_text())
+        try:
+            data = json.loads(path.read_text())
+        except (OSError, ValueError) as e:
+            raise CassetteError(f"{path}: can't read cassette ({e})") from e
         if not isinstance(data, dict) or data.get("version") != CASSETTE_VERSION:
             raise CassetteError(f"{path}: not a version {CASSETTE_VERSION} cassette")
         try:
@@ -148,12 +171,17 @@ class Cassette:
                     s["request_sha256"],
                     s["response"]["status"],
                     s["response"]["body"],
+                    s["started_at"],
                 )
                 for s in data["steps"]
             ]
-            return cls(path, data["provider"], data["model"], data["recorded_at"], steps)
+            cassette = cls(path, data["provider"], data["model"], data["recorded_at"], steps)
         except (KeyError, TypeError) as e:
             raise CassetteError(f"{path}: malformed cassette ({e})") from e
+        for i, step in enumerate(steps):
+            if digest(step.request) != step.request_sha256:
+                raise CassetteError(f"{path}: step {i + 1} was edited (its hash doesn't match)")
+        return cassette
 
     def to_json(self) -> dict[str, Any]:
         return {
@@ -166,6 +194,7 @@ class Cassette:
                     "request": s.request,
                     "request_sha256": s.request_sha256,
                     "response": {"status": s.status, "body": s.body},
+                    "started_at": s.started_at,
                 }
                 for s in self.steps
             ],
@@ -179,15 +208,26 @@ class Cassette:
             with os.fdopen(fd, "w") as f:
                 json.dump(self.to_json(), f, indent=1, ensure_ascii=False, sort_keys=True)
                 f.write("\n")
+                f.flush()
+                os.fsync(f.fileno())
             os.replace(tmp, self.path)
         except BaseException:
             Path(tmp).unlink(missing_ok=True)
             raise
 
-    def record(self, request_body: dict[str, Any], status: int, body: Any) -> None:
+    def record(
+        self, request_body: dict[str, Any], status: int, body: Any, started_at: datetime
+    ) -> None:
+        # Rewrites the whole file each step: fine for toy tasks (see M4 follow-ups).
         norm = normalise(request_body)
-        self.steps.append(Step(norm, digest(norm), status, body))
+        self.steps.append(Step(norm, digest(norm), status, body, started_at.isoformat()))
         self.save()
+
+    def next_started_at(self) -> datetime:
+        """When the next step to replay was recorded; replay prices calls by it."""
+        if self._cursor < len(self.steps):
+            return datetime.fromisoformat(self.steps[self._cursor].started_at)
+        return datetime.now(UTC)  # past the end: the request will fail as exhausted
 
     def next_step(self) -> tuple[int, Step]:
         if self._cursor >= len(self.steps):
@@ -210,22 +250,34 @@ class Cassette:
 class RecordingTransport(httpx.AsyncBaseTransport):
     """Passes requests to the real transport and records successful responses."""
 
-    def __init__(self, inner: httpx.AsyncBaseTransport, cassette: Cassette) -> None:
+    def __init__(
+        self,
+        inner: httpx.AsyncBaseTransport,
+        cassette: Cassette,
+        now: Callable[[], datetime] = lambda: datetime.now(UTC),
+    ) -> None:
         self._inner = inner
         self._cassette = cassette
+        self._now = now
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
+        started = self._now()
         response = await self._inner.handle_async_request(request)
-        content = await response.aread()
+        content = await response.aread()  # decoded: gzip and friends are undone here
         if response.status_code == 200:
             try:
                 body = json.loads(content)
             except ValueError:
                 body = None
             if body is not None:
-                self._cassette.record(json.loads(request.content), 200, body)
+                self._cassette.record(json.loads(request.content), 200, body, started)
+        # The body is already decoded, so the headers that describe its wire encoding
+        # must go, or httpx would try to decode it a second time.
+        headers = [
+            (k, v) for k, v in response.headers.items() if k.lower() not in _ENCODING_HEADERS
+        ]
         return httpx.Response(
-            response.status_code, headers=response.headers, content=content, request=request
+            response.status_code, headers=headers, content=content, request=request
         )
 
     async def aclose(self) -> None:
@@ -242,8 +294,11 @@ class ReplayTransport(httpx.AsyncBaseTransport):
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
         n, step = self._cassette.next_step()
         live = normalise(json.loads(request.content))
-        if digest(live) != step.request_sha256:
-            diff = first_difference(step.request, live) or ("$", "<hash only>", "<hash only>")
+        # Both sides go through today's rules, so changing a rule doesn't break old
+        # cassettes (the rules are idempotent on already-normalised text).
+        recorded = normalise(step.request)
+        diff = first_difference(recorded, live)
+        if diff is not None:
             msg = (
                 f"{self._cassette.path}: request {n + 1} differs from the recording at {diff[0]}\n"
                 f"  recorded: {diff[1]}\n  live:     {diff[2]}"
@@ -265,8 +320,9 @@ def recording_model(
     """A real adapter whose successful responses are written to `path`."""
     cassette = Cassette.new(path, config.name, config.model, overwrite=overwrite)
     inner = kw.pop("transport", None) or httpx.AsyncHTTPTransport()
+    now = kw.setdefault("now", lambda: datetime.now(UTC))
     model = OpenAICompatibleModel(
-        config, prices, transport=RecordingTransport(inner, cassette), **kw
+        config, prices, transport=RecordingTransport(inner, cassette, now), **kw
     )
     return model, cassette
 
@@ -281,8 +337,8 @@ def replay_model(
 ) -> tuple[OpenAICompatibleModel, Cassette]:
     """An adapter that replays `path`; needs no key and opens no connection.
 
-    Retry waits are skipped. Cost is priced at replay time, so it can differ from the
-    recording's; the recording run's results file is the source for real spend.
+    Retry waits are skipped. Calls are priced at the time each step was recorded, so
+    replayed cost matches the recording and a USD cap stops at the same point.
     """
     cassette = Cassette.load(path)
     if (cassette.provider, cassette.model) != (config.name, config.model):
@@ -295,7 +351,7 @@ def replay_model(
         prices,
         transport=ReplayTransport(cassette, drift),
         require_key=False,
-        **{"sleep": _no_sleep, **kw},
+        **{"sleep": _no_sleep, "now": cassette.next_started_at, **kw},
     )
     return model, cassette
 

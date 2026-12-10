@@ -106,7 +106,7 @@ def test_a_real_change_fails_naming_the_step_and_path(tmp_path: Path) -> None:
     msg = str(ei.value)
     assert "request 2 differs" in msg
     assert "$.messages[1].content" in msg
-    assert "recorded: b" in msg and "live:     1 failed, 2 passed" in msg
+    assert 'recorded: "b"' in msg and 'live:     "1 failed, 2 passed"' in msg
 
 
 def test_warn_mode_logs_and_serves(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
@@ -178,6 +178,10 @@ def test_no_half_written_cassette_files(tmp_path: Path) -> None:
         ("rootdir: /tmp/pytest-of-a/pytest-3/t0\n", "rootdir: /tmp/<tmp>\n"),
         ("<Calc object at 0x7f3a9c2b1d90>", "<Calc object at 0x<addr>>"),
         ("container 3f2a9b8c7d6e5f40 ready", "container <hex> ready"),
+        # Long decimal numbers are real values, never noise.
+        ("assert 1234567890123 == 1234567890124", "assert 1234567890123 == 1234567890124"),
+        # rg output keeps its line number and match after a temp path.
+        ("/tmp/w/a.py:12:    x = 1", "/tmp/<tmp>:12:    x = 1"),  # noqa: S108
         ("at 2026-12-10T09:41:07.123Z done", "at <ts> done"),
         ("2026-12-10 09:41:07+00:00", "<ts>"),
         # Not noise: short numbers, short hex, ordinary words.
@@ -199,3 +203,118 @@ def test_first_difference() -> None:
     assert first_difference({"a": [1, 2]}, {"a": [1, 3]}) == ("$.a[1]", "2", "3")
     assert first_difference({"a": [1]}, {"a": [1, 2]}) == ("$.a.length", "1", "2")
     assert first_difference({"a": 1}, {"b": 1}) == ("$.a", "1", "<missing>")
+
+
+def test_rules_on_a_real_tool_output_sample() -> None:
+    # git log and a timestamped log line, as an agent's `run` tool would return them.
+    sample = (
+        "commit 9f86d081884c7d659a2feaa0c55ad015a3bf4f1b\n"
+        "Date:   2026-12-10T09:41:07+00:00\n"
+        "2026-12-10 09:41:07.512 INFO worker started in 0.42s\n"
+        "ERROR at line 1234567890123\n"
+    )
+    assert normalise(sample) == (
+        "commit <hex>\nDate:   <ts>\n"
+        "<ts> INFO worker started in <dur>\nERROR at line 1234567890123\n"
+    )
+
+
+def test_recording_a_gzip_reply_works_and_replays(tmp_path: Path) -> None:
+    import gzip
+
+    body = json.dumps(completion(content="zipped")).encode()
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        return httpx.Response(
+            200,
+            headers={"content-encoding": "gzip", "content-type": "application/json"},
+            stream=httpx.ByteStream(gzip.compress(body)),
+        )
+
+    path = tmp_path / "gz.json"
+    model, _ = recording_model(
+        DEEPSEEK_FLASH, PriceTable.load(), path, transport=httpx.MockTransport(handler)
+    )
+    assert run(model.complete(convo("a"), [], Params())).message.text == "zipped"
+    replayed, _ = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)
+    assert run(replayed.complete(convo("a"), [], Params())).message.text == "zipped"
+
+
+def test_replay_prices_each_call_at_its_recorded_time(tmp_path: Path) -> None:
+    from datetime import UTC, datetime
+
+    peak = datetime(2026, 12, 7, 2, 0, tzinfo=UTC)  # Monday 02:00 UTC
+    path = tmp_path / "t.json"
+    model, _ = recording_model(
+        DEEPSEEK_FLASH,
+        PriceTable.load(),
+        path,
+        transport=httpx.MockTransport(Recorder([ok(completion())])),
+        now=lambda: peak,
+    )
+    live = run(model.complete(convo("a"), [], Params()))
+    replayed, _ = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)  # no `now` given
+    r = run(replayed.complete(convo("a"), [], Params()))
+    assert (r.cost_usd, r.price_window) == (live.cost_usd, "peak")
+
+
+def test_a_rule_added_later_does_not_break_old_cassettes(tmp_path: Path) -> None:
+    from agentsandbox.models.cassette import digest
+
+    path = record(tmp_path, [ok(completion())], [convo("a")])
+    data = json.loads(path.read_text())
+    # As if recorded before the duration rule existed: the raw text was stored.
+    step = data["steps"][0]
+    step["request"]["messages"][1]["content"] = "1 passed in 0.07s"
+    step["request_sha256"] = digest(step["request"])
+    path.write_text(json.dumps(data))
+    model, _ = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)
+    run(model.complete(convo("1 passed in 2.50s"), [], Params()))
+
+
+def test_an_edited_cassette_is_refused(tmp_path: Path) -> None:
+    path = record(tmp_path, [ok(completion())], [convo("a")])
+    data = json.loads(path.read_text())
+    data["steps"][0]["request"]["messages"][1]["content"] = "tampered"
+    path.write_text(json.dumps(data))
+    with pytest.raises(CassetteError, match="step 1 was edited"):
+        Cassette.load(path)
+
+
+def test_unreadable_cassettes_are_cassette_errors(tmp_path: Path) -> None:
+    with pytest.raises(CassetteError, match="can't read"):
+        Cassette.load(tmp_path / "missing.json")
+    bad = tmp_path / "bad.json"
+    bad.write_text("{not json")
+    with pytest.raises(CassetteError, match="can't read"):
+        Cassette.load(bad)
+
+
+def test_long_string_differences_show_the_changed_part() -> None:
+    from agentsandbox.models.cassette import first_difference
+
+    a = "x" * 3000 + "PASSED" + "y" * 500
+    b = "x" * 3000 + "FAILED" + "y" * 500
+    path, rec, live = first_difference({"c": a}, {"c": b}) or ("", "", "")
+    assert path == "$.c (character 3000)"
+    assert "PASSED" in rec and "FAILED" in live
+    assert len(rec) < 200
+
+
+def test_a_failed_save_keeps_the_old_file_and_leaves_no_temp(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import agentsandbox.models.cassette as cassette_mod
+
+    path = record(tmp_path, [ok(completion())], [convo("a")])
+    before = path.read_text()
+    c = Cassette.load(path)
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise OSError("disk full")
+
+    monkeypatch.setattr(cassette_mod.json, "dump", boom)
+    with pytest.raises(OSError, match="disk full"):
+        c.save()
+    assert path.read_text() == before
+    assert [p.name for p in path.parent.iterdir()] == ["toy-01.json"]

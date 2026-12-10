@@ -121,3 +121,40 @@ def test_bad_scripts_are_refused(data: Any) -> None:
 def test_empty_script_is_refused() -> None:
     with pytest.raises(ValueError):
         FakeModel([])
+
+
+def test_failure_paths_can_be_scripted() -> None:
+    steps = parse_script(
+        {
+            "version": 1,
+            "steps": [
+                {
+                    "tool_calls": [{"name": "read_file", "raw_arguments": '{"path": '}],
+                    "reasoning_content": "hmm",
+                },
+                {"tool_calls": [{"name": "rm_rf"}], "allow_unknown_tool": True},
+                {"text": "cut off", "stop_reason": "max_tokens"},
+            ],
+        }
+    )
+    model = FakeModel(steps)
+    r1 = run(model.complete(MSG, TOOLS, Params()))
+    call = r1.message.tool_calls[0]
+    assert call.arguments is None and call.raw_arguments == '{"path": ' and call.error
+    assert r1.message.reasoning_content == "hmm"
+    assert run(model.complete(MSG, TOOLS, Params())).message.tool_calls[0].name == "rm_rf"
+    assert run(model.complete(MSG, TOOLS, Params())).stop_reason == "max_tokens"
+
+
+@pytest.mark.parametrize(
+    "step",
+    [
+        {"text": "x", "stop_reason": "done"},
+        {"text": "x", "reasoning_content": 3},
+        {"text": "x", "allow_unknown_tool": "yes"},
+        {"tool_calls": [{"name": "a", "raw_arguments": 5}]},
+    ],
+)
+def test_bad_failure_path_keys_are_refused(step: dict[str, Any]) -> None:
+    with pytest.raises(ValueError):
+        parse_script({"version": 1, "steps": [step]})
