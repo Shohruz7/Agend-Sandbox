@@ -19,7 +19,7 @@ Package `orchestrator/src/agentsandbox/models/`:
 - **DeepSeek adapter** (`openai_compat.py`): one httpx adapter for OpenAI-compatible APIs.
   - `reasoning_content` goes back on every later assistant turn.
   - Malformed tool arguments are kept raw for the loop to report back to the model.
-  - Retries: up to 5 attempts on 429, 500, 503, 504, transport errors, a 300 s overall deadline per attempt, and a 200 with `insufficient_system_resource`. Waits use full jitter capped at 60 s, and `retry-after` is honoured.
+  - Retries: up to 5 attempts on 429, 500, 502, 503, 504, transport errors, a 300 s overall deadline per attempt, and a 200 with `insufficient_system_resource` or `aborted`. Waits use full jitter capped at 60 s, and `retry-after` is honoured.
   - Everything else is a typed error (`ModelAuthError`, `ModelBalanceError`, `ModelRequestError`, `ModelResponseError`, `ModelUnavailableError`), and each carries the attempts made.
 - **Fake model** (`fake.py`): plays a JSON script of tool calls and text; running out of script, or drifting from it, is an error.
 - **Cassettes** (`cassette.py`): `recording_model` and `replay_model`.

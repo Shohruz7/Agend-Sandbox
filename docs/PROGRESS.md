@@ -36,14 +36,13 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | Workspace volumes as built (no `nodev` on the XFS mount, helper-made `w/` subpath); snapshots in deterministic pax, hash re-checked on restore; memory check passed | [0005](adr/0005-workspace-storage-and-snapshots.md) M3c amendment, [0002](adr/0002-sandboxd-api.md) M3c amendment |
 | 2026-12-10 | E3 start latency stays dev-only (runc and gVisor on different VMs); the resume number waits for the bench host | [benchmarks](benchmarks.md) E3 |
 | 2026-12-09 | Models: one httpx `OpenAICompatible` adapter; DeepSeek `deepseek-flash` (thinking on) for the toy recording and M8, with `deepseek-v4-pro` or a local vLLM model (Qwen, Kimi, GLM) as fallbacks; cassettes are ordered per task, each step checked against a normalised request; time-of-day price table, holidays counted as peak | [0008](adr/0008-model-abstraction-and-testing.md) |
+| 2026-12-10 | Models also retry HTTP 502 and a 200 with `finish_reason: aborted` (ADR 0008 amendment) | [0008](adr/0008-model-abstraction-and-testing.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
-
-- ADR 0008 retries only 429/500/503/504 and `insufficient_system_resource`. Amend it to also retry 502 (gateway) and `finish_reason: aborted`, or keep it as is?
 
 ## Later / ideas (not in scope yet)
 - Export the exec kill reasons and start latency as Prometheus metrics (M9)

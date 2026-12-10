@@ -30,7 +30,7 @@ def err(
     return httpx.Response(status, json={"error": {"message": message}}, headers=headers or {})
 
 
-@pytest.mark.parametrize("status", [429, 500, 503, 504])
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
 def test_retryable_status_then_success(status: int) -> None:
     sleeps = Sleeps()
     rec = Recorder([err(status), err(status), ok(completion(content="finally"))])
@@ -122,19 +122,28 @@ def test_a_200_without_an_answer_is_retried_and_its_tokens_counted() -> None:
     assert r.usage == answered.usage
 
 
-@pytest.mark.parametrize("status", [501, 502, 505])
-def test_other_5xx_fail_at_once_as_adr_0008_lists_only_500_503_504(status: int) -> None:
+@pytest.mark.parametrize("status", [501, 505])
+def test_other_5xx_fail_at_once(status: int) -> None:
     rec = Recorder([err(status, "bad gateway"), ok(completion())])
     with pytest.raises(ModelUnavailableError, match=f"HTTP {status} \\(not retried\\)") as ei:
         run(make_model(rec).complete(MSG, [], Params()))
     assert len(rec.requests) == 1 and len(ei.value.attempts) == 1
 
 
-def test_aborted_is_not_retried() -> None:
-    rec = Recorder([ok(completion(finish="aborted")), ok(completion())])
-    with pytest.raises(ModelResponseError, match="aborted") as ei:
+def test_aborted_is_retried_and_its_tokens_counted() -> None:
+    rec = Recorder([ok(completion(finish="aborted", hit=0, miss=1000, out=50)), ok(completion())])
+    r = run(make_model(rec).complete(MSG, [], Params()))
+    assert r.message.text == "ok" and len(rec.requests) == 2
+    wasted, _ = r.attempts
+    assert wasted.error == "finish_reason aborted" and wasted.cost_usd > 0
+
+
+def test_aborted_every_time_runs_out_of_attempts() -> None:
+    rec = Recorder([ok(completion(finish="aborted"))] * 5)
+    with pytest.raises(
+        ModelUnavailableError, match="5 attempts failed; last: finish_reason aborted"
+    ):
         run(make_model(rec).complete(MSG, [], Params()))
-    assert len(rec.requests) == 1 and len(ei.value.attempts) == 1
 
 
 def test_every_error_carries_the_attempts_made() -> None:

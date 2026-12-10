@@ -6,8 +6,7 @@
 ## Made while building (M4a)
 | Decision | Why |
 |---|---|
-| Only the statuses ADR 0008 lists are retried (429, 500, 503, 504); any other 5xx fails at once with `ModelUnavailableError` | The ADR is binding; whether to add 502 is an open question for you |
-| `finish_reason: aborted` is not retried (a `ModelResponseError`) | ADR 0008 lists only `insufficient_system_resource` |
+| Retried: 429, 500, 502, 503, 504, and 200s with `insufficient_system_resource` or `aborted`; any other 5xx fails at once with `ModelUnavailableError` | ADR 0008 and its 2026-12-10 amendment (502 and `aborted` added after the review) |
 | A fresh `httpx.AsyncClient` per `complete()` call | A client is bound to its event loop; one TLS handshake per call is small next to model latency |
 | A tool error goes to the model as `[tool error] <text>` | The OpenAI format has no error flag on tool results |
 | Assistant `content` is sent as `""` when the model gave none | Accepted with and without tool calls by OpenAI-compatible APIs; `null` isn't always |

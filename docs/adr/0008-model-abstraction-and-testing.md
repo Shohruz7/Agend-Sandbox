@@ -115,6 +115,13 @@ Each rule has a unit test with a real pytest output sample.
   - cassette drift turns out to be common even after normalisation;
   - a second real provider is added and its quirks don't fit the one adapter.
 
+### Amendment 2026-12-10 (M4a review: two more retryable failures), accepted
+The retry list above missed two failures that are transient, not something a person must fix:
+- **HTTP 502** (bad gateway): a proxy or load balancer in front of the provider failed to reach it. It's as transient as 503, and an OpenAI-compatible endpoint behind a gateway (vLLM, a hosted proxy) returns it routinely.
+- **A 200 with `finish_reason` `aborted`**: DeepSeek lists it as a request ended early on its side. Like `insufficient_system_resource`, it carries no usable answer.
+
+Both are now retried under the same policy (5 attempts, full-jitter backoff, tokens of the failed attempt counted in the call's cost). Every other 5xx still fails at once with `ModelUnavailableError`, and the 4xx rules are unchanged.
+
 ## Interview angle
 - **Q: Why not just use the provider SDK?** A: The SPEC needs one retry and cost policy across providers that I can test with a fake clock, and every OpenAI-compatible endpoint has small differences (DeepSeek's `reasoning_content`, its cache-hit usage fields). Owning a thin httpx adapter kept those in one tested module with no new dependency. Swapping in an SDK later is one module behind the protocol.
 - **Q: How do you test an LLM agent without paying for calls, and without the test lying to you?** A: Two layers. A scripted fake model drives the full pipeline in CI, which proves the plumbing. Recorded cassettes from one real run prove the real model's path replays. Cassettes are an ordered list per task, each step checked against a normalised copy of the request, so timing noise doesn't break replay, and a real change (prompt, tools, model) fails with a diff instead of silently serving a stale answer.

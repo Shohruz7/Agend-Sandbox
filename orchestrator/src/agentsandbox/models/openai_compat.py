@@ -66,10 +66,11 @@ _FINISH: dict[str, StopReason] = {
     "length": "max_tokens",
     "content_filter": "content_filter",
 }
-# Retried, as ADR 0008 lists them. Other 5xx fail at once with ModelUnavailableError.
-_RETRY_STATUS = frozenset({429, 500, 503, 504})
-# A 200 with this carries no answer; DeepSeek uses it for server-side trouble.
-_RETRY_FINISH = frozenset({"insufficient_system_resource"})
+# Retried, as ADR 0008 (and its M4a amendment) lists them. Other 5xx fail at once
+# with ModelUnavailableError.
+_RETRY_STATUS = frozenset({429, 500, 502, 503, 504})
+# A 200 with one of these carries no answer: server-side trouble or a dropped request.
+_RETRY_FINISH = frozenset({"insufficient_system_resource", "aborted"})
 _KEY_LIKE = re.compile(r"sk-[A-Za-z0-9_\-]{8,}")
 TOOL_ERROR_PREFIX = "[tool error] "
 
