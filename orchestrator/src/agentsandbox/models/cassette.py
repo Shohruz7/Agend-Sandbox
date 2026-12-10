@@ -2,10 +2,13 @@
 
 A cassette is one JSON file per task: the ordered list of the task's model calls.
 Each step stores a normalised copy of the request and the response body. Replay
-serves the steps in order and checks each live request against the recorded one,
-after normalisation. Known noise (durations, temp paths, long hex ids, memory
-addresses, timestamps) doesn't break replay; a real change (prompt, tools, model,
-the agent taking another path) fails with the step and the first difference.
+picks the step by the turn (the number of assistant messages in the request, ADR
+0003), so a task resumed after a crash is served the turn it asks for; steps of the
+same turn (a retried 200, such as `aborted`) are served in order. Each live request
+is checked against the recorded one, after normalisation. Known noise (durations,
+temp paths, long hex ids, memory addresses, timestamps) doesn't break replay; a real
+change (prompt, tools, model, the agent taking another path) fails with the step and
+the first difference.
 
 Normalisation applies only to the compared copy, never to what the model sees.
 Headers are never stored, so the API key can't end up in a cassette.
@@ -23,7 +26,7 @@ import logging
 import os
 import re
 import tempfile
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -34,6 +37,7 @@ import httpx
 from agentsandbox.models.errors import ModelError
 from agentsandbox.models.openai_compat import OpenAICompatibleModel, ProviderConfig
 from agentsandbox.models.prices import PriceTable
+from agentsandbox.models.types import Message, Params, Response, ToolSpec, turn_of
 
 log = logging.getLogger(__name__)
 
@@ -149,6 +153,7 @@ class Cassette:
         self.recorded_at = recorded_at
         self.steps = steps
         self._cursor = 0
+        self._served: set[int] = set()
 
     @classmethod
     def new(cls, path: Path, provider: str, model: str, *, overwrite: bool = False) -> Cassette:
@@ -223,6 +228,21 @@ class Cassette:
         self.steps.append(Step(norm, digest(norm), status, body, started_at.isoformat()))
         self.save()
 
+    def _turn(self, i: int) -> int:
+        messages = self.steps[i].request.get("messages", [])
+        return sum(1 for m in messages if isinstance(m, dict) and m.get("role") == "assistant")
+
+    def seek_turn(self, turn: int) -> None:
+        """Position replay at `turn`. The next step in order is kept when it is for this
+        turn (a first pass, or a recorded retry); otherwise replay moves to the turn's
+        first step (a turn asked again after a resume). An unrecorded turn leaves
+        replay past the end, so the request fails as exhausted."""
+        if self._cursor < len(self.steps) and self._turn(self._cursor) == turn:
+            return
+        self._cursor = next(
+            (i for i in range(len(self.steps)) if self._turn(i) == turn), len(self.steps)
+        )
+
     def next_started_at(self) -> datetime:
         """When the next step to replay was recorded; replay prices calls by it."""
         if self._cursor < len(self.steps):
@@ -236,14 +256,16 @@ class Cassette:
             )
         n = self._cursor
         self._cursor += 1
+        self._served.add(n)
         return n, self.steps[n]
 
     def assert_complete(self) -> None:
-        unused = len(self.steps) - self._cursor
+        """Every recorded step was served at least once."""
+        unused = len(self.steps) - len(self._served)
         if unused:
             raise CassetteMismatch(
                 f"{self.path}: {unused} recorded step(s) never requested "
-                f"(replayed {self._cursor} of {len(self.steps)})"
+                f"(replayed {len(self._served)} of {len(self.steps)})"
             )
 
 
@@ -327,6 +349,22 @@ def recording_model(
     return model, cassette
 
 
+class ReplayModel:
+    """The replaying adapter, positioned on the request's turn before each call, so
+    pricing at the recorded time and the served step both follow the turn."""
+
+    def __init__(self, inner: OpenAICompatibleModel, cassette: Cassette) -> None:
+        self.name = inner.name
+        self._inner = inner
+        self._cassette = cassette
+
+    async def complete(
+        self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
+    ) -> Response:
+        self._cassette.seek_turn(turn_of(messages))
+        return await self._inner.complete(messages, tools, params)
+
+
 def replay_model(
     config: ProviderConfig,
     prices: PriceTable,
@@ -334,7 +372,7 @@ def replay_model(
     *,
     drift: Drift = "fail",
     **kw: Any,
-) -> tuple[OpenAICompatibleModel, Cassette]:
+) -> tuple[ReplayModel, Cassette]:
     """An adapter that replays `path`; needs no key and opens no connection.
 
     Retry waits are skipped. Calls are priced at the time each step was recorded, so
@@ -353,7 +391,7 @@ def replay_model(
         require_key=False,
         **{"sleep": _no_sleep, "now": cassette.next_started_at, **kw},
     )
-    return model, cassette
+    return ReplayModel(model, cassette), cassette
 
 
 async def _no_sleep(_s: float) -> None:

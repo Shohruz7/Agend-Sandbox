@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from agentsandbox.models import Params, ToolSpec, UserMessage
+from agentsandbox.models import AssistantMessage, Params, ToolSpec, UserMessage
 from agentsandbox.models.fake import (
     FakeModel,
     FakeStep,
@@ -23,6 +23,11 @@ TOOLS = [
     ToolSpec("submit", "s", {"type": "object"}),
 ]
 MSG = [UserMessage("fix it")]
+
+
+def after(turns: int) -> list[Any]:
+    """A conversation that already carries `turns` assistant replies."""
+    return [*MSG, *(AssistantMessage(text=f"reply {i}") for i in range(turns))]
 
 
 def run(coro: Any) -> Any:
@@ -41,8 +46,8 @@ def test_plays_steps_in_order_with_deterministic_ids() -> None:
             FakeStep(text="done", usage=Usage(1, 2, 3)),
         ]
     )
-    r1 = run(m.complete(MSG, TOOLS, Params()))
-    r2 = run(m.complete(MSG, TOOLS, Params()))
+    r1 = run(m.complete(after(0), TOOLS, Params()))
+    r2 = run(m.complete(after(1), TOOLS, Params()))
     assert [c.id for c in r1.message.tool_calls] == ["fake-1-1", "fake-1-2"]
     assert r1.message.tool_calls[0].arguments == {"path": "a.py"}
     assert r1.stop_reason == "tool_calls"
@@ -61,9 +66,9 @@ def test_a_second_run_of_the_same_script_is_identical() -> None:
 
 def test_running_out_of_script_is_an_error_naming_the_step() -> None:
     m = FakeModel([FakeStep(text="x")], label="toy-01")
-    run(m.complete(MSG, TOOLS, Params()))
+    run(m.complete(after(0), TOOLS, Params()))
     with pytest.raises(ScriptExhausted, match=r"toy-01: asked for step 2 but the script has 1"):
-        run(m.complete(MSG, TOOLS, Params()))
+        run(m.complete(after(1), TOOLS, Params()))
 
 
 def test_message_count_check_catches_drift() -> None:
@@ -88,7 +93,7 @@ def test_from_file_round_trip(tmp_path: Path) -> None:
                     {"tool_calls": [{"name": "read_file", "arguments": {"path": "x"}}]},
                     {
                         "text": "ok",
-                        "expect_messages": 1,
+                        "expect_messages": 2,
                         "usage": {"input_cache_miss": 7, "output": 2},
                     },
                 ],
@@ -96,8 +101,8 @@ def test_from_file_round_trip(tmp_path: Path) -> None:
         )
     )
     m = FakeModel.from_file(p)
-    assert run(m.complete(MSG, TOOLS, Params())).message.tool_calls[0].name == "read_file"
-    r = run(m.complete(MSG, TOOLS, Params()))
+    assert run(m.complete(after(0), TOOLS, Params())).message.tool_calls[0].name == "read_file"
+    r = run(m.complete(after(1), TOOLS, Params()))
     assert r.usage == Usage(0, 7, 2, 0)
 
 
@@ -138,12 +143,12 @@ def test_failure_paths_can_be_scripted() -> None:
         }
     )
     model = FakeModel(steps)
-    r1 = run(model.complete(MSG, TOOLS, Params()))
+    r1 = run(model.complete(after(0), TOOLS, Params()))
     call = r1.message.tool_calls[0]
     assert call.arguments is None and call.raw_arguments == '{"path": ' and call.error
     assert r1.message.reasoning_content == "hmm"
-    assert run(model.complete(MSG, TOOLS, Params())).message.tool_calls[0].name == "rm_rf"
-    assert run(model.complete(MSG, TOOLS, Params())).stop_reason == "max_tokens"
+    assert run(model.complete(after(1), TOOLS, Params())).message.tool_calls[0].name == "rm_rf"
+    assert run(model.complete(after(2), TOOLS, Params())).stop_reason == "max_tokens"
 
 
 @pytest.mark.parametrize(
@@ -158,3 +163,25 @@ def test_failure_paths_can_be_scripted() -> None:
 def test_bad_failure_path_keys_are_refused(step: dict[str, Any]) -> None:
     with pytest.raises(ValueError):
         parse_script({"version": 1, "steps": [step]})
+
+
+def test_the_step_follows_the_turn_so_a_resumed_task_gets_the_same_reply() -> None:
+    m = FakeModel([FakeStep(text="first"), FakeStep(text="second"), FakeStep(text="third")])
+    assert run(m.complete(after(0), TOOLS, Params())).message.text == "first"
+    assert run(m.complete(after(1), TOOLS, Params())).message.text == "second"
+    # A crash after turn 2's reply: the resumed task asks for turn 2 again.
+    again = run(m.complete(after(1), TOOLS, Params()))
+    assert again.message.text == "second"
+    assert [c.id for c in again.message.tool_calls] == []
+    # A fresh model resumed at turn 3 starts there, without replaying earlier turns.
+    fresh = FakeModel([FakeStep(text="first"), FakeStep(text="second"), FakeStep(text="third")])
+    assert run(fresh.complete(after(2), TOOLS, Params())).message.text == "third"
+    assert (fresh.steps_used, fresh.remaining()) == (1, 2)
+
+
+def test_tool_call_ids_are_stable_for_a_turn_asked_again() -> None:
+    script = [FakeStep(tool_calls=(FakeToolCall("submit", {}),))]
+    m = FakeModel(script)
+    a = run(m.complete(after(0), TOOLS, Params()))
+    b = run(m.complete(after(0), TOOLS, Params()))
+    assert a.message == b.message

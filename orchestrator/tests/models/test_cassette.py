@@ -11,7 +11,13 @@ import httpx
 import pytest
 from conftest import KEY, OFF_PEAK, Recorder, completion, ok
 
-from agentsandbox.models import Params, PriceTable, ToolResultMessage, UserMessage
+from agentsandbox.models import (
+    AssistantMessage,
+    Params,
+    PriceTable,
+    ToolResultMessage,
+    UserMessage,
+)
 from agentsandbox.models.cassette import (
     Cassette,
     CassetteError,
@@ -46,8 +52,10 @@ def run(coro: Any) -> Any:
     return asyncio.run(coro)
 
 
-def convo(tool_output: str) -> list[Any]:
-    return [UserMessage("fix the bug"), ToolResultMessage("call_1", tool_output)]
+def convo(tool_output: str, turns: int = 0) -> list[Any]:
+    """A request for turn `turns`: it carries that many assistant replies."""
+    replies = [AssistantMessage(text=f"reply {i}") for i in range(turns)]
+    return [UserMessage("fix the bug"), *replies, ToolResultMessage("call_1", tool_output)]
 
 
 def record(tmp_path: Path, replies: list[httpx.Response], requests: list[list[Any]]) -> Path:
@@ -126,7 +134,7 @@ def test_extra_and_unused_steps_fail(tmp_path: Path) -> None:
         cassette.assert_complete()
     run(model.complete(convo("b"), [], Params()))
     with pytest.raises(CassetteExhausted, match="request 3 but only 2 recorded"):
-        run(model.complete(convo("c"), [], Params()))
+        run(model.complete(convo("c", turns=1), [], Params()))  # turn 1 was never recorded
 
 
 def test_only_successful_responses_are_recorded(tmp_path: Path) -> None:
@@ -318,3 +326,30 @@ def test_a_failed_save_keeps_the_old_file_and_leaves_no_temp(
         c.save()
     assert path.read_text() == before
     assert [p.name for p in path.parent.iterdir()] == ["toy-01.json"]
+
+
+def test_replay_follows_the_turn_so_a_resumed_task_is_served_its_turn(tmp_path: Path) -> None:
+    replies = [ok(completion(content=t)) for t in ("t0", "t1", "t2")]
+    path = record(tmp_path, replies, [convo("a", 0), convo("b", 1), convo("c", 2)])
+    model, cassette = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)
+    assert run(model.complete(convo("a", 0), [], Params())).message.text == "t0"
+    assert run(model.complete(convo("b", 1), [], Params())).message.text == "t1"
+    # A crash after turn 1's reply: the resumed task asks for turn 1 again.
+    assert run(model.complete(convo("b", 1), [], Params())).message.text == "t1"
+    assert run(model.complete(convo("c", 2), [], Params())).message.text == "t2"
+    cassette.assert_complete()
+    # A fresh process resuming at turn 2 starts there; earlier turns stay unserved.
+    fresh, tape = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)
+    assert run(fresh.complete(convo("c", 2), [], Params())).message.text == "t2"
+    with pytest.raises(CassetteMismatch, match="2 recorded step"):
+        tape.assert_complete()
+
+
+def test_a_recorded_retry_within_a_turn_is_served_in_order(tmp_path: Path) -> None:
+    # Two 200s for the same turn, as when an `aborted` reply was retried.
+    replies = [ok(completion(content="first try")), ok(completion(content="second try"))]
+    path = record(tmp_path, replies, [convo("a", 0), convo("a", 0)])
+    model, cassette = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)
+    assert run(model.complete(convo("a", 0), [], Params())).message.text == "first try"
+    assert run(model.complete(convo("a", 0), [], Params())).message.text == "second try"
+    cassette.assert_complete()

@@ -7,6 +7,7 @@ an adapter sees provider JSON.
 from __future__ import annotations
 
 import json
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any, Literal
@@ -133,3 +134,8 @@ class Response:
     model_returned: str
     latency_s: float
     attempts: tuple[Attempt, ...] = field(default=())
+
+
+def turn_of(messages: Sequence[Message]) -> int:
+    """The turn a request is for: the number of assistant messages it already carries."""
+    return sum(isinstance(m, AssistantMessage) for m in messages)
