@@ -57,6 +57,7 @@ E3 start latency (dev machines, `docs/benchmarks.md`): warm-pool gVisor p50 10.9
 - **`make escape`:** 12/12 contained in each setup, with cold and pooled sandboxes.
 - **ADR 0005's open memory check passed:** a 128 MiB sandbox wrote a 256 MiB workspace file and read it back under runc and gVisor without being OOM-killed.
 - **Reviewer subagent** on each part (M3a, M3b, M3c): no blocking findings left; should-fix items fixed or recorded in `followups.md` (disk isn't part of capacity yet).
+- **Wrap re-run (2026-12-10, after the E3 runs):** `make lint` and `make test` again under runc (Docker Desktop) and runsc (Lima VM): all passing, nothing leaked. Acceptance → evidence: `docs/progress/M3-pool-snapshots-leases/acceptance.md`.
 - **CI on this PR:** all three jobs passed (runc, gVisor, nightly escape under gVisor). The XFS loop-file step mounted `/var/lib/docker/volumes` with `prjquota` on GitHub's runners; the escape suite was 12/12 cold and pool under both runtimes; no leaked containers or volumes.
 
 ## Acceptance criteria

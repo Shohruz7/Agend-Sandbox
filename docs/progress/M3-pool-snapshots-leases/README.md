@@ -1,6 +1,6 @@
 # M3: Warm pool, snapshots, leases
 
-**Status:** built; E3 start-latency dev numbers measured (`docs/benchmarks.md`, E3).
+**Status:** done 2026-12-10 (PR #3). Acceptance → evidence: [acceptance.md](acceptance.md). E3 dev numbers: `docs/benchmarks.md`.
 - **M3a** (leases, reaper, reconciliation, capacity): done; reviewer findings fixed.
 - **M3b** (warm pool, E3 start latency): done; reviewer findings fixed. E3 rows measured 2026-12-10 at `768040b`.
 - **M3c** (workspace volumes, snapshots): built.
