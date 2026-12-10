@@ -109,6 +109,7 @@ class OpenAICompatibleModel:
         max_attempts: int = 5,
         base_wait_s: float = 1.0,
         max_wait_s: float = 60.0,
+        require_key: bool = True,
     ) -> None:
         if max_attempts < 1:
             raise ValueError("max_attempts must be >= 1")
@@ -123,6 +124,8 @@ class OpenAICompatibleModel:
         self._max_attempts = max_attempts
         self._base_wait = base_wait_s
         self._max_wait = max_wait_s
+        # False only for cassette replay, which never reaches the provider.
+        self._require_key = require_key
 
     def request_body(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
@@ -162,9 +165,11 @@ class OpenAICompatibleModel:
             timeout=httpx.Timeout(self._deadline),
         ) as client:
             for n in range(1, self._max_attempts + 1):
-                key = os.environ.get(self.config.api_key_env)
+                key = os.environ.get(self.config.api_key_env) or ""
                 if not key:
-                    raise MissingApiKey(self.config.api_key_env)
+                    if self._require_key:
+                        raise MissingApiKey(self.config.api_key_env)
+                    key = "replay-no-key"
                 started = self._now()
                 t0 = time.monotonic()
                 retry_after: float | None = None
