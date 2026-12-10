@@ -555,6 +555,9 @@ pub async fn reap_once(st: &Arc<AppState>) -> u64 {
             tracing::warn!(error = %e, "reconciliation retry failed");
         }
     }
+    if let Err(e) = st.backend.retry_cleanup().await {
+        tracing::warn!(error = %e, "cleanup retry failed");
+    }
     let due = st.registry.take_expired(Instant::now());
     let mut set = JoinSet::new();
     for d in due {

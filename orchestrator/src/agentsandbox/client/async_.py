@@ -92,10 +92,16 @@ class AsyncSandboxdClient:
         key = idempotency_key or c.new_idempotency_key()
         body = c.create_body(image, limits, ttl_s, labels, from_snapshot)
         headers = c.create_headers(key)
+        # A restore streams the whole snapshot: allow it as long as a snapshot.
+        timeout = c.SNAPSHOT_HTTP_TIMEOUT_S if from_snapshot is not None else self._timeout
         try:
-            resp = await self._request("POST", "/v1/sandboxes", json=body, headers=headers)
+            resp = await self._request(
+                "POST", "/v1/sandboxes", json=body, headers=headers, timeout=timeout
+            )
         except TransportError:
-            resp = await self._request("POST", "/v1/sandboxes", json=body, headers=headers)
+            resp = await self._request(
+                "POST", "/v1/sandboxes", json=body, headers=headers, timeout=timeout
+            )
         return SandboxInfo.from_json(c.json_of(resp))
 
     async def exec(

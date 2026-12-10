@@ -90,7 +90,7 @@ Volumes are owned by root when Docker creates them, and `docker cp` won't re-own
    - **Capture:** `tar -c` of `/workspace` with `--sort=name --numeric-owner`, read from exec stdout as a stream. sandboxd compresses it with zstd and stores `<sha256 of the tar>.tar.zst`. The id is the hash of the uncompressed tar, so the same files give the same id.
    - **Restore:** after the new sandbox is created, `tar -x --no-same-owner` into `/workspace`, with the archive on exec stdin, as uid 1000. The archive is never parsed by the host or by Docker.
    - "Changes relative to the image" is the whole workspace, because the workspace starts empty. A SWE-bench repo copied in at task setup (M7) is captured by the base snapshot.
-3. **The workspace allows exec.** It keeps `nosuid` and `nodev`. Code there already runs as uid 1000 with no capabilities and `no-new-privileges`, so exec adds no privilege (escape attack 9 checks this). `/tmp` stays `noexec`.
+3. **The workspace allows exec.** It keeps `nosuid` (and was to keep `nodev`; see the M3c amendment: Docker's quota control rules `nodev` out). Code there already runs as uid 1000 with no capabilities and `no-new-privileges`, so exec adds no privilege (escape attack 9 checks this). `/tmp` stays `noexec`.
 
 ## Consequences
 - Easier:
@@ -120,6 +120,9 @@ No decision reversed; these are the details the build settled.
 - **The startup check** creates and removes a 1 MiB volume (`asbx-quota-check-<uuid>`) together with the runtime check: on a Docker without quotas sandboxd exits before listening, with the fix in the message. If Docker was unreachable at startup, the same check runs on the first create and refuses it.
 - **Snapshot format:** `tar -c --format=posix --pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime --sort=name --numeric-owner`. The default GNU format rounds mtimes to whole seconds; pax keeps nanoseconds, and these options keep its headers deterministic. A restored workspace snapshots to the same id (tested).
 - **Restore:** `tar -x -p --no-same-owner` (`-p` keeps modes; a non-root tar would apply the umask). The host checks the decompressed stream's sha256 against the id; a corrupt or swapped file fails the create. A restore that runs out of disk gives `limit_exceeded` (ENOSPC under runc; tar's "Wrote only N of M bytes" under gVisor). Any failed restore destroys the new sandbox.
+- **Disk overcommit:** quotas cap each sandbox, but nothing yet bounds their sum against the volumes filesystem (which also holds Docker's volume metadata). Sized so that `capacity_sandboxes × typical disk_mb` fits, for now; a `capacity_disk_mb` in the reservation is a follow-up (M10, on the bench host's EBS volume).
+- **Failed-create cleanup:** if removing a failed create's container, helper or volume fails too, the reaper retries it every tick rather than leaving it until the next startup.
+- **Lease during restore:** a restoring sandbox's lease is held for the restore timeout (600 s) plus its TTL, and set to the TTL once the restore succeeds, so a long restore is never reaped and the caller gets a full TTL.
 - **Store:** `--snapshot-dir` (default `/tmp/asbx/snapshots/<instance>`: one store per daemon), `--max-snapshot-store-mb` (default 10240) on the compressed size. A snapshot is kept only when both the sandbox's `tar` and the store succeed, so a failed capture never replaces or removes a stored one.
 
 ## Interview angle

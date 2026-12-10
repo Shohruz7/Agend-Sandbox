@@ -4,7 +4,8 @@
 //! id) and compresses it with zstd into `<dir>/<id>.tar.zst`. Restore streams the
 //! decompressed tar into `tar -x` inside the new sandbox and checks the hash on the way, so a
 //! corrupt or altered file is refused. The host never parses an archive. Hashing and
-//! compression run on a blocking thread, never on the async runtime.
+//! compression run on a blocking thread; only small metadata calls (stat, rename, unlink)
+//! run on the async runtime.
 
 use std::fs::{self, File};
 use std::io::{BufReader, Read, Write};
@@ -18,6 +19,9 @@ use tokio::sync::{mpsc, OnceCell};
 use crate::error::{Error, Result};
 use crate::state::AppState;
 
+/// Longest a snapshot capture or restore may take (large workspaces stream at disk speed;
+/// this only stops a stuck one). A restoring sandbox's lease is held at least this long.
+pub const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(600);
 /// Chunks in flight between the sandbox and the hashing thread (each up to an exec frame).
 const CHANNEL_DEPTH: usize = 16;
 /// Chunk size read back from a stored snapshot on restore.
@@ -122,7 +126,9 @@ impl Store {
     /// [`Store::commit`].
     async fn write(&self, rx: mpsc::Receiver<Bytes>) -> Result<Pending> {
         self.open().await?;
-        let room = self.max_bytes.saturating_sub(self.used_bytes());
+        // Bounded by the whole store, not what's left: content identical to a stored snapshot
+        // must still dedupe when the store is full. `commit` checks the real room.
+        let room = self.max_bytes;
         let tmp = self
             .dir
             .join(format!("{TMP_PREFIX}{}", uuid::Uuid::new_v4().simple()));
@@ -325,7 +331,11 @@ fn write_compressed(
 /// mismatch is reported after the stream ends, so the caller discards the sandbox.
 fn read_verified(path: &Path, want: &str, tx: mpsc::Sender<Bytes>) -> Result<()> {
     let corrupt = |what: String| Error::Backend(format!("snapshot {want} is corrupt: {what}"));
-    let file = File::open(path).map_err(|e| Error::Backend(format!("open snapshot: {e}")))?;
+    let file = File::open(path).map_err(|e| match e.kind() {
+        // Deleted between the existence check and here.
+        std::io::ErrorKind::NotFound => Error::NotFound(format!("snapshot {want:?} not found")),
+        _ => Error::Backend(format!("open snapshot: {e}")),
+    })?;
     let mut dec = zstd::stream::read::Decoder::with_buffer(BufReader::new(file))
         .map_err(|e| corrupt(e.to_string()))?;
     let mut hash = Sha256::new();
@@ -337,7 +347,9 @@ fn read_verified(path: &Path, want: &str, tx: mpsc::Sender<Bytes>) -> Result<()>
         }
         hash.update(&buf[..n]);
         if tx.blocking_send(Bytes::copy_from_slice(&buf[..n])).is_err() {
-            // tar stopped reading; it reports why.
+            // tar stopped reading. If it failed, it reports why; if it exited 0, it had read
+            // the end-of-archive marker, and everything it extracted came through zstd's
+            // block checks (the whole-stream hash can't be checked then).
             return Ok(());
         }
     }

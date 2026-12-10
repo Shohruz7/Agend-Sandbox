@@ -132,6 +132,11 @@ pub trait Backend: Send + Sync + 'static {
     /// Extract the tar streamed from `source` into the workspace (`tar -x` inside the
     /// sandbox, as the sandbox user). The archive is never parsed on the host.
     fn restore<'a>(&'a self, id: &'a str, source: mpsc::Receiver<Bytes>) -> BoxFut<'a, ()>;
+    /// Retry removing what failed creates left behind (a workspace volume or helper whose
+    /// cleanup failed). The reaper calls this every tick; a no-op when nothing is pending.
+    fn retry_cleanup(&self) -> BoxFut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[cfg(test)]

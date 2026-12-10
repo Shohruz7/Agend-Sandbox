@@ -64,6 +64,17 @@
 | Default snapshot dir is per instance | `used` bytes are counted per daemon; two daemons sharing a store would miscount |
 | New dependencies: `sha2`, `zstd` | Reasons in `sandboxd/Cargo.toml`: ids must be computed by the host, not the sandbox; zstd is faster and smaller than gzip |
 
+### M3c review fixes
+| Decision | Why |
+|---|---|
+| A restoring sandbox's lease covers the restore timeout plus its TTL, then is reset to the TTL | A restore longer than the TTL was reaped mid-restore; a slow one returned a sandbox about to expire |
+| The Python client gives `create(from_snapshot=...)` the snapshot timeout (600 s) | A restore over 30 s timed out client-side and left an unowned sandbox until its TTL ran out |
+| Failed-create cleanups go on a queue the reaper retries | They're in no table, so before this only a restart would remove them |
+| A failed or timed-out restore aborts its stdin feed | Stops the host-side decompression at once |
+| Only `tar: ...` lines decide `limit_exceeded` | A member name could contain "No space left on device" |
+| A capture identical to a stored snapshot dedupes even when the store is full | The write is bounded by the whole store; `commit` checks the real room |
+| The helper mounts the volume with `no_copy` | Nothing from the image's `/v` lands in the fresh volume |
+
 ### Verified (2026-12-09, this Mac)
 - `make test`: runc on Docker Desktop (tmpfs), runc in the VM (volume), runsc in the VM (volume): all pass, no leaked containers, volumes or snapshot directories.
 - `make escape`: 12/12 in runsc and runc-volume (cold and pool) and runc-tmpfs (cold).

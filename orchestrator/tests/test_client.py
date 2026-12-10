@@ -476,6 +476,7 @@ def test_snapshot_restore_and_delete() -> None:
         c.delete_snapshot(snap.snapshot_id)
     create = next(r for r in rec.requests if r.url.path == "/v1/sandboxes")
     assert json.loads(create.content)["from_snapshot"] == "a" * 64
+    assert create.extensions["timeout"]["read"] >= 600, "a restore may take minutes"
     snap_req = rec.requests[0]
     assert snap_req.extensions["timeout"]["read"] >= 600, "a snapshot may take minutes"
 

@@ -17,6 +17,11 @@ else
 WORKSPACE ?= volume
 endif
 export ASBX_WORKSPACE := $(WORKSPACE)
+# The Lima VM's volumes live on a real (virtual) XFS disk; CI's is a loop file. Tests that
+# depend on real disk behaviour check this (workspace memory charging, ADR 0005).
+ifeq ($(shell uname -s),Darwin)
+export ASBX_REAL_XFS := 1
+endif
 # A gVisor run must really reach gVisor: fail instead of skipping when Docker is unreachable
 # (e.g. the VM is down), so `RUNTIME=runsc make test` can't pass without testing anything.
 ifeq ($(RUNTIME),runsc)

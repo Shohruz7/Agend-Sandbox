@@ -184,10 +184,25 @@ async fn create(
         shared.ensure_reconciled().await?;
         let st = shared.clone();
         let make = move || async move {
+            let ttl = Duration::from_secs(spec.ttl_s);
             let info = make_sandbox(&st, spec).await?;
             if let Some(sid) = &from_snapshot {
+                // The restore can take up to its timeout: the lease must outlast it, and the
+                // caller's TTL starts only when the sandbox is handed out.
+                let _ = st.registry.renew(
+                    &info.id,
+                    crate::snapshot::TIMEOUT + ttl,
+                    Instant::now(),
+                );
+                let restored = match crate::snapshot::restore(&st, &info.id, sid).await {
+                    Ok(()) => st
+                        .registry
+                        .renew(&info.id, ttl, Instant::now())
+                        .map(|_| ()),
+                    Err(e) => Err(e),
+                };
                 // A sandbox whose restore failed is never handed out.
-                if let Err(e) = crate::snapshot::restore(&st, &info.id, sid).await {
+                if let Err(e) = restored {
                     tracing::warn!(id = %info.id, snapshot = %sid, error = %e, "restore failed; destroying the sandbox");
                     if st.registry.begin_destroy(&info.id) == crate::lease::Begin::Started {
                         let _ = crate::lease::finish_destroy(&st, &info.id).await;
@@ -490,6 +505,9 @@ mod tests {
         fail_restore: bool,
         /// Simulate `tar -c` failing partway, after sending some bytes.
         fail_capture: bool,
+        /// Simulated slow restore (a big snapshot).
+        restore_delay: std::time::Duration,
+        cleanup_retries: std::sync::atomic::AtomicUsize,
     }
 
     impl Backend for FakeBackend {
@@ -590,6 +608,7 @@ mod tests {
             mut source: tokio::sync::mpsc::Receiver<Bytes>,
         ) -> BoxFut<'a, ()> {
             Box::pin(async move {
+                tokio::time::sleep(self.restore_delay).await;
                 let mut got = Vec::new();
                 while let Some(c) = source.recv().await {
                     got.extend_from_slice(&c);
@@ -601,6 +620,13 @@ mod tests {
                     .lock()
                     .expect("lock")
                     .insert(id.to_string(), got);
+                Ok(())
+            })
+        }
+        fn retry_cleanup(&self) -> BoxFut<'_, ()> {
+            Box::pin(async move {
+                self.cleanup_retries
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 Ok(())
             })
         }
@@ -1550,6 +1576,65 @@ mod tests {
                 .get(&b)
                 .map(Vec::as_slice),
             Some(&b"the files"[..])
+        );
+    }
+
+    #[tokio::test]
+    async fn a_restore_longer_than_the_ttl_is_not_reaped_and_the_ttl_starts_after_it() {
+        let fake = FakeBackend {
+            restore_delay: Duration::from_millis(1500),
+            ..FakeBackend::default()
+        };
+        let (app, _, st) = app_state(Config::default(), fake);
+        let a = create_id(&app, json!({"image": "img"})).await;
+        let sid = snapshot_of(&app, &a).await.1["snapshot_id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        // The reaper runs throughout the restore.
+        let reaper = {
+            let st = st.clone();
+            tokio::spawn(async move {
+                loop {
+                    crate::lease::reap_once(&st).await;
+                    tokio::time::sleep(Duration::from_millis(50)).await;
+                }
+            })
+        };
+        let (s, b) = call(
+            &app,
+            post_json(
+                "/v1/sandboxes",
+                json!({"image": "img", "ttl_s": 1, "from_snapshot": sid}),
+            ),
+        )
+        .await;
+        assert_eq!(s, StatusCode::CREATED, "{}", String::from_utf8_lossy(&b));
+        let id = serde_json::from_slice::<Value>(&b).expect("json")["id"]
+            .as_str()
+            .expect("id")
+            .to_string();
+        let now = Instant::now();
+        assert!(
+            st.registry.contains(&id, now + Duration::from_millis(800)),
+            "a full TTL left"
+        );
+        assert!(
+            !st.registry.contains(&id, now + Duration::from_millis(1100)),
+            "and only the TTL"
+        );
+        reaper.abort();
+    }
+
+    #[tokio::test]
+    async fn the_reaper_retries_failed_create_cleanups() {
+        let (_, fake, st) = app_state(Config::default(), FakeBackend::default());
+        crate::lease::reap_once(&st).await;
+        crate::lease::reap_once(&st).await;
+        assert_eq!(
+            fake.cleanup_retries
+                .load(std::sync::atomic::Ordering::SeqCst),
+            2
         );
     }
 

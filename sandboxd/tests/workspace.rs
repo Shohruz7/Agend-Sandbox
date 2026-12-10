@@ -126,6 +126,12 @@ async fn workspace_data_is_not_charged_as_sandbox_memory() {
         eprintln!("SKIP: the tmpfs workspace is memory by design");
         return;
     }
+    // A loop-file XFS (CI) charges writeback to the writer's memory cgroup, so there the
+    // test would measure the loop device, not the design (ADR 0005 spike; M3 task, Risks).
+    if std::env::var("ASBX_REAL_XFS").as_deref() != Ok("1") {
+        eprintln!("SKIP: needs Docker's volumes on a real XFS disk (ASBX_REAL_XFS=1)");
+        return;
+    }
     let id = h.create(json!({"mem_mb": 128, "disk_mb": 512})).await;
     let (s, v) = h
         .exec(
@@ -184,9 +190,10 @@ async fn reconciliation_removes_leftover_volumes() {
         ("asbx.instance".to_string(), instance.clone()),
     ]);
     let orphan = format!("asbx-{}", uuid::Uuid::new_v4().simple());
+    let orphan2 = format!("asbx-{}", uuid::Uuid::new_v4().simple());
     let check = format!("asbx-quota-check-{}", uuid::Uuid::new_v4().simple());
     let bystander = format!("not-ours-{}", uuid::Uuid::new_v4().simple());
-    for name in [&orphan, &check, &bystander] {
+    for name in [&orphan, &orphan2, &check, &bystander] {
         a.docker
             .create_volume(VolumeCreateRequest {
                 name: Some(name.clone()),
@@ -196,6 +203,32 @@ async fn reconciliation_removes_leftover_volumes() {
             .await
             .expect("create volume");
     }
+    // A crash mid-create also leaves a never-started helper holding its volume.
+    a.docker
+        .create_container(
+            Some(
+                bollard::query_parameters::CreateContainerOptionsBuilder::default()
+                    .name(&format!("{orphan2}-init"))
+                    .build(),
+            ),
+            bollard::models::ContainerCreateBody {
+                image: Some(common::image()),
+                labels: Some(labels.clone()),
+                host_config: Some(bollard::models::HostConfig {
+                    network_mode: Some("none".into()),
+                    mounts: Some(vec![bollard::models::Mount {
+                        target: Some("/v".into()),
+                        source: Some(orphan2.clone()),
+                        typ: Some(bollard::models::MountType::VOLUME),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("create helper");
     // "Crash": a second daemon of the same instance starts and reconciles.
     let mut cfg = common::test_config();
     cfg.instance = instance;
@@ -217,6 +250,65 @@ async fn reconciliation_removes_leftover_volumes() {
         .await
         .expect("remove bystander");
     drop(a);
+}
+
+/// A failed create whose cleanup also failed is retried by the reaper, not left until the
+/// next startup: plant what such a create leaves (a volume pinned by its helper) and queue it.
+#[tokio::test]
+async fn the_reaper_removes_what_a_failed_create_left() {
+    let Some(h) = docker_or_skip!() else { return };
+    if h.state.cfg.workspace != Workspace::Volume {
+        eprintln!("SKIP: no volume in tmpfs mode");
+        return;
+    }
+    let id = format!("asbx-{}", uuid::Uuid::new_v4().simple());
+    let labels = std::collections::HashMap::from([
+        ("asbx.managed".to_string(), "true".to_string()),
+        ("asbx.instance".to_string(), h.state.cfg.instance.clone()),
+    ]);
+    h.docker
+        .create_volume(VolumeCreateRequest {
+            name: Some(id.clone()),
+            labels: Some(labels.clone()),
+            ..Default::default()
+        })
+        .await
+        .expect("volume");
+    h.docker
+        .create_container(
+            Some(
+                bollard::query_parameters::CreateContainerOptionsBuilder::default()
+                    .name(&format!("{id}-init"))
+                    .build(),
+            ),
+            bollard::models::ContainerCreateBody {
+                image: Some(common::image()),
+                labels: Some(labels),
+                host_config: Some(bollard::models::HostConfig {
+                    network_mode: Some("none".into()),
+                    mounts: Some(vec![bollard::models::Mount {
+                        target: Some("/v".into()),
+                        source: Some(id.clone()),
+                        typ: Some(bollard::models::MountType::VOLUME),
+                        ..Default::default()
+                    }]),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            },
+        )
+        .await
+        .expect("helper");
+    // The daemon's own backend has the queue; a second client on the same config shares
+    // nothing, so drive the retry through a backend we hold.
+    let backend =
+        sandboxd::backend::docker::DockerBackend::connect(h.state.cfg.clone()).expect("connect");
+    backend.defer_cleanup(&id);
+    use sandboxd::backend::Backend;
+    backend.retry_cleanup().await.expect("retry");
+    assert!(h.remaining_volumes().await.is_empty(), "volume removed");
+    assert!(h.remaining_in_instance().await.is_empty(), "helper removed");
+    h.assert_no_leaks().await;
 }
 
 /// Without XFS quotas (Docker Desktop), volume mode refuses to create anything, with an

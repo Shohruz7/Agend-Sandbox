@@ -123,9 +123,7 @@ const DRAIN_AFTER_KILL: Duration = Duration::from_millis(500);
 const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
 /// Name suffix of the never-started container that prepares a workspace volume (ADR 0005).
 const INIT_SUFFIX: &str = "-init";
-/// A snapshot capture or restore taking longer than this fails (large workspaces stream at
-/// disk speed; this only stops a stuck one).
-const SNAPSHOT_TIMEOUT: Duration = Duration::from_secs(600);
+const SNAPSHOT_TIMEOUT: Duration = crate::snapshot::TIMEOUT;
 /// Name prefix of the 1 MiB volume the startup quota check creates and removes.
 const QUOTA_CHECK_PREFIX: &str = "asbx-quota-check-";
 
@@ -187,6 +185,10 @@ pub struct DockerBackend {
     /// which under gVisor looks exactly like an OOM death; an exec it interrupts is reported
     /// as "destroyed", not OOM. Also covers the M3 reaper, which destroys through here.
     destroying: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Ids of failed creates whose cleanup (container, helper, volume) also failed. They're
+    /// in no table, so the reaper retries them here (`retry_cleanup`) instead of leaving
+    /// them until the next startup reconciliation.
+    cleanup: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
 }
 
 /// How a sandbox looks after it stopped under a running exec.
@@ -210,6 +212,7 @@ impl DockerBackend {
             cfg,
             runtime_ok: OnceCell::new(),
             destroying: Arc::default(),
+            cleanup: Arc::default(),
         })
     }
 
@@ -303,16 +306,41 @@ impl DockerBackend {
             .map_err(|e| Error::Backend(format!("create workspace volume: {e}")))?;
         let r = self.init_workspace(id, &spec.image).await;
         let helper = format!("{id}{INIT_SUFFIX}");
-        let cleanup = self.remove_container(&helper).await;
-        match (r, cleanup) {
+        match (r, self.remove_container(&helper).await) {
             (Ok(()), Ok(())) => Ok(()),
             (r, c) => {
-                if let Err(rm) = self.remove_volume(id).await {
-                    tracing::error!(%id, error = %rm, "could not remove a workspace volume after a failed create");
-                }
+                self.clean_up_failed_create(id).await;
                 r.and(c)
             }
         }
+    }
+
+    /// Remove what a failed create made (container, helper, volume); if that fails too,
+    /// leave it for `retry_cleanup`.
+    async fn clean_up_failed_create(&self, id: &str) {
+        if let Err(e) = self.remove(id).await {
+            tracing::warn!(%id, error = %e, "cleanup after a failed create failed; the reaper retries it");
+            self.defer_cleanup(id);
+        }
+    }
+
+    /// Queue `id` for `retry_cleanup` (tests use this directly).
+    pub fn defer_cleanup(&self, id: &str) {
+        self.cleanup.lock().expect("lock").insert(id.to_string());
+    }
+
+    async fn retry_cleanup_impl(&self) -> Result<()> {
+        let pending: Vec<String> = self.cleanup.lock().expect("lock").iter().cloned().collect();
+        for id in pending {
+            match self.remove(&id).await {
+                Ok(()) => {
+                    self.cleanup.lock().expect("lock").remove(&id);
+                    tracing::info!(%id, "removed what a failed create left");
+                }
+                Err(e) => tracing::warn!(%id, error = %e, "cleanup retry failed"),
+            }
+        }
+        Ok(())
     }
 
     async fn init_workspace(&self, id: &str, image: &str) -> Result<()> {
@@ -329,6 +357,11 @@ impl DockerBackend {
                     target: Some("/v".into()),
                     source: Some(id.to_string()),
                     typ: Some(MountType::VOLUME),
+                    // Never copy the image's /v into the fresh volume.
+                    volume_options: Some(bollard::models::MountVolumeOptions {
+                        no_copy: Some(true),
+                        ..Default::default()
+                    }),
                     ..Default::default()
                 }]),
                 ..Default::default()
@@ -507,18 +540,14 @@ impl DockerBackend {
         };
         if let Err(e) = created {
             if volume {
-                if let Err(rm) = self.remove_volume(&id).await {
-                    tracing::error!(%id, error = %rm, "could not remove a workspace volume after a failed create");
-                }
+                self.clean_up_failed_create(&id).await;
             }
             return Err(e);
         }
 
         if let Err(e) = self.docker.start_container(&id, None).await {
             // Never leave a created-but-unstarted container behind.
-            if let Err(rm) = self.remove(&id).await {
-                tracing::error!(%id, error = %rm, "failed to remove container after start failure");
-            }
+            self.clean_up_failed_create(&id).await;
             return Err(Error::Backend(format!("start container: {e}")));
         }
         Ok(SandboxInfo {
@@ -1199,7 +1228,7 @@ impl DockerBackend {
             )
             .await?;
         let mut stderr = Vec::new();
-        let finished = pump(
+        let pumped = pump(
             &mut run.output,
             Instant::now() + SNAPSHOT_TIMEOUT,
             |is_err, b| {
@@ -1209,8 +1238,14 @@ impl DockerBackend {
                 }
             },
         )
-        .await?;
-        if !finished {
+        .await;
+        if !matches!(pumped, Ok(true)) {
+            // Stop feeding the archive: dropping the stdin task drops its receiver, which
+            // stops the host-side reader at once.
+            if let Some(task) = run.stdin_task.take() {
+                task.abort();
+            }
+            pumped?;
             return Err(Error::Backend("restore: tar timed out".into()));
         }
         let stdin_ok = match run.stdin_task.take() {
@@ -1222,13 +1257,13 @@ impl DockerBackend {
         match code {
             Some(0) if stdin_ok => Ok(()),
             // ENOSPC/EDQUOT under runc; a short write ("Wrote only N of M bytes") under gVisor.
-            _ if [
-                "No space left on device",
-                "Disk quota exceeded",
-                "Wrote only",
-            ]
-            .iter()
-            .any(|m| stderr.contains(m)) =>
+            // Only tar's own messages count: a member name can contain any text.
+            _ if stderr.lines().any(|l| {
+                l.starts_with("tar: ")
+                    && (l.ends_with("No space left on device")
+                        || l.ends_with("Disk quota exceeded")
+                        || (l.contains(": Wrote only ") && l.ends_with(" bytes")))
+            }) =>
             {
                 Err(Error::LimitExceeded(
                     "the snapshot doesn't fit in this sandbox's disk_mb".into(),
@@ -1425,6 +1460,10 @@ impl Backend for DockerBackend {
             ensure_id(id)?;
             self.restore_impl(id, source).await
         })
+    }
+
+    fn retry_cleanup(&self) -> BoxFut<'_, ()> {
+        Box::pin(self.retry_cleanup_impl())
     }
 
     fn reconcile(&self) -> BoxFut<'_, Reconciled> {

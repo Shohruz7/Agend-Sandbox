@@ -13,6 +13,10 @@
 ## Known limits (M3c)
 - **Snapshots need GNU tar** in the image (`--sort`, pax options). Debian, Ubuntu and the SWE-bench images have it; busybox images don't, and their snapshots fail with `backend_error`.
 - **One store per daemon:** two daemons pointed at the same `--snapshot-dir` would each count only their own writes against the limit.
+- **Disk is not in capacity:** per-sandbox quotas can sum past the volumes filesystem (8 GiB in CI, 20 GiB on Lima); then sandboxes hit `ENOSPC` below their `disk_mb` and Docker's volume metadata can't be written. M10: `capacity_disk_mb` (or `statvfs`) in the reservation.
+- **Default store and lock dirs are under `/tmp`:** another local user could pre-create `/tmp/asbx`. Hash checks stop content substitution, not reading. The bench host should set `--snapshot-dir` and `--lock-dir` to private paths (M10).
+- **The no-quota refusal path** is tested only where Docker lacks quotas (Docker Desktop), so CI never runs it.
+- **The workspace memory test** runs only on a real XFS disk (`ASBX_REAL_XFS=1`, set on the Mac); CI's loop-file XFS would measure the loop device.
 - **No snapshot GC by reference** (M5) and no S3 store (M10). `DELETE` is the only way space comes back.
 - **Snapshot and restore latency** aren't measured yet (E3, M10).
 
