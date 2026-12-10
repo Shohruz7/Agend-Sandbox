@@ -47,6 +47,9 @@ jobs:
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
+      - name: Build toy task image (M4)
+        run: make toy-image
+
       - name: Build sandboxd
         run: cargo build -p sandboxd
 
@@ -94,6 +97,9 @@ jobs:
 
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
+
+      - name: Build toy task image (M4)
+        run: make toy-image
 
       - name: Build sandboxd
         run: cargo build -p sandboxd

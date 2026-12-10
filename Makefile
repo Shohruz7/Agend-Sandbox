@@ -1,4 +1,4 @@
-.PHONY: setup build dev fmt lint test test-fast escape escape-report e2e images eval bench bench-up bench-down \
+.PHONY: setup build dev fmt lint test test-fast escape escape-report e2e toy-image images eval bench bench-up bench-down \
 	vm-up vm-down vm-delete vm-shell
 
 # Runtime for Docker-backed tests: runc (default, not isolated) or runsc (gVisor).
@@ -78,6 +78,18 @@ escape-report:
 
 e2e:
 	@echo "make e2e: available from M4 (toy suite, fake model)"; exit 1
+
+# Toy task image (M4), built with no context so hidden tests never reach the daemon.
+# On macOS it's built into Docker Desktop and into the Lima gVisor VM (if it's running).
+TOY_IMAGE := agentsandbox/toy:1
+export ASBX_TOY_IMAGE := $(TOY_IMAGE)
+toy-image:
+	docker build -q -t $(TOY_IMAGE) - < tasks/toy/Dockerfile
+ifeq ($(shell uname -s),Darwin)
+	@if limactl list -q 2>/dev/null | grep -qx $(VM); then \
+	  DOCKER_HOST=unix://$(HOME)/.lima/$(VM)/sock/docker.sock docker build -q -t $(TOY_IMAGE) - < tasks/toy/Dockerfile; \
+	else echo "Lima VM $(VM) not found: built for Docker Desktop only"; fi
+endif
 
 images:
 	@echo "make images: available from M7 (pulls SWE-bench images; tens of GB)"; exit 1
