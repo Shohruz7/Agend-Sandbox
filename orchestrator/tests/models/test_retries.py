@@ -1,0 +1,142 @@
+from __future__ import annotations
+
+import asyncio
+from typing import Any
+
+import httpx
+import pytest
+from conftest import Recorder, Sleeps, completion, make_model, ok
+
+from agentsandbox.models import (
+    ModelAuthError,
+    ModelBalanceError,
+    ModelRequestError,
+    ModelUnavailableError,
+    Params,
+    UserMessage,
+)
+
+MSG = [UserMessage("hi")]
+
+
+def run(coro: Any) -> Any:
+    return asyncio.run(coro)
+
+
+def err(
+    status: int, message: str = "busy", headers: dict[str, str] | None = None
+) -> httpx.Response:
+    return httpx.Response(status, json={"error": {"message": message}}, headers=headers or {})
+
+
+@pytest.mark.parametrize("status", [429, 500, 502, 503, 504])
+def test_retryable_status_then_success(status: int) -> None:
+    sleeps = Sleeps()
+    rec = Recorder([err(status), err(status), ok(completion(content="finally"))])
+    r = run(make_model(rec, sleeps=sleeps).complete(MSG, [], Params()))
+    assert r.message.text == "finally"
+    assert [a.status for a in r.attempts] == [status, status, 200]
+    # Full jitter: attempt n waits uniform(0, min(60, 2**(n-1))).
+    assert len(sleeps.waits) == 2
+    assert 0 <= sleeps.waits[0] <= 1 and 0 <= sleeps.waits[1] <= 2
+    assert [a.wait_s for a in r.attempts] == [*sleeps.waits, 0.0]
+    # Every attempt sent the same body.
+    assert len({req.content for req in rec.requests}) == 1
+
+
+def test_backoff_ceiling_doubles_up_to_the_cap() -> None:
+    sleeps = Sleeps()
+    rec = Recorder([err(503)] * 7 + [ok(completion())])
+    run(make_model(rec, sleeps=sleeps, max_attempts=8, max_wait_s=4).complete(MSG, [], Params()))
+    ceilings = [1, 2, 4, 4, 4, 4, 4]
+    assert all(0 <= w <= c for w, c in zip(sleeps.waits, ceilings, strict=True))
+
+
+def test_retry_after_is_honoured_and_capped() -> None:
+    sleeps = Sleeps()
+    rec = Recorder(
+        [
+            err(429, headers={"retry-after": "7"}),
+            err(429, headers={"retry-after": "600"}),
+            err(429, headers={"retry-after": "Wed, 21 Oct 2026 07:28:00 GMT"}),
+            ok(completion()),
+        ]
+    )
+    run(make_model(rec, sleeps=sleeps).complete(MSG, [], Params()))
+    assert sleeps.waits[:2] == [7.0, 60.0]
+    assert 0 <= sleeps.waits[2] <= 4  # an HTTP date falls back to our own backoff
+
+
+def test_retries_run_out() -> None:
+    sleeps = Sleeps()
+    rec = Recorder([err(500, "boom")] * 5)
+    with pytest.raises(
+        ModelUnavailableError, match="5 attempts failed; last: HTTP 500: boom"
+    ) as ei:
+        run(make_model(rec, sleeps=sleeps).complete(MSG, [], Params()))
+    assert len(ei.value.attempts) == 5 and len(rec.requests) == 5
+    assert len(sleeps.waits) == 4
+    assert ei.value.attempts[-1].wait_s == 0.0
+
+
+def test_transport_error_is_retried() -> None:
+    rec = Recorder([httpx.ConnectError("refused"), ok(completion(content="up"))])
+    r = run(make_model(rec).complete(MSG, [], Params()))
+    assert r.message.text == "up"
+    assert r.attempts[0].status is None and "ConnectError" in (r.attempts[0].error or "")
+
+
+def test_the_per_attempt_deadline_is_overall_and_retried() -> None:
+    calls = 0
+
+    async def slow(request: httpx.Request) -> httpx.Response:
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(1.0)
+        return ok(completion())
+
+    with pytest.raises(ModelUnavailableError, match=r"no response within 0.05s") as ei:
+        run(
+            make_model(httpx.MockTransport(slow), attempt_deadline_s=0.05, max_attempts=3).complete(
+                MSG, [], Params()
+            )
+        )
+    assert calls == 3 and len(ei.value.attempts) == 3
+
+
+@pytest.mark.parametrize("finish", ["insufficient_system_resource", "aborted"])
+def test_a_200_without_an_answer_is_retried(finish: str) -> None:
+    rec = Recorder([ok(completion(finish=finish)), ok(completion(content="ok"))])
+    r = run(make_model(rec).complete(MSG, [], Params()))
+    assert r.message.text == "ok"
+    assert r.attempts[0].error == f"finish_reason {finish}"
+
+
+@pytest.mark.parametrize(
+    ("status", "exc"),
+    [
+        (400, ModelRequestError),
+        (401, ModelAuthError),
+        (402, ModelBalanceError),
+        (403, ModelRequestError),
+        (422, ModelRequestError),
+    ],
+)
+def test_client_errors_raise_after_one_attempt(status: int, exc: type[Exception]) -> None:
+    sleeps = Sleeps()
+    rec = Recorder([err(status, "nope"), ok(completion())])
+    with pytest.raises(exc, match=f"deepseek: HTTP {status}: nope"):
+        run(make_model(rec, sleeps=sleeps).complete(MSG, [], Params()))
+    assert len(rec.requests) == 1 and sleeps.waits == []
+
+
+def test_a_non_json_error_body_is_quoted_briefly() -> None:
+    rec = Recorder([httpx.Response(400, content=b"<html>" + b"x" * 1000)])
+    with pytest.raises(ModelRequestError) as ei:
+        run(make_model(rec).complete(MSG, [], Params()))
+    assert len(str(ei.value)) < 400
+
+
+def test_max_attempts_must_be_positive() -> None:
+    with pytest.raises(ValueError):
+        make_model(Recorder([]), max_attempts=0)
