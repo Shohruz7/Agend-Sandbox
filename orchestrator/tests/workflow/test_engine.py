@@ -316,6 +316,22 @@ def test_resuming_a_finished_task_replays_without_model_or_sandbox_calls(tmp_pat
     assert len(resumed) == 1 and resumed[0]["from_step"] == "after the last step"
 
 
+def test_a_resumed_turn_does_not_count_its_own_cached_call_against_the_budget(
+    tmp_path: Path,
+) -> None:
+    """Found by the property test: the pre-call check of a re-executed turn saw the
+    call's own (already recorded) tokens, and ended the task a turn early."""
+    big = Usage(0, 600, 500)
+    script = [step(("list_dir", {}), usage=big), step(("submit", {}), usage=big)]
+    clean = go(harness(tmp_path / "clean", script, budgets=Budgets(tokens=2000))).result
+    inj = Injector({2}, only="after_record_call")  # turn 2 crossed the budget, then crash
+    h = harness(tmp_path / "crash", script, budgets=Budgets(tokens=2000), injector=inj)
+    r = go(h).result
+    assert h.crashes == ["after_record_call"]
+    assert (r.outcome, r.turns) == (clean.outcome, clean.turns) == ("budget_exceeded:tokens", 2)
+    assert r.input_tokens + r.output_tokens == 2200 and len(h.requests) == 2
+
+
 def test_a_crash_after_the_response_is_cached_does_not_ask_the_model_again(
     tmp_path: Path,
 ) -> None:

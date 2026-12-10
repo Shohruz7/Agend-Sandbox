@@ -97,6 +97,7 @@ class EngineConfig:
     lease_ttl_s: float = 30.0
     max_executions: int = MAX_EXECUTIONS
     policy_case: str = POLICY_CASE
+    image: str = ""  # recorded in the trace only
 
 
 @dataclass(frozen=True)
@@ -165,6 +166,11 @@ class TaskEngine:
         self.detector = LoopDetector("")
         self.models_returned: list[str] = []
 
+    @property
+    def sandbox_id(self) -> str | None:
+        """The sandbox the task is using right now, if any (for test hooks)."""
+        return self._ws.id if self._ws is not None else None
+
     # --- the task ---
 
     async def run(self, task: AgentTask) -> TaskOutcome:
@@ -188,7 +194,7 @@ class TaskEngine:
                 agent="coder",
                 model=self.model.name,
                 prompt_version=self.prompt.version,
-                image="",
+                image=self.config.image,
                 limits=self.budgets.to_json(),
             )
         if row.sandbox_id is not None:
@@ -296,16 +302,9 @@ class TaskEngine:
                 out = await self._step(GRADE, sha256(patch), body)
             except StepRetriesExhausted as e:
                 out = {"grade": None, "error": str(e)}
+        # Grade details name hidden tests: the grader traces them in its own file, never
+        # in the coder's trace.
         grade: dict[str, Any] | None = out["grade"]
-        if grade is not None:
-            self.trace.emit(
-                "grade",
-                solved=bool(grade.get("solved")),
-                applied=bool(grade.get("applied")),
-                error=grade.get("error"),
-                fail_to_pass=dict(grade.get("fail_to_pass", {})),
-                pass_to_pass=dict(grade.get("pass_to_pass", {})),
-            )
         return grade
 
     async def _predict(self, patch: str) -> None:
@@ -470,12 +469,16 @@ class TaskEngine:
         return self.budgets.time_s - self._active()
 
     async def _turn(self, seq: int) -> dict[str, Any] | None:
-        kind = bud.before_model(self.budgets, await self._usage())
-        if kind is not None:
-            return {"ended_by": "budget", "kind": bud.outcome(kind)}
         specs = tool_specs()
         request = list(self.messages)
         h = request_hash(self.model.name, request, specs, self.config.params)
+        # A cached response for this exact request means an earlier execution of this
+        # turn already passed the pre-call check and made the call: the decision is
+        # replayed, not re-made. Re-checking would count the call's own spend against it.
+        if await self.store.cached_call(self.lease.run_id, self.lease.task_id, h) is None:
+            kind = bud.before_model(self.budgets, await self._usage())
+            if kind is not None:
+                return {"ended_by": "budget", "kind": bud.outcome(kind)}
         key = StepKey("coder", ATTEMPT, seq)
 
         output = await self._step(

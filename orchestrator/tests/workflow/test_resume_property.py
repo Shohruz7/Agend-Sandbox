@@ -54,7 +54,8 @@ turn = st.one_of(
     st.builds(lambda u: FakeStep(text="thinking", usage=u), usage),
 )
 script = st.builds(
-    lambda body, end: [*body, *end],
+    # A fake model needs at least one step; a lone text reply then runs out (error:model).
+    lambda body, end: [*body, *end] or [FakeStep(text="hello")],
     st.lists(turn, min_size=0, max_size=10),
     st.sampled_from(
         [

@@ -138,3 +138,31 @@ def test_a_sandbox_destroyed_mid_turn_restarts_the_turn(
     assert out.restarts == 1 and out.grade is not None and out.grade["solved"]
     restarts = [x for x in lines if x["event"] == "step_restart"]
     assert len(restarts) == 1 and restarts[0]["step"] == "coder/1/1"
+
+
+def test_the_diff_hash_leaves_nothing_the_agent_can_see(sandboxd: Spawned, toy_image: str) -> None:
+    """Staging into the real index once changed what `git diff` showed the agent next
+    turn (caught by the recorded replay); the hash uses a throwaway index."""
+
+    async def go() -> None:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            ops = DockerOps(c, toy_image)
+            ws = await ops.create(from_snapshot=None, key=f"diffhash-{uuid.uuid4().hex}")
+            try:
+                base = await ops.setup(ws, {"a.py": b"x = 1\n"})
+                await c.write_file(ws.id, "a.py", b"x = 2\n")
+                await c.write_file(ws.id, "new.py", b"y = 1\n")
+                look = ["sh", "-c", "git status --porcelain; git diff --stat; ls -a .git"]
+                before = (await c.exec(ws.id, look)).stdout
+                h1 = await ws.diff_hash(base)
+                after = (await c.exec(ws.id, look)).stdout
+                assert after == before, (before, after)
+                assert await ws.diff_hash(base) == h1  # stable
+                await c.write_file(ws.id, "new.py", b"y = 2\n")
+                assert await ws.diff_hash(base) != h1  # untracked files count
+                tmp = (await c.exec(ws.id, ["sh", "-c", "ls /tmp | wc -l"])).stdout.strip()
+                assert tmp == "0"  # the throwaway index is removed
+            finally:
+                await ops.destroy(ws.id)
+
+    asyncio.run(go())

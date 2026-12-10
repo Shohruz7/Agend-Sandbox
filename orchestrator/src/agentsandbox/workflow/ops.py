@@ -61,7 +61,14 @@ class SandboxOps(Protocol):
     async def close(self) -> None: ...
 
 
-_DIFF_HASH = 'git add -A && git diff --cached --binary --no-color --no-ext-diff "$1" | sha256sum'
+# The diff hash must leave nothing the agent can see: `git add -A` on the real index
+# would stage its work and change what `git diff` and `git status` show it next turn.
+# So it stages into a throwaway copy of the index.
+_DIFF_HASH = (
+    'set -e; idx=$(mktemp); trap \'rm -f "$idx"\' EXIT; cp .git/index "$idx"; '
+    'GIT_INDEX_FILE="$idx" git add -A; '
+    'GIT_INDEX_FILE="$idx" git diff --cached --binary --no-color --no-ext-diff "$1" | sha256sum'
+)
 
 
 @dataclass
