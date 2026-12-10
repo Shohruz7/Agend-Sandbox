@@ -7,6 +7,15 @@ from agentsandbox.tools.toolbox import (
     ToolBox,
     ToolResult,
     Tools,
+    tool_specs,
 )
 
-__all__ = ["ALL_TOOLS", "READ_ONLY_TOOLS", "SandboxFailure", "ToolBox", "ToolResult", "Tools"]
+__all__ = [
+    "ALL_TOOLS",
+    "READ_ONLY_TOOLS",
+    "SandboxFailure",
+    "ToolBox",
+    "ToolResult",
+    "Tools",
+    "tool_specs",
+]

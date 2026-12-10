@@ -1,0 +1,350 @@
+"""The engine against the fake model and the in-memory world: every way a task ends,
+ported from M4's coder-loop tests, plus replay, the model-call cache and restarts."""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime
+from pathlib import Path
+from typing import Any
+
+import pytest
+from harness import RUN, TASK, Harness
+from memworld import Injector, MemWorld
+
+from agentsandbox.agents.coder import NUDGE
+from agentsandbox.models.errors import ModelUnavailableError
+from agentsandbox.models.fake import FakeModel, FakeStep, FakeToolCall
+from agentsandbox.models.prices import PriceTable
+from agentsandbox.models.types import (
+    AssistantMessage,
+    Attempt,
+    Response,
+    ToolResultMessage,
+    Usage,
+    UserMessage,
+)
+from agentsandbox.trace import validate_line
+from agentsandbox.workflow.budgets import Budgets
+from agentsandbox.workflow.engine import TaskOutcome, _outcome
+
+
+def step(*calls: tuple[str, dict[str, Any]], **kw: Any) -> FakeStep:
+    return FakeStep(tool_calls=tuple(FakeToolCall(n, a) for n, a in calls), **kw)
+
+
+FIX = step(("write_file", {"path": "app.py", "content": "def f():\n    return 2  # fixed\n"}))
+SUBMIT = step(("submit", {"summary": "x"}))
+
+
+def go(h: Harness) -> TaskOutcome:
+    return asyncio.run(h.run())
+
+
+def harness(tmp_path: Path, script: list[FakeStep], **kw: Any) -> Harness:
+    return Harness(tmp_path, script=script, **kw)
+
+
+# --- ported from M4's coder-loop tests ---
+
+
+def test_submit_ends_the_loop_and_everything_is_traced(tmp_path: Path) -> None:
+    h = harness(tmp_path, [step(("list_dir", {})), FIX, SUBMIT])
+    out = go(h)
+    r = out.result
+    assert (r.outcome, r.ended_by, r.turns, r.error) == ("submitted", "submit", 3, None)
+    assert out.grade is not None and out.grade["solved"] is True
+    assert "fixed" in r.patch
+    assert len(h.events("model_call")) == 3 and len(h.events("tool_call")) == 3
+    assert all(validate_line(x) == [] for x in h.lines())
+    assert h.events("model_call")[0]["prompt_version"] == "coder-v1"
+    assert h.world.live() == []  # the coder sandbox was destroyed
+    [pred] = h.sync.predictions(RUN)
+    assert pred.patch == r.patch and pred.policy_case == "coder_only"
+    assert h.sync.task(RUN, TASK.task_id).final_reason == "submitted"
+
+
+def test_untrusted_text_is_wrapped_and_cannot_close_its_tag(tmp_path: Path) -> None:
+    h = harness(tmp_path, [step(("list_dir", {})), SUBMIT])
+    go(h)
+    first, second = h.requests
+    user = first[1]
+    assert isinstance(user, UserMessage)
+    assert user.text.startswith("<issue>\n") and "<\\/issue> is broken" in user.text
+    assert user.text.count("</issue>") == 1
+    result = second[-1]
+    assert isinstance(result, ToolResultMessage)
+    assert result.content.startswith('<tool_result tool="list_dir">')
+    assert result.content.count("</tool_result>") == 1
+
+
+def test_malformed_arguments_and_unknown_tools_go_back_as_tool_errors(tmp_path: Path) -> None:
+    script = [
+        FakeStep(tool_calls=(FakeToolCall("read_file", raw_arguments='{"path": '),)),
+        FakeStep(tool_calls=(FakeToolCall("rm_rf"),), allow_unknown_tool=True),
+        SUBMIT,
+    ]
+    h = harness(tmp_path, script)
+    assert go(h).result.ended_by == "submit"
+    errs = [x for x in h.events("tool_call") if x["is_error"]]
+    assert [x["tool"] for x in errs] == ["read_file", "rm_rf"]
+    assert errs[0]["arguments"] is None and errs[0]["raw_arguments"] == '{"path": '
+    replies = [m for m in h.requests[1] if isinstance(m, ToolResultMessage)]
+    assert replies[-1].is_error and "not valid JSON" in replies[-1].content
+
+
+def test_a_text_reply_gets_one_nudge_then_the_loop_stops(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FakeStep(text="thinking"), FakeStep(text="done, I think")])
+    r = go(h).result
+    assert (r.ended_by, r.turns, r.outcome) == ("stopped", 2, "no_patch")
+    assert h.requests[1][-1] == UserMessage(NUDGE)
+
+
+def test_a_nudge_resets_after_a_tool_call(tmp_path: Path) -> None:
+    script = [FakeStep(text="a"), step(("list_dir", {})), FakeStep(text="b"), SUBMIT]
+    assert go(harness(tmp_path, script)).result.ended_by == "submit"
+
+
+def test_turn_budget(tmp_path: Path) -> None:
+    # Arguments vary, or the repeated-call rule (ADR 0007) would stall it first.
+    script = [step(("list_dir", {"depth": d})) for d in (1, 2, 1, 2, 1)]
+    h = harness(tmp_path, script, budgets=Budgets(turns=3))
+    r = go(h).result
+    assert (r.outcome, r.ended_by, r.turns) == ("budget_exceeded:turns", "budget", 3)
+
+
+def test_token_budget_stops_before_acting_on_the_reply(tmp_path: Path) -> None:
+    big = Usage(0, 600, 500)
+    h = harness(
+        tmp_path,
+        [step(("list_dir", {}), usage=big), step(("submit", {}), usage=big)],
+        budgets=Budgets(tokens=2000),
+    )
+    r = go(h).result
+    assert (r.outcome, r.turns, r.input_tokens + r.output_tokens) == (
+        "budget_exceeded:tokens",
+        2,
+        2200,
+    )
+    assert h.world.tool_calls == 1  # list_dir only; the submit was never run
+
+
+def test_cost_budget(tmp_path: Path) -> None:
+    raw = PriceTable.load().as_dict()
+    raw["models"]["fake"]["flat"] = {"input_cache_hit": 1.0, "input_cache_miss": 1.0, "output": 1.0}
+    script = [step(("list_dir", {}), usage=Usage(0, 1_000_000, 0))] * 3
+    h = Harness(
+        tmp_path,
+        model_factory=lambda: FakeModel(script, prices=PriceTable(raw)),
+        budgets=Budgets(cost_usd=1.5, tokens=10**9),
+    )
+    r = go(h).result
+    assert (r.outcome, r.turns, r.cost_usd) == ("budget_exceeded:cost", 2, 2.0)
+    assert h.sync.run_spent(RUN) == 2.0
+
+
+def test_time_budget_covers_slow_tools(tmp_path: Path) -> None:
+    world = MemWorld(slow_tool_s=5)
+    h = harness(
+        tmp_path, [step(("run", {"command": "x"}))] * 3, world=world, budgets=Budgets(time_s=0.2)
+    )
+    r = go(h).result
+    assert (r.outcome, r.ended_by) == ("budget_exceeded:time", "budget")
+    (call,) = h.events("tool_call")
+    assert call["is_error"] and call["error_text"].startswith("cancelled")
+
+
+def test_time_budget_from_the_clock(tmp_path: Path) -> None:
+    ticks = iter(range(0, 1_000_000, 100))
+    h = harness(
+        tmp_path,
+        [step(("list_dir", {}))] * 5,
+        budgets=Budgets(time_s=250),
+        clock=lambda: float(next(ticks)),
+    )
+    r = go(h).result
+    assert r.outcome == "budget_exceeded:time" and r.turns < 5
+
+
+def test_a_script_that_runs_out_is_a_model_error(tmp_path: Path) -> None:
+    h = harness(tmp_path, [step(("list_dir", {}))])
+    r = go(h).result
+    assert (r.outcome, r.ended_by) == ("error:model", "error")
+    assert r.error and r.error.startswith("model: ")
+    failed = h.events("model_call")[-1]
+    assert failed["error"].startswith("ScriptExhausted") and failed["model_returned"] is None
+
+
+def test_spend_of_a_failed_model_call_is_counted(tmp_path: Path) -> None:
+    class Failing:
+        name = "flaky"
+
+        async def complete(self, *a: Any) -> Response:
+            att = Attempt(
+                datetime.now(UTC), 0.1, 200, "finish_reason aborted", 0.0, Usage(0, 10, 5), 0.25
+            )
+            raise ModelUnavailableError("5 attempts failed", attempts=[att] * 2)
+
+    h = Harness(tmp_path, model_factory=lambda: Failing())  # type: ignore[arg-type,return-value]
+    r = go(h).result
+    assert r.outcome == "error:model" and r.cost_usd == 0.5 and r.turns == 1
+    assert (r.input_tokens, r.output_tokens) == (20, 10)
+    assert h.events("model_call")[0]["cost_usd"] == 0.5
+    assert len(h.events("model_call")[0]["attempts"]) == 2
+
+
+def test_a_sandbox_that_keeps_failing_ends_the_task_after_five_executions(tmp_path: Path) -> None:
+    h = harness(
+        tmp_path, [step(("run", {"command": "x"})), SUBMIT], world=MemWorld(fail_tool="run")
+    )
+    r = go(h).result
+    assert r.outcome == "error:sandbox" and r.error and r.error.startswith("sandbox: ")
+    restarts = h.events("step_restart")
+    assert [x["execution"] for x in restarts] == [2, 3, 4, 5]
+    assert "SandboxFailure" in restarts[0]["error"]
+    [turn] = [s for s in h.sync.steps(RUN, TASK.task_id) if s.key.stage == "coder"]
+    assert (turn.status, turn.executions) == ("failed", 5)
+    assert len(h.requests) == 1  # the model was asked once; re-executions hit the cache
+    assert h.world.live() == []
+
+
+def test_calls_after_submit_in_the_same_turn_are_not_run(tmp_path: Path) -> None:
+    h = harness(tmp_path, [step(("submit", {}), ("write_file", {"path": "a", "content": "b"}))])
+    r = go(h).result
+    assert r.ended_by == "submit" and h.world.tool_calls == 1
+    assert h.events("tool_call")[1]["is_error"]
+
+
+@pytest.mark.parametrize(
+    ("end", "patch", "outcome"),
+    [
+        ({"ended_by": "submit"}, "diff", "submitted"),
+        ({"ended_by": "submit"}, "  \n", "no_patch"),
+        ({"ended_by": "stopped"}, "diff", "submitted"),
+        ({"ended_by": "stopped"}, "", "no_patch"),
+        ({"ended_by": "budget", "kind": "budget_exceeded:turns"}, "diff", "budget_exceeded:turns"),
+        ({"ended_by": "stalled", "kind": "stalled"}, "diff", "stalled"),
+        ({"ended_by": "error", "kind": "error:model"}, "diff", "error:model"),
+        ({"ended_by": "error", "kind": "error:sandbox"}, "", "error:sandbox"),
+    ],
+)
+def test_outcomes(end: dict[str, Any], patch: str, outcome: str) -> None:
+    assert _outcome(end, patch) == outcome
+
+
+def test_a_model_call_cut_off_by_the_time_budget_is_traced(tmp_path: Path) -> None:
+    class Slow:
+        name = "slow"
+
+        async def complete(self, *a: Any) -> Response:
+            await asyncio.sleep(5)
+            raise AssertionError("unreachable")
+
+    h = Harness(tmp_path, model_factory=lambda: Slow(), budgets=Budgets(time_s=0.05))  # type: ignore[arg-type,return-value]
+    r = go(h).result
+    assert (r.outcome, r.turns) == ("budget_exceeded:time", 1)
+    (call,) = h.events("model_call")
+    assert call["error"].startswith("cancelled") and validate_line(call) == []
+
+
+def test_two_tool_calls_in_one_turn_both_answer_in_order(tmp_path: Path) -> None:
+    script = [
+        FakeStep(
+            tool_calls=(FakeToolCall("list_dir", {}), FakeToolCall("read_file", {"path": "x"}))
+        ),
+        SUBMIT,
+    ]
+    h = harness(tmp_path, script)
+    go(h)
+    asked = h.requests[1][-3]
+    answers = h.requests[1][-2:]
+    assert isinstance(asked, AssistantMessage)
+    assert all(isinstance(m, ToolResultMessage) for m in answers)
+    assert [m.tool_call_id for m in answers] == [c.id for c in asked.tool_calls]  # type: ignore[union-attr]
+    assert '<tool_result tool="read_file">' in answers[1].content  # type: ignore[union-attr]
+
+
+def test_error_results_keep_their_text_in_the_trace(tmp_path: Path) -> None:
+    script = [FakeStep(tool_calls=(FakeToolCall("rm_rf"),), allow_unknown_tool=True), SUBMIT]
+    h = harness(tmp_path, script)
+    go(h)
+    assert h.events("tool_call")[0]["error_text"] == "unknown tool 'rm_rf'"
+    assert h.events("tool_call")[1]["error_text"] is None
+
+
+def test_a_failed_destroy_after_a_good_run_keeps_the_outcome(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT], world=MemWorld(fail_destroy=True))
+    r = go(h).result
+    assert r.outcome == "submitted" and r.error is None
+    assert h.world.reap() == []  # still alive: the reaper takes it once its lease runs out
+
+
+# --- loop detection ---
+
+
+def test_the_same_call_three_times_in_a_row_stalls(tmp_path: Path) -> None:
+    read = step(("read_file", {"path": "app.py"}))
+    h = harness(tmp_path, [read, read, read, SUBMIT])
+    r = go(h).result
+    assert (r.outcome, r.ended_by, r.turns) == ("stalled", "stalled", 3)
+
+
+def test_fifteen_turns_without_a_change_stall(tmp_path: Path) -> None:
+    reads = [step(("read_file", {"path": p})) for p in ["app.py", "README", "x"] * 6]
+    h = harness(tmp_path, [*reads, SUBMIT])
+    r = go(h).result
+    assert (r.outcome, r.turns) == ("stalled", 15)
+
+
+def test_a_change_keeps_a_long_task_going(tmp_path: Path) -> None:
+    reads = [step(("read_file", {"path": p})) for p in ["app.py", "README", "x"] * 4]
+    h = harness(tmp_path, [*reads, FIX, *reads, SUBMIT])
+    assert go(h).result.outcome == "submitted"
+
+
+# --- durability ---
+
+
+def test_resuming_a_finished_task_replays_without_model_or_sandbox_calls(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT], injector=Injector({1}, only="before_release"))
+    out = go(h)
+    assert h.crashes == ["before_release"] and out.result.outcome == "submitted"
+    assert len(h.requests) == 2  # both turns asked once, in the first session
+    assert h.world.creates == 1  # the second session created nothing
+    assert out.executions == 0 and out.restarts == 0
+    resumed = h.events("resumed")
+    assert len(resumed) == 1 and resumed[0]["from_step"] == "after the last step"
+
+
+def test_a_crash_after_the_response_is_cached_does_not_ask_the_model_again(
+    tmp_path: Path,
+) -> None:
+    inj = Injector({2}, only="after_record_call")  # turn 2's response is cached, then crash
+    h = harness(tmp_path, [step(("list_dir", {})), FIX, SUBMIT], injector=inj)
+    out = go(h)
+    assert out.result.outcome == "submitted" and "fixed" in out.result.patch
+    assert len(h.requests) == 3  # one request per turn, never twice
+    assert [c["cached"] for c in h.events("model_call")] == [False, False, True, False]
+    restart = h.events("step_restart")
+    assert [x["step"] for x in restart] == ["coder/1/2"]
+
+
+def test_a_sandbox_killed_mid_turn_restarts_the_turn_from_the_snapshot(tmp_path: Path) -> None:
+    world = MemWorld(kill_at_tool_call={2})
+    h = harness(tmp_path, [FIX, step(("run", {"command": "pytest"})), SUBMIT], world=world)
+    out = go(h)
+    assert out.result.outcome == "submitted" and "fixed" in out.result.patch
+    assert out.restarts == 1 and h.world.creates >= 2
+    assert h.world.reap() == [] and h.world.live() == []
+
+
+def test_trace_appends_across_sessions(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT], injector=Injector({3}))
+    go(h)
+    import json
+
+    lines = [json.loads(x) for x in h.trace_path.read_text().splitlines()]
+    sessions = {x["session"] for x in lines}
+    assert sessions == {"s1", "s2"} and all(validate_line(x) == [] for x in lines)
+    assert lines[0]["event"] == "task_start" and lines[-1]["event"] == "task_end"
+    assert [x["event"] for x in lines].count("resumed") == 1

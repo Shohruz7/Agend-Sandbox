@@ -61,6 +61,12 @@ class Tools(Protocol):
     async def call(self, call: ToolCall) -> ToolResult: ...
 
 
+def tool_specs(*, readonly: bool = False) -> list[ToolSpec]:
+    """The tools offered to the model, in a fixed order (recorded requests depend on it)."""
+    allowed = READ_ONLY_TOOLS if readonly else frozenset(ALL_TOOLS)
+    return [ToolSpec(n, SCHEMAS[n][0], SCHEMAS[n][1]) for n in ALL_TOOLS if n in allowed]
+
+
 def workspace_path(path: str) -> str:
     """Normalise a model-given path to one relative to /workspace, or raise ToolError."""
     if "\x00" in path:
@@ -92,11 +98,7 @@ class ToolBox:
         self._env = dict(env)
 
     def specs(self) -> list[ToolSpec]:
-        return [
-            ToolSpec(name, SCHEMAS[name][0], SCHEMAS[name][1])
-            for name in ALL_TOOLS
-            if name in self._allowed
-        ]
+        return tool_specs(readonly=self._allowed == READ_ONLY_TOOLS)
 
     async def call(self, call: ToolCall) -> ToolResult:
         result = await self._dispatch(call)

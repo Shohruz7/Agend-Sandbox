@@ -1,0 +1,228 @@
+"""An in-memory sandbox world for engine tests: fast, deterministic, crashable.
+
+- `MemWorld` holds sandboxes (a dict of files each), snapshots and counters. A sandbox
+  can be killed; tool calls on it then fail like a lost sandbox.
+- `MemOps` is one process's view: it creates sandboxes it "heartbeats"; `close()` is the
+  process dying, and `world.reap()` is sandboxd's lease reaper removing what nobody
+  renews any more (ADR 0011).
+- `Injector` raises `Crash` (a BaseException, like a SIGKILL nobody can catch) at chosen
+  visits of the engine's crash points.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from typing import Any
+
+from agentsandbox.models.types import ToolCall, ToolSpec
+from agentsandbox.tools import SandboxFailure, ToolResult, tool_specs
+from agentsandbox.toy.workspace import Patch
+
+
+class Crash(BaseException):
+    """The process dies here."""
+
+
+def _digest(files: Mapping[str, str]) -> str:
+    return hashlib.sha256(json.dumps(sorted(files.items())).encode()).hexdigest()
+
+
+@dataclass
+class MemSandbox:
+    id: str
+    files: dict[str, str]
+    session: str
+    alive: bool = True
+
+
+@dataclass
+class MemWorld:
+    sandboxes: dict[str, MemSandbox] = field(default_factory=dict)
+    snapshots: dict[str, dict[str, str]] = field(default_factory=dict)
+    closed_sessions: set[str] = field(default_factory=set)
+    by_key: dict[str, str] = field(default_factory=dict)
+    creates: int = 0
+    destroys: int = 0
+    tool_calls: int = 0
+    # Global tool-call numbers (1-based) at which the sandbox dies first.
+    kill_at_tool_call: set[int] = field(default_factory=set)
+    fail_destroy: bool = False
+    fail_tool: str | None = None  # calls to this tool find the sandbox gone
+    slow_tool_s: float = 0.0
+
+    def live(self) -> list[str]:
+        return sorted(self.sandboxes)
+
+    def kill(self, sandbox_id: str) -> None:
+        self.sandboxes[sandbox_id].alive = False
+
+    def reap(self) -> list[str]:
+        """sandboxd's reaper: sandboxes whose owner stopped renewing (or that died) go."""
+        gone = [
+            s.id
+            for s in self.sandboxes.values()
+            if s.session in self.closed_sessions or not s.alive
+        ]
+        for sid in gone:
+            del self.sandboxes[sid]
+        return gone
+
+
+class MemTools:
+    def __init__(self, world: MemWorld, sb: MemSandbox) -> None:
+        self.world = world
+        self.sb = sb
+
+    def specs(self) -> list[ToolSpec]:
+        return tool_specs()
+
+    async def call(self, call: ToolCall) -> ToolResult:
+        w = self.world
+        w.tool_calls += 1
+        if w.tool_calls in w.kill_at_tool_call:
+            self.sb.alive = False
+        if not self.sb.alive or self.sb.id not in w.sandboxes:
+            raise SandboxFailure(f"sandbox {self.sb.id} is gone")
+        if call.name == w.fail_tool:
+            raise SandboxFailure("sandbox gone")
+        if w.slow_tool_s:
+            await asyncio.sleep(w.slow_tool_s)
+        if call.arguments is None:
+            return ToolResult(call.error or "bad arguments", is_error=True)
+        a = call.arguments
+        files = self.sb.files
+        match call.name:
+            case "read_file":
+                path = str(a.get("path", ""))
+                if path not in files:
+                    return ToolResult(f"no such file: {path}", is_error=True)
+                return ToolResult(files[path])
+            case "write_file":
+                files[str(a["path"])] = str(a.get("content", ""))
+                return ToolResult(f"wrote {a['path']}")
+            case "list_dir":
+                return ToolResult("\n".join(sorted(files)))
+            case "search":
+                pat = str(a.get("pattern", ""))
+                hits = [p for p in sorted(files) if pat in files[p]]
+                return ToolResult("\n".join(hits) or "no matches")
+            case "run":
+                return ToolResult(f"$ {a.get('command')}\nexit 0")
+            case "apply_patch":
+                return ToolResult("patch does not apply", is_error=True)
+            case "submit":
+                return ToolResult("submitted", submitted=True)
+            case _:
+                return ToolResult(f"unknown tool {call.name!r}", is_error=True)
+
+
+@dataclass
+class MemWorkspace:
+    world: MemWorld
+    sb: MemSandbox
+
+    @property
+    def id(self) -> str:
+        return self.sb.id
+
+    @property
+    def tools(self) -> MemTools:
+        return MemTools(self.world, self.sb)
+
+    def _check(self) -> None:
+        if not self.sb.alive or self.sb.id not in self.world.sandboxes:
+            raise SandboxFailure(f"sandbox {self.sb.id} is gone")
+
+    async def snapshot(self) -> str:
+        self._check()
+        sid = "snap-" + _digest(self.sb.files)[:16]
+        self.world.snapshots[sid] = dict(self.sb.files)
+        return sid
+
+    async def diff_hash(self, base: str) -> str:
+        self._check()
+        return _digest(self._changed(base))
+
+    async def capture_patch(self, base: str) -> Patch:
+        self._check()
+        changed = self._changed(base)
+        text = "".join(f"--- {p}\n+++ {p}\n{c}\n" for p, c in sorted(changed.items()))
+        return Patch(text, truncated=False)
+
+    def _changed(self, base: str) -> dict[str, str]:
+        base_files = self.world.snapshots.get(base, {})
+        return {p: c for p, c in self.sb.files.items() if base_files.get(p) != c}
+
+
+class MemOps:
+    def __init__(self, world: MemWorld, session: str) -> None:
+        self.world = world
+        self.session = session
+
+    async def create(self, *, from_snapshot: str | None, key: str) -> MemWorkspace:
+        w = self.world
+        if key in w.by_key and w.by_key[key] in w.sandboxes:  # idempotent create
+            return MemWorkspace(w, w.sandboxes[w.by_key[key]])
+        if from_snapshot is not None and from_snapshot not in w.snapshots:
+            raise SandboxFailure(f"unknown snapshot {from_snapshot}")
+        w.creates += 1
+        sid = f"sb-{w.creates}"
+        files = dict(w.snapshots[from_snapshot]) if from_snapshot else {}
+        sb = MemSandbox(sid, files, self.session)
+        w.sandboxes[sid] = sb
+        w.by_key[key] = sid
+        return MemWorkspace(w, sb)
+
+    async def setup(self, ws: Any, files: Mapping[str, bytes]) -> str:
+        assert isinstance(ws, MemWorkspace)
+        ws._check()
+        ws.sb.files.update({p: d.decode() for p, d in files.items()})
+        base = "base-" + _digest(ws.sb.files)[:16]
+        self.world.snapshots[base] = dict(ws.sb.files)  # the base commit
+        return base
+
+    async def destroy(self, sandbox_id: str) -> None:
+        if self.world.fail_destroy:
+            raise SandboxFailure("docker down")
+        if self.world.sandboxes.pop(sandbox_id, None) is not None:
+            self.world.destroys += 1
+
+    async def close(self) -> None:
+        self.world.closed_sessions.add(self.session)
+
+
+def solved_grader(marker: str = "fixed") -> Any:
+    async def grade(patch: str) -> dict[str, Any]:
+        return {
+            "solved": marker in patch,
+            "applied": True,
+            "error": None,
+            "fail_to_pass": {},
+            "pass_to_pass": {},
+        }
+
+    return grade
+
+
+class Injector:
+    """Crash at chosen visits (1-based, counted over all points, across sessions)."""
+
+    def __init__(self, at: set[int] | None = None, *, only: str | None = None) -> None:
+        self.at = set(at or ())
+        self.only = only
+        self.visits = 0
+        self.points: list[str] = []
+        self.crashed: list[str] = []
+
+    async def __call__(self, point: str) -> None:
+        if self.only is not None and not point.startswith(self.only):
+            return
+        self.visits += 1
+        self.points.append(point)
+        if self.visits in self.at:
+            self.crashed.append(point)
+            raise Crash(point)

@@ -512,6 +512,24 @@ class SQLiteStore:
             )
             return True
 
+    def add_spend(
+        self, lease: Lease, tokens_in: int, tokens_out: int, cost_usd: float, now: float
+    ) -> None:
+        """Spend with no response to cache: a model call that failed after its retries."""
+        with self._tx() as c:
+            self._fence(c, lease)
+            c.execute(
+                "UPDATE tasks SET spent_tokens_in=spent_tokens_in+?, "
+                "spent_tokens_out=spent_tokens_out+?, spent_usd=spent_usd+? "
+                "WHERE run_id=? AND task_id=?",
+                (tokens_in, tokens_out, cost_usd, lease.run_id, lease.task_id),
+            )
+            c.execute(
+                "UPDATE runs SET spent_usd=spent_usd+? WHERE run_id=?", (cost_usd, lease.run_id)
+            )
+            payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "cost_usd": cost_usd}
+            self._event(c, lease.run_id, lease.task_id, "uncached_spend", payload, now)
+
     def spend(self, run_id: str, task_id: str) -> Spend:
         return self.task(run_id, task_id).spend
 
@@ -663,6 +681,11 @@ class AsyncStore:
             cost_usd,
             now,
         )
+
+    async def add_spend(
+        self, lease: Lease, tokens_in: int, tokens_out: int, cost_usd: float, now: float
+    ) -> None:
+        await asyncio.to_thread(self.sync.add_spend, lease, tokens_in, tokens_out, cost_usd, now)
 
     async def spend(self, run_id: str, task_id: str) -> Spend:
         return await asyncio.to_thread(self.sync.spend, run_id, task_id)

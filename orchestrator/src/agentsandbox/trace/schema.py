@@ -1,7 +1,11 @@
 """The trace line schema, checked on every write (no dependency: the schema is small).
 
-Every line: `v`, `ts`, `seq`, `run_id`, `task_id`, `event`, plus the event's own fields.
-Extra fields are allowed, so events can carry detail without a schema change.
+Every line: `v`, `ts`, `seq`, `session`, `run_id`, `task_id`, `event`, plus the event's
+own fields. Extra fields are allowed, so events can carry detail without a schema change.
+
+Version 2 (M5): a task resumed after a crash appends to the same file, so `seq` is
+ordered within a `session` (one engine run of the task), and `resumed` and
+`step_restart` lines record where each session picked up and which steps re-ran.
 """
 
 from __future__ import annotations
@@ -9,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 _NUM = (int, float)
 _OPT_STR = (str, type(None))
 
@@ -17,6 +21,7 @@ COMMON: Mapping[str, tuple[type, ...]] = {
     "v": (int,),
     "ts": (str,),
     "seq": (int,),
+    "session": (str,),
     "run_id": (str,),
     "task_id": (str,),
     "event": (str,),
@@ -70,6 +75,17 @@ EVENTS: Mapping[str, Mapping[str, tuple[type, ...]]] = {
         "error": _OPT_STR,
         "fail_to_pass": (dict,),
         "pass_to_pass": (dict,),
+    },
+    "resumed": {
+        "worker": (str,),
+        "epoch": (int,),
+        "from_step": (str,),
+        "completed_steps": (int,),
+    },
+    "step_restart": {
+        "step": (str,),
+        "execution": (int,),
+        "error": (str,),
     },
     "task_end": {
         "outcome": (str,),

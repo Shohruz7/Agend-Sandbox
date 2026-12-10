@@ -44,8 +44,10 @@ NUDGE = (
     "You replied without calling a tool. Continue working with the tools, or call submit "
     "if your fix is complete."
 )
-_AFTER_SUBMIT = "not run: submit was already called in this turn"
-_CANCELLED = "cancelled: the task's wall-time limit was reached"
+AFTER_SUBMIT = "not run: submit was already called in this turn"
+CANCELLED = "cancelled: the task's time budget ran out"
+_AFTER_SUBMIT = AFTER_SUBMIT
+_CANCELLED = CANCELLED
 
 
 @dataclass(frozen=True)
@@ -109,7 +111,7 @@ class Hooks:
     before_destroy: Hook | None = None
 
 
-def _attempts_json(attempts: tuple[Attempt, ...]) -> list[dict[str, Any]]:
+def attempts_json(attempts: tuple[Attempt, ...]) -> list[dict[str, Any]]:
     return [
         {
             "status": a.status,
@@ -122,7 +124,7 @@ def _attempts_json(attempts: tuple[Attempt, ...]) -> list[dict[str, Any]]:
     ]
 
 
-def _spent_tokens(resp: Response) -> tuple[int, int]:
+def spent_tokens(resp: Response) -> tuple[int, int]:
     """Input and output tokens of every attempt that reported usage (answerless retried
     attempts may be billed too); the answer's usage if no attempt carries any."""
     used = [a.usage for a in resp.attempts if a.usage is not None]
@@ -193,7 +195,7 @@ class Coder:
                 res.ended_by, res.error = "error", f"model: {e}"
                 return res
             res.turns = turn
-            tin, tout = _spent_tokens(resp)
+            tin, tout = spent_tokens(resp)
             res.input_tokens += tin
             res.output_tokens += tout
             res.cost_usd += resp.cost_usd
@@ -364,7 +366,7 @@ class Coder:
             price_window=r.price_window,
             latency_s=round(r.latency_s, 4),
             stop_reason=r.stop_reason,
-            attempts=_attempts_json(r.attempts),
+            attempts=attempts_json(r.attempts),
             tool_calls=[c.name for c in r.message.tool_calls],
             error=None,
         )
@@ -392,7 +394,7 @@ class Coder:
             price_window=None,
             latency_s=round(latency, 4),
             stop_reason=None,
-            attempts=_attempts_json(attempts),
+            attempts=attempts_json(attempts),
             tool_calls=[],
             error=error,
         )

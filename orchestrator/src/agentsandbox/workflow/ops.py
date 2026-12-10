@@ -1,0 +1,157 @@
+"""What the engine needs from sandboxes, and the Docker (sandboxd) implementation.
+
+The engine sees a `Workspace` (one live sandbox: its tools, a snapshot, the diff hash,
+the patch) and `SandboxOps` (create one, set it up, destroy one). Tests use an
+in-memory implementation; production uses sandboxd through the traced client.
+
+A sandbox lives across several steps, so its sandboxd lease is renewed by a heartbeat
+owned by the ops object. `close()` stops every heartbeat without destroying anything:
+that is what a crashed process leaves behind, and sandboxd's reaper (ADR 0011) is the
+backstop for it.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from agentsandbox.client import AsyncSandboxdClient, NotFound, SandboxdError
+from agentsandbox.client import _common as c
+from agentsandbox.tools import SandboxFailure, ToolBox, Tools
+from agentsandbox.toy.workspace import (
+    WORKSPACE_ENV,
+    Patch,
+    WorkspaceError,
+    capture_patch,
+    setup_repo,
+)
+
+log = logging.getLogger(__name__)
+
+# Failures of the sandbox or sandboxd, not of the agent: the step restarts (ADR 0007).
+INFRA_ERRORS: tuple[type[BaseException], ...] = (SandboxFailure, SandboxdError, WorkspaceError)
+
+Grader = Callable[[str], Awaitable[dict[str, Any]]]  # patch -> grade JSON
+
+
+class Workspace(Protocol):
+    @property
+    def id(self) -> str: ...
+
+    @property
+    def tools(self) -> Tools: ...
+
+    async def snapshot(self) -> str: ...
+
+    async def diff_hash(self, base: str) -> str: ...
+
+    async def capture_patch(self, base: str) -> Patch: ...
+
+
+class SandboxOps(Protocol):
+    async def create(self, *, from_snapshot: str | None, key: str) -> Workspace: ...
+
+    async def setup(self, ws: Workspace, files: Mapping[str, bytes]) -> str: ...
+
+    async def destroy(self, sandbox_id: str) -> None: ...
+
+    async def close(self) -> None: ...
+
+
+_DIFF_HASH = 'git add -A && git diff --cached --binary --no-color --no-ext-diff "$1" | sha256sum'
+
+
+@dataclass
+class DockerWorkspace:
+    client: AsyncSandboxdClient
+    sandbox_id: str
+
+    @property
+    def id(self) -> str:
+        return self.sandbox_id
+
+    @property
+    def tools(self) -> Tools:
+        return ToolBox(self.client, self.sandbox_id)
+
+    async def snapshot(self) -> str:
+        return (await self.client.snapshot(self.sandbox_id)).snapshot_id
+
+    async def diff_hash(self, base: str) -> str:
+        r = await self.client.exec(
+            self.sandbox_id, ["sh", "-c", _DIFF_HASH, "sh", base], env=WORKSPACE_ENV, timeout_s=60
+        )
+        if not r.ok:
+            raise WorkspaceError(f"diff hash failed (exit {r.exit_code}): {r.stderr[:300]}")
+        return r.stdout.split()[0]
+
+    async def capture_patch(self, base: str) -> Patch:
+        return await capture_patch(self.client, self.sandbox_id, base)
+
+
+class DockerOps:
+    def __init__(
+        self,
+        client: AsyncSandboxdClient,
+        image: str,
+        *,
+        labels: Mapping[str, str] | None = None,
+        ttl_s: int | None = None,
+    ) -> None:
+        self.client = client
+        self.image = image
+        self.labels = dict(labels or {})
+        self.ttl_s = ttl_s
+        self._beats: dict[str, asyncio.Task[None]] = {}
+
+    async def create(self, *, from_snapshot: str | None, key: str) -> Workspace:
+        info = await self.client.create(
+            self.image,
+            ttl_s=self.ttl_s,
+            labels=self.labels,
+            idempotency_key=key,
+            from_snapshot=from_snapshot,
+        )
+        ttl = (await self.client.lease(info.id, self.ttl_s)).ttl_s
+        self._beats[info.id] = asyncio.create_task(self._heartbeat(info.id, ttl))
+        return DockerWorkspace(self.client, info.id)
+
+    async def setup(self, ws: Workspace, files: Mapping[str, bytes]) -> str:
+        return await setup_repo(self.client, ws.id, files)
+
+    async def destroy(self, sandbox_id: str) -> None:
+        await self._stop(sandbox_id)
+        await self.client.destroy(sandbox_id)
+
+    async def close(self) -> None:
+        for sid in list(self._beats):
+            await self._stop(sid)
+
+    async def _stop(self, sandbox_id: str) -> None:
+        beat = self._beats.pop(sandbox_id, None)
+        if beat is None:
+            return
+        beat.cancel()
+        try:
+            await beat
+        except asyncio.CancelledError:
+            me = asyncio.current_task()
+            if me is not None and me.cancelling():
+                raise
+        except Exception:
+            log.exception("heartbeat for sandbox %s failed", sandbox_id)
+
+    async def _heartbeat(self, sandbox_id: str, ttl_s: int) -> None:
+        interval = c.heartbeat_interval(ttl_s)
+        while True:
+            await asyncio.sleep(interval)
+            try:
+                await self.client.lease(sandbox_id, ttl_s)
+            except NotFound:
+                log.warning("sandbox %s is gone; heartbeat stopped", sandbox_id)
+                return
+            except SandboxdError as e:
+                log.warning("heartbeat for sandbox %s failed: %s", sandbox_id, e)

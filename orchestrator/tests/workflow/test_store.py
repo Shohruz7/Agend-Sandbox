@@ -93,6 +93,7 @@ def every_fenced_write(s: SQLiteStore, lease: Lease) -> list[Callable[[], Any]]:
         lambda: s.step_completed(lease, K0, {}, 1.0),
         lambda: s.step_failed(lease, K0, "x", 1.0),
         lambda: s.record_call(lease, "hash", {}, 1, 1, 0.1, 1.0),
+        lambda: s.add_spend(lease, 1, 1, 0.1, 1.0),
         lambda: s.write_prediction(lease, "diff", "coder_only"),
         lambda: s.append_event(lease, "note", {}, 1.0),
         lambda: s.release(lease, "done", "x", 1.0),
@@ -297,3 +298,10 @@ def test_committed_writes_survive_a_killed_process(tmp_path: Path) -> None:
     s = SQLiteStore(db)
     steps = {str(r.key): r.status for r in s.steps(RUN, "t1")}
     assert steps == {"setup/1/0": "completed", "coder/1/1": "started"}
+
+
+def test_add_spend_counts_toward_task_and_run(store: SQLiteStore) -> None:
+    lease = claim(store)
+    store.add_spend(lease, 3, 4, 0.5, 1.0)
+    assert store.spend(RUN, "t1").tokens == 7 and store.run_spent(RUN) == 0.5
+    assert store.events(RUN, "t1")[-1].type == "uncached_spend"
