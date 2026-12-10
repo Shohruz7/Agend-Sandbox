@@ -14,7 +14,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 
 ## Next
 1. M4a (model layer): done; reviewer findings fixed
-2. M4b: built (tools, coder, 10 toy tasks, grader, traces, `make e2e`/`make dev`); reviewer pass, then push for CI
+2. M4b: done (tools, coder, 10 toy tasks, grader, traces, `make e2e`/`make dev`); reviewer findings fixed; push for CI
 3. M4c: the paid toy recording run (1-task trial and your OK first)
 
 ## Decisions log

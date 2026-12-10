@@ -7,6 +7,10 @@
 - **Malformed tool arguments are sent back to the provider as the model wrote them.** If DeepSeek rejects invalid JSON in history with a 400, one bad tool call would end the task instead of letting the model recover. M4b should test this path with the fake model; M4c's trial shows what DeepSeek does.
 
 ## From M4b
+- **A call cut off by the time limit may still be billed.** Its usage is unknown, so the cost and the run's USD cap can undercount by one call. The trace marks it `cancelled`.
+- **A command cut off by the time limit may keep running in the sandbox** while the patch is captured, so a `git` lock could make the capture fail (`error:sandbox`). sandboxd's own exec deadline still ends it.
+- **The runner wraps the same client in a fresh `TracedClient` per trace**, copying its state once. The client never replaces its connection today; the coverage test catches new methods, not new state.
+- **Code the hidden tests import runs inside pytest's process** and could still tamper with pytest internals. Flagged by path where possible, not prevented; SWE-bench uses the official grader.
 - **`apply_patch` is strict `git apply`.** A hunk without trailing context is taken to be at the end of the file, and fuzzy matching isn't done. Models can fall back to `write_file`; watch the M4c trial for patch failures before loosening it.
 - **The toy grader trusts pytest's `-rA` output.** A patch could still add a pytest plugin through a `setup.cfg` or a `sitecustomize`. Flagged, not blocked; SWE-bench uses the official grader (M7).
 - **Patches are read as UTF-8 text.** A binary or non-UTF-8 file change would be garbled. Toy repos are plain text.

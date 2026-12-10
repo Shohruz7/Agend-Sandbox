@@ -2,7 +2,7 @@
 
 **Status:** in progress.
 - **M4a** (model layer): done 2026-12-10; reviewer findings fixed.
-- **M4b** (tools, coder, toy suite, traces, `make e2e`): built 2026-12-10; reviewer pass pending.
+- **M4b** (tools, coder, toy suite, traces, `make e2e`): done 2026-12-10; reviewer findings fixed; CI on GitHub pending your push.
 - **M4c** (the paid toy recording run): not started; needs your OK after a 1-task trial.
 
 Branch `task/M4-single-agent-loop` · task file `docs/tasks/M4.md` · ADR 0008 (model abstraction and testing)
@@ -29,6 +29,22 @@ Branch `task/M4-single-agent-loop` · task file `docs/tasks/M4.md` · ADR 0008 (
 - **Traces** (`agentsandbox/trace/`): JSONL with a schema checked on every line. `TracedClient` traces every sandbox operation, and the coder's and grader's traces are separate files.
 - **Runner** (`python -m agentsandbox.toy`): fake or real model, cassettes off, record or replay, an optional USD cap for the run, and a summary table.
 - **`make e2e`** runs the fake model on all 10 tasks (10/10) plus the isolation, sandbox-lost and CLI tests, on both runtimes in CI. **`make dev`** runs one task. `make test` now leaves e2e out.
+
+## Reviewer pass (M4b)
+The `reviewer` subagent found 2 blocking issues, 9 should-fix and 7 nits. All are fixed, each with a test:
+- **Blocking 1:** a correct fix could be graded unsolved. If the agent left a `tests/test_issue.py` or any test file that fails to import, pytest aborted collection. `test_cmd` now lists the graded files and uses `--import-mode=importlib`.
+- **Blocking 2:** the leak check ran after sandboxd had stopped, and sandboxd destroys what it owns on shutdown, so the check could never fail. It now runs after each test while sandboxd is up; a deliberately leaky test fails it.
+- **Should-fix:**
+  - the grader resists a fake `pytest.py` and late `PASSED` lines;
+  - per-task crash isolation, and the summary is always written;
+  - a paid run requires `--max-usd`;
+  - the runtime is in the summary;
+  - unreadable files are tool errors;
+  - calls cut off by the time limit are traced;
+  - every client operation is traced;
+  - lone surrogates can't crash a run;
+  - the isolation test now really searches the prompts and traces (a one-line leak into the prompt fails it);
+  - `make e2e` can't pass by skipping.
 
 **Checked locally (2026-12-10):** `make lint`; `make test` and `make e2e` under runc on Docker Desktop and runsc in the VM, with no containers or volumes left over; `make dev`. A mutation check confirmed that the isolation test fails when hidden tests are leaked into the agent's view.
 

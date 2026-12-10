@@ -46,3 +46,11 @@ The `reviewer` subagent found 1 blocking issue (recording a gzip reply crashed),
 | Tool paths may be given as `/workspace/...`; any other absolute path or `..` is a tool error before any exec | Models often use absolute paths; sandboxd also confines the files API |
 | `run` marks a non-zero exit as a tool error | The task file: failed commands go back as tool errors |
 | `deepseek-v4-pro` added as a provider config next to `deepseek-flash` | ADR 0008's first fallback is then one runner flag |
+| The grader runs only the files `test_cmd` names, with the `pytest` console script, `-o pythonpath=.` and `--import-mode=importlib` | An agent's stray or broken test file can't abort collection; a repo-root `pytest.py` or `sitecustomize.py` isn't on the path when Python starts |
+| Only the last short-summary block is parsed; an id reported twice is `CONFLICT` (not passed) | A line printed later by the code under test can't overwrite a real FAILED |
+| New top-level modules, `pytest.py`, `_pytest/`, `*.pth`, `site/usercustomize.py` are flagged as suspicious | Import tricks are visible in results, not blocked (official grader in M7) |
+| One task's unexpected exception is `error:internal`; the run goes on; `summary.json` is written after every task | A bug must not end a paid run or lose its summary |
+| A paid run refuses to start without `--max-usd` | The task file requires a hard cap for the recording run |
+| The leak check runs after each test while sandboxd is up | sandboxd destroys what it owns on shutdown, so checking afterwards hides leaks |
+| A destroy that fails after the loop ended and the patch was captured is `cleanup_error`, not an outcome change | The agent's work isn't relabelled by an infrastructure hiccup; the error is still recorded |
+
