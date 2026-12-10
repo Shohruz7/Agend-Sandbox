@@ -1,0 +1,89 @@
+"""Put a repository into a sandbox's workspace as a git repo, and read the patch back.
+
+Shared by the coder (the agent's sandbox) and the grader (a fresh sandbox per grade).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from dataclasses import dataclass
+
+from agentsandbox.client import AsyncSandboxdClient, ExecResult
+
+# Every exec in a toy workspace gets this environment (on top of sandboxd's PATH,
+# HOME=/tmp and LANG). Nothing from the orchestrator's own environment is passed.
+WORKSPACE_ENV: Mapping[str, str] = {
+    "PYTHONDONTWRITEBYTECODE": "1",
+    "PYTEST_ADDOPTS": "-p no:cacheprovider",
+    "GIT_CONFIG_NOSYSTEM": "1",
+    "GIT_TERMINAL_PROMPT": "0",
+    "GIT_AUTHOR_NAME": "agent",
+    "GIT_AUTHOR_EMAIL": "agent@sandbox.invalid",
+    "GIT_COMMITTER_NAME": "agent",
+    "GIT_COMMITTER_EMAIL": "agent@sandbox.invalid",
+}
+MAX_PATCH_BYTES = 1024 * 1024
+_EXCLUDE = "__pycache__/\n*.pyc\n.pytest_cache/\n"
+_SETUP = (
+    "set -e; git init -q; printf '%s' \"$1\" > .git/info/exclude; git add -A; "
+    "git commit -qm base; git rev-parse HEAD"
+)
+
+
+class WorkspaceError(RuntimeError):
+    """Setting up the workspace or reading the patch failed (an infrastructure problem)."""
+
+
+@dataclass(frozen=True)
+class Patch:
+    text: str
+    truncated: bool  # longer than MAX_PATCH_BYTES: unusable, and recorded as such
+
+    @property
+    def empty(self) -> bool:
+        return not self.text.strip()
+
+
+async def setup_repo(
+    client: AsyncSandboxdClient, sandbox_id: str, files: Mapping[str, bytes]
+) -> str:
+    """Write `files` into /workspace and commit them; returns the base commit sha."""
+    for path, data in files.items():
+        await client.write_file(sandbox_id, path, data)
+    r = await client.exec(
+        sandbox_id, ["sh", "-c", _SETUP, "sh", _EXCLUDE], env=WORKSPACE_ENV, timeout_s=60
+    )
+    if not r.ok:
+        raise WorkspaceError(f"git setup failed (exit {r.exit_code}): {r.stderr.strip()[:500]}")
+    return r.stdout.strip()
+
+
+async def apply_patch(client: AsyncSandboxdClient, sandbox_id: str, patch: str) -> ExecResult:
+    return await client.exec(
+        sandbox_id,
+        ["git", "apply", "--recount", "--whitespace=nowarn", "-"],
+        stdin=patch,
+        env=WORKSPACE_ENV,
+        timeout_s=60,
+    )
+
+
+async def capture_patch(client: AsyncSandboxdClient, sandbox_id: str, base: str) -> Patch:
+    """Everything changed since the base commit, new files included (even if the agent
+    committed in between)."""
+    r = await client.exec(
+        sandbox_id,
+        [
+            "sh",
+            "-c",
+            'git add -A && git diff --cached --binary --no-color --no-ext-diff "$1"',
+            "sh",
+            base,
+        ],
+        env=WORKSPACE_ENV,
+        timeout_s=60,
+        max_output_bytes=MAX_PATCH_BYTES,
+    )
+    if not r.ok:
+        raise WorkspaceError(f"git diff failed (exit {r.exit_code}): {r.stderr.strip()[:500]}")
+    return Patch(r.stdout, r.truncated)
