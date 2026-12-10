@@ -22,7 +22,14 @@ from pathlib import Path
 from agentsandbox.agents.coder import CoderLimits
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import SandboxdUnavailable, spawn_sandboxd
-from agentsandbox.toy.runner import MODELS, RunError, RunSummary, check_model_setup, run_tasks
+from agentsandbox.toy.runner import (
+    MODELS,
+    RunError,
+    RunSummary,
+    check_model_setup,
+    run_tasks,
+    write_results,
+)
 from agentsandbox.toy.suite import ToySuite
 
 REPO_ROOT = Path(__file__).resolve().parents[4]
@@ -46,6 +53,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     p.add_argument("--max-turns", type=int, default=CoderLimits.max_turns)
     p.add_argument("--max-wall-s", type=float, default=CoderLimits.max_wall_s)
+    p.add_argument(
+        "--out", type=Path, help="also write the results file into this directory (bench/results)"
+    )
     p.add_argument("--expect-solved", type=int, help="exit 1 if fewer tasks are solved")
     return p.parse_args(argv)
 
@@ -99,6 +109,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 2
     print(summary.table())
+    if args.out:
+        print(f"results: {write_results(summary, args.out)}")
     if args.expect_solved is not None and len(summary.solved) < args.expect_solved:
         print(f"expected at least {args.expect_solved} solved", file=sys.stderr)
         return 1

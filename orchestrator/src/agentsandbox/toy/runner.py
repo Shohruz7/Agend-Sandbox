@@ -10,6 +10,9 @@ from __future__ import annotations
 import json
 import logging
 import os
+import platform
+import subprocess
+import time
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
@@ -302,3 +305,43 @@ def _internal_error(task_id: str, prompt_version: str, e: Exception) -> CoderRes
         models_returned=(),
         error=f"internal: {type(e).__name__}: {str(e)[:500]}",
     )
+
+
+def _sh(*cmd: str) -> str:
+    r = subprocess.run(cmd, capture_output=True, text=True, check=False)  # noqa: S603
+    return r.stdout.strip() if r.returncode == 0 else ""
+
+
+def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | None = None) -> Path:
+    """Write `toy-coder-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
+    the recording run). Never overwrites: a second run the same day gets a suffix."""
+    prices = prices or PriceTable.load()
+    sha = _sh("git", "rev-parse", "HEAD")
+    day = time.strftime("%Y%m%d", time.gmtime())
+    stem = f"toy-coder-{summary.model}-{day}-{sha[:7] or 'nogit'}"
+    path = out_dir / f"{stem}.json"
+    n = 1
+    while path.exists():
+        n += 1
+        path = out_dir / f"{stem}-{n}.json"
+    entry = prices.as_dict().get("models", {}).get(summary.model, {})
+    doc = {
+        "kind": "toy-coder",
+        "environment": {
+            "git_commit": sha,
+            "git_dirty": bool(_sh("git", "status", "--porcelain", "--untracked-files=no")),
+            "python": platform.python_version(),
+            "os": platform.system(),
+            "arch": platform.machine(),
+            "runtime": summary.runtime,
+            "isolated": summary.isolated,
+            "image": summary.image,
+            "image_id": _sh("docker", "image", "inspect", summary.image, "--format", "{{.Id}}"),
+            "price_table_checked": entry.get("checked"),
+            "price_note": entry.get("note"),
+        },
+        **summary.to_json(),
+    }
+    out_dir.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(doc, indent=1) + "\n")
+    return path
