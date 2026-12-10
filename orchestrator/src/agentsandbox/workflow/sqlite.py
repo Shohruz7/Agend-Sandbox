@@ -1,0 +1,685 @@
+"""SQLite implementation of the event store (ADR 0004).
+
+WAL mode with `synchronous=NORMAL`: every committed transaction survives a process
+crash. Transactions are short (`BEGIN IMMEDIATE`, a few statements, commit) and
+nothing slow runs inside one. One connection per thread; `AsyncStore` runs calls in
+worker threads so the event loop never blocks on the database.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import sqlite3
+import threading
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+from agentsandbox.workflow.serde import canonical
+from agentsandbox.workflow.store import (
+    Event,
+    Lease,
+    LeaseLost,
+    Prediction,
+    SchemaMismatch,
+    Spend,
+    StepAlreadyCompleted,
+    StepKey,
+    StepNotStarted,
+    StepRecord,
+    StoreError,
+    TaskRow,
+    TaskStatus,
+)
+
+SCHEMA_VERSION = 1
+BUSY_TIMEOUT_MS = 5000
+
+_SCHEMA = """
+CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE runs (
+    run_id TEXT PRIMARY KEY,
+    config_json TEXT NOT NULL,
+    git_sha TEXT NOT NULL,
+    started_at REAL NOT NULL,
+    status TEXT NOT NULL DEFAULT 'running',
+    spent_usd REAL NOT NULL DEFAULT 0
+);
+CREATE TABLE tasks (
+    run_id TEXT NOT NULL REFERENCES runs(run_id),
+    task_id TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'done')),
+    lease_owner TEXT,
+    lease_epoch INTEGER NOT NULL DEFAULT 0,
+    lease_expires_at REAL,
+    attempt INTEGER NOT NULL DEFAULT 1,
+    sandbox_id TEXT,
+    spent_tokens_in INTEGER NOT NULL DEFAULT 0,
+    spent_tokens_out INTEGER NOT NULL DEFAULT 0,
+    spent_usd REAL NOT NULL DEFAULT 0,
+    active_s REAL NOT NULL DEFAULT 0,
+    final_reason TEXT,
+    PRIMARY KEY (run_id, task_id)
+);
+CREATE TABLE steps (
+    step_id INTEGER PRIMARY KEY,
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    stage TEXT NOT NULL,
+    attempt INTEGER NOT NULL,
+    seq INTEGER NOT NULL,
+    status TEXT NOT NULL CHECK (status IN ('started', 'completed', 'failed')),
+    executions INTEGER NOT NULL,
+    input_hash TEXT,
+    output_json TEXT,
+    tokens_in INTEGER NOT NULL DEFAULT 0,
+    tokens_out INTEGER NOT NULL DEFAULT 0,
+    cost_usd REAL NOT NULL DEFAULT 0,
+    snapshot_id TEXT,
+    started_at REAL NOT NULL,
+    ended_at REAL,
+    UNIQUE (run_id, task_id, stage, attempt, seq),
+    FOREIGN KEY (run_id, task_id) REFERENCES tasks(run_id, task_id)
+);
+CREATE TABLE events (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    run_id TEXT NOT NULL,
+    task_id TEXT,
+    type TEXT NOT NULL,
+    payload_json TEXT NOT NULL,
+    ts REAL NOT NULL
+);
+CREATE INDEX events_by_task ON events (run_id, task_id, seq);
+CREATE TABLE model_calls (
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    request_hash TEXT NOT NULL,
+    response_json TEXT NOT NULL,
+    tokens_in INTEGER NOT NULL,
+    tokens_out INTEGER NOT NULL,
+    cost_usd REAL NOT NULL,
+    ts REAL NOT NULL,
+    PRIMARY KEY (run_id, task_id, request_hash)
+);
+CREATE TABLE predictions (
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    patch TEXT NOT NULL,
+    policy_case TEXT NOT NULL,
+    UNIQUE (run_id, task_id)
+);
+"""
+
+
+class SQLiteStore:
+    def __init__(self, path: Path | str) -> None:
+        self.path = Path(path)
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._local = threading.local()
+        self._init_schema()
+
+    # --- connections and transactions ---
+
+    def _conn(self) -> sqlite3.Connection:
+        conn: sqlite3.Connection | None = getattr(self._local, "conn", None)
+        if conn is None:
+            conn = sqlite3.connect(self.path, isolation_level=None, timeout=BUSY_TIMEOUT_MS / 1000)
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA journal_mode=WAL")
+            conn.execute("PRAGMA synchronous=NORMAL")
+            conn.execute(f"PRAGMA busy_timeout={BUSY_TIMEOUT_MS}")
+            conn.execute("PRAGMA foreign_keys=ON")
+            self._local.conn = conn
+        return conn
+
+    def close(self) -> None:
+        """Close this thread's connection (others close when their threads end)."""
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            conn.close()
+            self._local.conn = None
+
+    @contextmanager
+    def _tx(self) -> Iterator[sqlite3.Connection]:
+        conn = self._conn()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        except BaseException:
+            conn.execute("ROLLBACK")
+            raise
+        conn.execute("COMMIT")
+
+    def _init_schema(self) -> None:
+        with self._tx() as c:
+            has = c.execute(
+                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_version'"
+            ).fetchone()
+            if has is None:
+                for stmt in _SCHEMA.split(";"):
+                    if stmt.strip():
+                        c.execute(stmt)
+                c.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
+                return
+            row = c.execute("SELECT version FROM schema_version").fetchone()
+            if row is None or row[0] != SCHEMA_VERSION:
+                found = None if row is None else row[0]
+                raise SchemaMismatch(
+                    f"{self.path}: schema version {found}, this code expects {SCHEMA_VERSION}"
+                )
+
+    @staticmethod
+    def _fence(c: sqlite3.Connection, lease: Lease) -> None:
+        """Inside a write transaction: the lease must still be this worker's."""
+        row = c.execute(
+            "SELECT lease_owner, lease_epoch FROM tasks WHERE run_id=? AND task_id=?",
+            (lease.run_id, lease.task_id),
+        ).fetchone()
+        if row is None:
+            raise StoreError(f"no task {lease.run_id}/{lease.task_id}")
+        if (row["lease_owner"], row["lease_epoch"]) != (lease.worker, lease.epoch):
+            raise LeaseLost(
+                f"{lease.task_id}: lease is now {row['lease_owner']}@{row['lease_epoch']}, "
+                f"not {lease.worker}@{lease.epoch}"
+            )
+
+    @staticmethod
+    def _event(
+        c: sqlite3.Connection,
+        run_id: str,
+        task_id: str | None,
+        type: str,
+        payload: dict[str, Any],
+        now: float,
+    ) -> None:
+        c.execute(
+            "INSERT INTO events (run_id, task_id, type, payload_json, ts) VALUES (?,?,?,?,?)",
+            (run_id, task_id, type, canonical(payload), now),
+        )
+
+    # --- runs and tasks ---
+
+    def create_run(self, run_id: str, config: dict[str, Any], git_sha: str, now: float) -> None:
+        with self._tx() as c:
+            c.execute(
+                "INSERT INTO runs (run_id, config_json, git_sha, started_at) VALUES (?,?,?,?)",
+                (run_id, canonical(config), git_sha, now),
+            )
+            self._event(c, run_id, None, "run_created", {"git_sha": git_sha}, now)
+
+    def add_tasks(self, run_id: str, task_ids: Sequence[str]) -> None:
+        with self._tx() as c:
+            c.executemany(
+                "INSERT INTO tasks (run_id, task_id) VALUES (?,?)",
+                [(run_id, t) for t in task_ids],
+            )
+
+    @staticmethod
+    def _task_row(r: sqlite3.Row) -> TaskRow:
+        return TaskRow(
+            run_id=r["run_id"],
+            task_id=r["task_id"],
+            status=r["status"],
+            lease_owner=r["lease_owner"],
+            lease_epoch=r["lease_epoch"],
+            lease_expires_at=r["lease_expires_at"],
+            sandbox_id=r["sandbox_id"],
+            spend=Spend(r["spent_tokens_in"], r["spent_tokens_out"], r["spent_usd"], r["active_s"]),
+            final_reason=r["final_reason"],
+        )
+
+    def task(self, run_id: str, task_id: str) -> TaskRow:
+        r = (
+            self._conn()
+            .execute("SELECT * FROM tasks WHERE run_id=? AND task_id=?", (run_id, task_id))
+            .fetchone()
+        )
+        if r is None:
+            raise StoreError(f"no task {run_id}/{task_id}")
+        return self._task_row(r)
+
+    def tasks(self, run_id: str) -> list[TaskRow]:
+        rows = (
+            self._conn()
+            .execute("SELECT * FROM tasks WHERE run_id=? ORDER BY task_id", (run_id,))
+            .fetchall()
+        )
+        return [self._task_row(r) for r in rows]
+
+    # --- leases ---
+
+    def claim(
+        self, run_id: str, worker: str, ttl_s: float, now: float, task_id: str | None = None
+    ) -> Lease | None:
+        """Take a pending task, or a running one whose lease has expired."""
+        with self._tx() as c:
+            query = (
+                "SELECT task_id, lease_epoch FROM tasks WHERE run_id=? AND (status='pending' "
+                "OR (status='running' AND (lease_expires_at IS NULL OR lease_expires_at < ?)))"
+            )
+            args: list[Any] = [run_id, now]
+            if task_id is not None:
+                query += " AND task_id=?"
+                args.append(task_id)
+            row = c.execute(query + " ORDER BY task_id LIMIT 1", args).fetchone()
+            if row is None:
+                return None
+            epoch = row["lease_epoch"] + 1
+            c.execute(
+                "UPDATE tasks SET status='running', lease_owner=?, lease_epoch=?, "
+                "lease_expires_at=? WHERE run_id=? AND task_id=?",
+                (worker, epoch, now + ttl_s, run_id, row["task_id"]),
+            )
+            self._event(
+                c, run_id, row["task_id"], "claimed", {"worker": worker, "epoch": epoch}, now
+            )
+            return Lease(run_id, row["task_id"], worker, epoch)
+
+    def renew(self, lease: Lease, ttl_s: float, now: float, active_s: float = 0.0) -> None:
+        with self._tx() as c:
+            self._fence(c, lease)
+            c.execute(
+                "UPDATE tasks SET lease_expires_at=?, active_s=active_s+? "
+                "WHERE run_id=? AND task_id=?",
+                (now + ttl_s, active_s, lease.run_id, lease.task_id),
+            )
+
+    def release(
+        self, lease: Lease, status: TaskStatus, final_reason: str | None, now: float
+    ) -> None:
+        with self._tx() as c:
+            self._fence(c, lease)
+            c.execute(
+                "UPDATE tasks SET status=?, final_reason=?, lease_owner=NULL, "
+                "lease_expires_at=NULL WHERE run_id=? AND task_id=?",
+                (status, final_reason, lease.run_id, lease.task_id),
+            )
+            payload = {
+                "worker": lease.worker,
+                "epoch": lease.epoch,
+                "status": status,
+                "final_reason": final_reason,
+            }
+            self._event(c, lease.run_id, lease.task_id, "released", payload, now)
+
+    def set_sandbox(self, lease: Lease, sandbox_id: str | None) -> None:
+        with self._tx() as c:
+            self._fence(c, lease)
+            c.execute(
+                "UPDATE tasks SET sandbox_id=? WHERE run_id=? AND task_id=?",
+                (sandbox_id, lease.run_id, lease.task_id),
+            )
+
+    # --- steps ---
+
+    @staticmethod
+    def _step_record(r: sqlite3.Row) -> StepRecord:
+        return StepRecord(
+            key=StepKey(r["stage"], r["attempt"], r["seq"]),
+            status=r["status"],
+            executions=r["executions"],
+            input_hash=r["input_hash"],
+            output=json.loads(r["output_json"]) if r["output_json"] is not None else None,
+            snapshot_id=r["snapshot_id"],
+            tokens_in=r["tokens_in"],
+            tokens_out=r["tokens_out"],
+            cost_usd=r["cost_usd"],
+            started_at=r["started_at"],
+            ended_at=r["ended_at"],
+        )
+
+    def steps(self, run_id: str, task_id: str) -> list[StepRecord]:
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT * FROM steps WHERE run_id=? AND task_id=? ORDER BY step_id",
+                (run_id, task_id),
+            )
+            .fetchall()
+        )
+        return [self._step_record(r) for r in rows]
+
+    def step_started(self, lease: Lease, key: StepKey, input_hash: str, now: float) -> int:
+        """Record an execution of `key` as started; returns how many executions it has had."""
+        with self._tx() as c:
+            self._fence(c, lease)
+            ident = (lease.run_id, lease.task_id, key.stage, key.attempt, key.seq)
+            row = c.execute(
+                "SELECT status, executions FROM steps "
+                "WHERE run_id=? AND task_id=? AND stage=? AND attempt=? AND seq=?",
+                ident,
+            ).fetchone()
+            if row is not None and row["status"] == "completed":
+                raise StepAlreadyCompleted(f"{lease.task_id}: step {key} is already completed")
+            if row is None:
+                executions = 1
+                c.execute(
+                    "INSERT INTO steps (run_id, task_id, stage, attempt, seq, status, executions, "
+                    "input_hash, started_at) VALUES (?,?,?,?,?,'started',1,?,?)",
+                    (*ident, input_hash, now),
+                )
+            else:
+                executions = row["executions"] + 1
+                c.execute(
+                    "UPDATE steps SET status='started', executions=?, input_hash=?, "
+                    "output_json=NULL, started_at=?, ended_at=NULL "
+                    "WHERE run_id=? AND task_id=? AND stage=? AND attempt=? AND seq=?",
+                    (executions, input_hash, now, *ident),
+                )
+            self._event(
+                c,
+                lease.run_id,
+                lease.task_id,
+                "step_started",
+                {"step": str(key), "execution": executions, "epoch": lease.epoch},
+                now,
+            )
+            return executions
+
+    def step_completed(
+        self,
+        lease: Lease,
+        key: StepKey,
+        output: dict[str, Any],
+        now: float,
+        *,
+        snapshot_id: str | None = None,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        ident = (lease.run_id, lease.task_id, key.stage, key.attempt, key.seq)
+        with self._tx() as c:
+            # One guarded statement: the step must be `started` and the lease ours.
+            cur = c.execute(
+                "UPDATE steps SET status='completed', output_json=?, snapshot_id=?, "
+                "tokens_in=?, tokens_out=?, cost_usd=?, ended_at=? "
+                "WHERE run_id=? AND task_id=? AND stage=? AND attempt=? AND seq=? "
+                "AND status='started' AND EXISTS (SELECT 1 FROM tasks t WHERE "
+                "t.run_id=steps.run_id AND t.task_id=steps.task_id "
+                "AND t.lease_owner=? AND t.lease_epoch=?)",
+                (
+                    canonical(output),
+                    snapshot_id,
+                    tokens_in,
+                    tokens_out,
+                    cost_usd,
+                    now,
+                    *ident,
+                    lease.worker,
+                    lease.epoch,
+                ),
+            )
+            if cur.rowcount == 0:
+                self._why_not(c, lease, key, ident)
+            self._event(
+                c,
+                lease.run_id,
+                lease.task_id,
+                "step_completed",
+                {"step": str(key), "epoch": lease.epoch, "snapshot_id": snapshot_id},
+                now,
+            )
+
+    def step_failed(self, lease: Lease, key: StepKey, error: str, now: float) -> None:
+        ident = (lease.run_id, lease.task_id, key.stage, key.attempt, key.seq)
+        with self._tx() as c:
+            self._fence(c, lease)
+            cur = c.execute(
+                "UPDATE steps SET status='failed', output_json=?, ended_at=? "
+                "WHERE run_id=? AND task_id=? AND stage=? AND attempt=? AND seq=? "
+                "AND status='started'",
+                (canonical({"error": error}), now, *ident),
+            )
+            if cur.rowcount == 0:
+                self._why_not(c, lease, key, ident)
+            self._event(
+                c,
+                lease.run_id,
+                lease.task_id,
+                "step_failed",
+                {"step": str(key), "epoch": lease.epoch, "error": error},
+                now,
+            )
+
+    def _why_not(
+        self, c: sqlite3.Connection, lease: Lease, key: StepKey, ident: tuple[Any, ...]
+    ) -> None:
+        self._fence(c, lease)
+        row = c.execute(
+            "SELECT status FROM steps "
+            "WHERE run_id=? AND task_id=? AND stage=? AND attempt=? AND seq=?",
+            ident,
+        ).fetchone()
+        if row is not None and row["status"] == "completed":
+            raise StepAlreadyCompleted(f"{lease.task_id}: step {key} is already completed")
+        raise StepNotStarted(f"{lease.task_id}: step {key} is not started")
+
+    # --- model-call cache and spend ---
+
+    def cached_call(self, run_id: str, task_id: str, request_hash: str) -> dict[str, Any] | None:
+        row = (
+            self._conn()
+            .execute(
+                "SELECT response_json FROM model_calls "
+                "WHERE run_id=? AND task_id=? AND request_hash=?",
+                (run_id, task_id, request_hash),
+            )
+            .fetchone()
+        )
+        return None if row is None else dict(json.loads(row[0]))
+
+    def record_call(
+        self,
+        lease: Lease,
+        request_hash: str,
+        response: dict[str, Any],
+        tokens_in: int,
+        tokens_out: int,
+        cost_usd: float,
+        now: float,
+    ) -> bool:
+        """Cache a response and add its spend to the task and run, in one transaction.
+        A response already cached for the same request adds nothing (returns False)."""
+        with self._tx() as c:
+            self._fence(c, lease)
+            cur = c.execute(
+                "INSERT OR IGNORE INTO model_calls (run_id, task_id, request_hash, response_json, "
+                "tokens_in, tokens_out, cost_usd, ts) VALUES (?,?,?,?,?,?,?,?)",
+                (
+                    lease.run_id,
+                    lease.task_id,
+                    request_hash,
+                    canonical(response),
+                    tokens_in,
+                    tokens_out,
+                    cost_usd,
+                    now,
+                ),
+            )
+            if cur.rowcount == 0:
+                return False
+            c.execute(
+                "UPDATE tasks SET spent_tokens_in=spent_tokens_in+?, "
+                "spent_tokens_out=spent_tokens_out+?, spent_usd=spent_usd+? "
+                "WHERE run_id=? AND task_id=?",
+                (tokens_in, tokens_out, cost_usd, lease.run_id, lease.task_id),
+            )
+            c.execute(
+                "UPDATE runs SET spent_usd=spent_usd+? WHERE run_id=?", (cost_usd, lease.run_id)
+            )
+            return True
+
+    def spend(self, run_id: str, task_id: str) -> Spend:
+        return self.task(run_id, task_id).spend
+
+    def run_spent(self, run_id: str) -> float:
+        row = (
+            self._conn().execute("SELECT spent_usd FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        )
+        if row is None:
+            raise StoreError(f"no run {run_id}")
+        return float(row[0])
+
+    # --- predictions and events ---
+
+    def write_prediction(self, lease: Lease, patch: str, policy_case: str) -> bool:
+        """Exactly once per task: a second write finds the row and does nothing."""
+        with self._tx() as c:
+            self._fence(c, lease)
+            cur = c.execute(
+                "INSERT OR IGNORE INTO predictions (run_id, task_id, patch, policy_case) "
+                "VALUES (?,?,?,?)",
+                (lease.run_id, lease.task_id, patch, policy_case),
+            )
+            return cur.rowcount == 1
+
+    def predictions(self, run_id: str) -> list[Prediction]:
+        rows = (
+            self._conn()
+            .execute("SELECT * FROM predictions WHERE run_id=? ORDER BY task_id", (run_id,))
+            .fetchall()
+        )
+        return [Prediction(r["run_id"], r["task_id"], r["patch"], r["policy_case"]) for r in rows]
+
+    def append_event(self, lease: Lease, type: str, payload: dict[str, Any], now: float) -> None:
+        with self._tx() as c:
+            self._fence(c, lease)
+            self._event(c, lease.run_id, lease.task_id, type, payload, now)
+
+    def events(self, run_id: str, task_id: str | None = None) -> list[Event]:
+        query, args = "SELECT * FROM events WHERE run_id=?", [run_id]
+        if task_id is not None:
+            query += " AND task_id=?"
+            args.append(task_id)
+        rows = self._conn().execute(query + " ORDER BY seq", args).fetchall()
+        return [
+            Event(
+                r["seq"],
+                r["run_id"],
+                r["task_id"],
+                r["type"],
+                json.loads(r["payload_json"]),
+                r["ts"],
+            )
+            for r in rows
+        ]
+
+
+class AsyncStore:
+    """The same store, with every call run in a worker thread (ADR 0004)."""
+
+    def __init__(self, store: SQLiteStore) -> None:
+        self.sync = store
+
+    async def create_run(
+        self, run_id: str, config: dict[str, Any], git_sha: str, now: float
+    ) -> None:
+        await asyncio.to_thread(self.sync.create_run, run_id, config, git_sha, now)
+
+    async def add_tasks(self, run_id: str, task_ids: Sequence[str]) -> None:
+        await asyncio.to_thread(self.sync.add_tasks, run_id, task_ids)
+
+    async def task(self, run_id: str, task_id: str) -> TaskRow:
+        return await asyncio.to_thread(self.sync.task, run_id, task_id)
+
+    async def tasks(self, run_id: str) -> list[TaskRow]:
+        return await asyncio.to_thread(self.sync.tasks, run_id)
+
+    async def claim(
+        self, run_id: str, worker: str, ttl_s: float, now: float, task_id: str | None = None
+    ) -> Lease | None:
+        return await asyncio.to_thread(self.sync.claim, run_id, worker, ttl_s, now, task_id)
+
+    async def renew(self, lease: Lease, ttl_s: float, now: float, active_s: float = 0.0) -> None:
+        await asyncio.to_thread(self.sync.renew, lease, ttl_s, now, active_s)
+
+    async def release(
+        self, lease: Lease, status: TaskStatus, final_reason: str | None, now: float
+    ) -> None:
+        await asyncio.to_thread(self.sync.release, lease, status, final_reason, now)
+
+    async def set_sandbox(self, lease: Lease, sandbox_id: str | None) -> None:
+        await asyncio.to_thread(self.sync.set_sandbox, lease, sandbox_id)
+
+    async def steps(self, run_id: str, task_id: str) -> list[StepRecord]:
+        return await asyncio.to_thread(self.sync.steps, run_id, task_id)
+
+    async def step_started(self, lease: Lease, key: StepKey, input_hash: str, now: float) -> int:
+        return await asyncio.to_thread(self.sync.step_started, lease, key, input_hash, now)
+
+    async def step_completed(
+        self,
+        lease: Lease,
+        key: StepKey,
+        output: dict[str, Any],
+        now: float,
+        *,
+        snapshot_id: str | None = None,
+        tokens_in: int = 0,
+        tokens_out: int = 0,
+        cost_usd: float = 0.0,
+    ) -> None:
+        await asyncio.to_thread(
+            lambda: self.sync.step_completed(
+                lease,
+                key,
+                output,
+                now,
+                snapshot_id=snapshot_id,
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+                cost_usd=cost_usd,
+            )
+        )
+
+    async def step_failed(self, lease: Lease, key: StepKey, error: str, now: float) -> None:
+        await asyncio.to_thread(self.sync.step_failed, lease, key, error, now)
+
+    async def cached_call(
+        self, run_id: str, task_id: str, request_hash: str
+    ) -> dict[str, Any] | None:
+        return await asyncio.to_thread(self.sync.cached_call, run_id, task_id, request_hash)
+
+    async def record_call(
+        self,
+        lease: Lease,
+        request_hash: str,
+        response: dict[str, Any],
+        tokens_in: int,
+        tokens_out: int,
+        cost_usd: float,
+        now: float,
+    ) -> bool:
+        return await asyncio.to_thread(
+            self.sync.record_call,
+            lease,
+            request_hash,
+            response,
+            tokens_in,
+            tokens_out,
+            cost_usd,
+            now,
+        )
+
+    async def spend(self, run_id: str, task_id: str) -> Spend:
+        return await asyncio.to_thread(self.sync.spend, run_id, task_id)
+
+    async def run_spent(self, run_id: str) -> float:
+        return await asyncio.to_thread(self.sync.run_spent, run_id)
+
+    async def write_prediction(self, lease: Lease, patch: str, policy_case: str) -> bool:
+        return await asyncio.to_thread(self.sync.write_prediction, lease, patch, policy_case)
+
+    async def predictions(self, run_id: str) -> list[Prediction]:
+        return await asyncio.to_thread(self.sync.predictions, run_id)
+
+    async def append_event(
+        self, lease: Lease, type: str, payload: dict[str, Any], now: float
+    ) -> None:
+        await asyncio.to_thread(self.sync.append_event, lease, type, payload, now)
+
+    async def events(self, run_id: str, task_id: str | None = None) -> list[Event]:
+        return await asyncio.to_thread(self.sync.events, run_id, task_id)
