@@ -14,8 +14,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
 
 ## Next
-1. `/milestone M5`: plan M5a (event store, durable steps, budgets, loop detection, resume property test)
-2. M5b: workers, task leases, crash recovery
+1. M5a done (engine, store, budgets, loops, property test; runner on the engine): [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md). Push, then open a draft PR so CI runs
+2. M5b: worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`
 3. M5c: chaos harness (200 injections), nightly
 
 ## Decisions log
@@ -44,6 +44,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-10 | Orchestrator: hand-built durable engine in Python; one step per coder turn with a snapshot; completed steps replayed from the log, the in-flight one re-run from the last snapshot; model-call cache; workers hold fenced task leases | [0003](adr/0003-orchestrator-engine.md) |
 | 2026-12-10 | Event store: SQLite WAL behind a `Store` interface; Postgres only if lock waits matter (checkpoint at M10) or for multi-host | [0004](adr/0004-event-store.md) |
 | 2026-12-10 | Budgets in the store (turns, tool calls, tokens, cost, active time; run USD cap) end tasks `budget_exceeded:<kind>`; loop detection → `stalled`; a step runs at most 5 times; feedback and submission in M6 | [0007](adr/0007-retry-feedback-submission-budgets.md) |
+| 2026-12-10 | M5a: a cached turn's pre-call budget check is replayed, not re-made; the diff hash uses a throwaway git index; a lost sandbox restarts the step | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
