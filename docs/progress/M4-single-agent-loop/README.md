@@ -1,6 +1,6 @@
 # M4: Single-agent loop
 
-**Status:** in progress.
+**Status:** done 2026-12-10 (PR #4). Evidence per acceptance criterion: [acceptance.md](acceptance.md); PR text: [pr-description.md](pr-description.md).
 - **M4a** (model layer): done 2026-12-10; reviewer findings fixed.
 - **M4b** (tools, coder, toy suite, traces, `make e2e`): done 2026-12-10; reviewer findings fixed; CI on GitHub pending your push.
 - **M4c** (the paid toy recording run): done 2026-12-10: 10/10 solved on `deepseek-flash`, $0.018204585 by the price table (`bench/results/toy-coder-deepseek-flash-20261210-b342994.json`).

@@ -59,7 +59,7 @@ jobs:
       - name: Test (runc)
         run: make test RUNTIME=runc
 
-      - name: End-to-end toy run, fake model (runc)
+      - name: End-to-end toy run, fake model and cassette replay (runc)
         run: make e2e RUNTIME=runc
 
       - name: Escape suite (runc, not an isolation boundary)
@@ -110,7 +110,7 @@ jobs:
       - name: Test (runsc)
         run: make test RUNTIME=runsc
 
-      - name: End-to-end toy run, fake model (runsc)
+      - name: End-to-end toy run, fake model and cassette replay (runsc)
         run: make e2e RUNTIME=runsc
 
       - name: Escape suite (runsc)
