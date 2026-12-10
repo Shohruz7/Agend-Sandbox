@@ -206,7 +206,16 @@ class ToolBox:
 
     async def _search(self, a: Mapping[str, Any]) -> ToolResult:
         path = workspace_path(a.get("path", "."))
-        cmd = ["rg", "--line-number", "--no-heading", "--color=never", "--max-columns=300"]
+        # --sort path: rg searches in parallel and prints matches in a different order each
+        # run, which would break cassette replay (and is harder for a model to read).
+        cmd = [
+            "rg",
+            "--sort=path",
+            "--line-number",
+            "--no-heading",
+            "--color=never",
+            "--max-columns=300",
+        ]
         if a.get("fixed_strings"):
             cmd.append("--fixed-strings")
         if "glob" in a:

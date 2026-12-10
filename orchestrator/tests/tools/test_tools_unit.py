@@ -169,6 +169,12 @@ def test_search_no_match_is_not_an_error() -> None:
     assert not r.is_error and r.content == "no matches"
 
 
+def test_search_output_order_is_deterministic() -> None:
+    client = FakeClient(execs=[ok("a.py:1:x\n")])
+    run(box(client).call(call("search", {"pattern": "x"})))
+    assert "--sort=path" in client.calls[0][1]
+
+
 def test_submit() -> None:
     r = run(box(FakeClient()).call(call("submit", {"summary": "done"})))
     assert r.submitted and not r.is_error

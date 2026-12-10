@@ -14,6 +14,9 @@ from agentsandbox.client import AsyncSandboxdClient, ExecResult
 # HOME=/tmp and LANG). Nothing from the orchestrator's own environment is passed.
 WORKSPACE_ENV: Mapping[str, str] = {
     "PYTHONDONTWRITEBYTECODE": "1",
+    # Fixed hash seed: a command that prints a set or dict-of-sets gives the same output
+    # every run, so recorded model requests replay (ADR 0008 cassettes).
+    "PYTHONHASHSEED": "0",
     "PYTEST_ADDOPTS": "-p no:cacheprovider",
     "GIT_CONFIG_NOSYSTEM": "1",
     "GIT_TERMINAL_PROMPT": "0",
