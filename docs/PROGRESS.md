@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M4 is wrapped (PR #4, branch `task/M4-single-agent-loop`); next is M5 once PR #4 is merged.
+**Current task:** M5 durable orchestrator ([docs/tasks/M5.md](tasks/M5.md)), approved 2026-12-10. Branch `task/M5-durable-orchestrator`.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -14,8 +14,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
 
 ## Next
-1. Review and merge PR #4 (M4)
-2. `/task M5`: durable orchestrator (event store, step replay, task leases, budgets, loop detection; resume property test; E4 chaos harness)
+1. `/milestone M5`: plan M5a (event store, durable steps, budgets, loop detection, resume property test)
+2. M5b: workers, task leases, crash recovery
+3. M5c: chaos harness (200 injections), nightly
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -40,6 +41,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-10 | Coder outcomes add `error:model`/`error:sandbox`/`error:internal`; the patch is graded whatever the outcome; `pass_to_pass` graded too; paid runs need `--max-usd` | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
 | 2026-12-10 | Toy grader runs only the graded files, trusts only pytest's final summary (duplicates are conflicts), flags import tricks; official grader for SWE-bench (M7) | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
 | 2026-12-10 | Tool output made deterministic for replay (`rg --sort=path`, `PYTHONHASHSEED=0`); cassettes replay only on the workspace storage they were recorded on (XFS volume) | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
+| 2026-12-10 | Orchestrator: hand-built durable engine in Python; one step per coder turn with a snapshot; completed steps replayed from the log, the in-flight one re-run from the last snapshot; model-call cache; workers hold fenced task leases | [0003](adr/0003-orchestrator-engine.md) |
+| 2026-12-10 | Event store: SQLite WAL behind a `Store` interface; Postgres only if lock waits matter (checkpoint at M10) or for multi-host | [0004](adr/0004-event-store.md) |
+| 2026-12-10 | Budgets in the store (turns, tool calls, tokens, cost, active time; run USD cap) end tasks `budget_exceeded:<kind>`; loop detection → `stalled`; a step runs at most 5 times; feedback and submission in M6 | [0007](adr/0007-retry-feedback-submission-budgets.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
