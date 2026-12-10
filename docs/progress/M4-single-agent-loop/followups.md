@@ -6,6 +6,12 @@
 - **M4b must decide on `message.tool_calls`, not `stop_reason`:** some OpenAI-compatible servers send `finish_reason: "stop"` together with tool calls.
 - **Malformed tool arguments are sent back to the provider as the model wrote them.** If DeepSeek rejects invalid JSON in history with a 400, one bad tool call would end the task instead of letting the model recover. M4b should test this path with the fake model; M4c's trial shows what DeepSeek does.
 
+## From M4b
+- **`apply_patch` is strict `git apply`.** A hunk without trailing context is taken to be at the end of the file, and fuzzy matching isn't done. Models can fall back to `write_file`; watch the M4c trial for patch failures before loosening it.
+- **The toy grader trusts pytest's `-rA` output.** A patch could still add a pytest plugin through a `setup.cfg` or a `sitecustomize`. Flagged, not blocked; SWE-bench uses the official grader (M7).
+- **Patches are read as UTF-8 text.** A binary or non-UTF-8 file change would be garbled. Toy repos are plain text.
+- **Tools depend on `toy.workspace`** for the exec environment and `git apply`. Move those to a neutral module when SWE-bench workspaces arrive (M7).
+
 ## Watch in M4c's 1-task trial (first real requests)
 - `DecodingError`s, or any other untyped error;
 - any 400 that mentions `reasoning_content` or `arguments`;

@@ -26,3 +26,23 @@
 
 ## Reviewer pass (M4a)
 The `reviewer` subagent found 1 blocking issue (recording a gzip reply crashed), 13 should-fix and 9 nits. I fixed all of them except the four kept as follow-ups (`followups.md`), with a test for each fix; the rows above cover the ones that changed behaviour.
+
+## Made while building (M4b)
+| Decision | Why |
+|---|---|
+| Outcomes add `error:model` and `error:sandbox` to the task file's `submitted`, `no_patch`, `limit:<kind>`; `ended_by` (`submit`, `stopped`, `limit`, `error`) is recorded separately | A failed model call or a lost sandbox is neither a limit nor a choice of the model |
+| The patch is captured and graded whatever the outcome | As SWE-bench does: a fix made before a limit hit still counts |
+| A text-only reply gets one nudge; a second one in a row ends the loop | Read from `message.tool_calls`, never `stop_reason` (M4a follow-up) |
+| Token limit counts every attempt that reported usage | Answerless retried attempts may be billed |
+| `pass_to_pass` tests are graded too | SWE-bench style: a fix that breaks other tests doesn't count |
+| The grader runs pytest with `--noconftest`, writes hidden tests after the patch, and flags patches touching test config or `hidden_tests/` | A patch can't replace the hidden tests or easily fake results; the official grader covers SWE-bench (M7) |
+| The coder's trace (`<task>.jsonl`) and the grader's (`<task>.grade.jsonl`) are separate files | The grader writes hidden tests; the agent-side trace must contain nothing of them |
+| `TracedClient` shares the wrapped client's connection and overrides its operations | `sandbox()` and its lease heartbeat are then traced too: nothing can bypass the trace |
+| Tool output in traces: only its size; arguments cut to 2,000 characters with length and sha256 | Traces stay small but can prove what was sent |
+| `make test` excludes e2e tests; `make e2e` is its own CI step on both runtimes | Clear failure attribution; e2e runs once per job |
+| The toy image is built from stdin with no build context | Hidden tests and gold patches never even reach the Docker daemon |
+| apt packages in the toy image are pinned to exact Debian versions | Reproducible; a Debian point release that drops a version breaks the build loudly (then bump the pin) |
+| `fake_script.json` sits next to each task, its fix written independently of `gold.diff` | `make e2e` needs it outside `tests/`; a scan for the gold text can't be fooled by the fake model |
+| Tool paths may be given as `/workspace/...`; any other absolute path or `..` is a tool error before any exec | Models often use absolute paths; sandboxd also confines the files API |
+| `run` marks a non-zero exit as a tool error | The task file: failed commands go back as tool errors |
+| `deepseek-v4-pro` added as a provider config next to `deepseek-flash` | ADR 0008's first fallback is then one runner flag |
