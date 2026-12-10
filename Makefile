@@ -9,6 +9,19 @@ export ASBX_TEST_RUNTIME := $(RUNTIME)
 ifeq ($(RUNTIME)$(shell uname -s),runscDarwin)
 export DOCKER_HOST := unix://$(HOME)/.lima/$(VM)/sock/docker.sock
 endif
+# Workspace storage (ADR 0005): an XFS-quota volume per sandbox. Docker Desktop has no XFS
+# project quotas, so runc on macOS uses the memory-backed tmpfs workspace instead.
+ifeq ($(RUNTIME)$(shell uname -s),runcDarwin)
+WORKSPACE ?= tmpfs
+else
+WORKSPACE ?= volume
+endif
+export ASBX_WORKSPACE := $(WORKSPACE)
+# The Lima VM's volumes live on a real (virtual) XFS disk; CI's is a loop file. Tests that
+# depend on real disk behaviour check this (workspace memory charging, ADR 0005).
+ifeq ($(shell uname -s),Darwin)
+export ASBX_REAL_XFS := 1
+endif
 # A gVisor run must really reach gVisor: fail instead of skipping when Docker is unreachable
 # (e.g. the VM is down), so `RUNTIME=runsc make test` can't pass without testing anything.
 ifeq ($(RUNTIME),runsc)
@@ -54,12 +67,14 @@ test-fast:
 	$(PY) pytest -q ../bench/tests
 
 # Escape suite (SPEC §6.2): real attacks, one runtime (RUNTIME=runc|runsc). Prints N/N contained.
+# SOURCE=pool runs every attack in a sandbox claimed from a warm pool.
+SOURCE ?= cold
 escape:
-	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --no-write
+	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --source $(SOURCE) --no-write
 
 # Same, and writes bench/results/escape-<runtime>-<date>-<sha>.json. ARGS e.g. --host-label=...
 escape-report:
-	cd bench && uv run python escape_report.py --runtime $(RUNTIME) $(ARGS)
+	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --source $(SOURCE) $(ARGS)
 
 e2e:
 	@echo "make e2e: available from M4 (toy suite, fake model)"; exit 1
@@ -71,8 +86,9 @@ images:
 eval:
 	@echo "make eval: available from M7"; exit 1
 
+# ARGS go to the script, e.g. make bench NAME=sandbox_start RUNTIME=runsc ARGS='--pool --concurrency 16'
 bench:
-	cd bench && uv run python $(NAME).py
+	cd bench && uv run python $(NAME).py $(ARGS)
 
 bench-up:
 	cd infra && npx cdk deploy BenchStack
@@ -82,10 +98,13 @@ bench-down:
 
 # gVisor dev VM (macOS). Config: dev/lima/gvisor.yaml; runsc pinned in dev/gvisor/install-runsc.sh.
 vm-up:
+	@test -d $(HOME)/.lima/_disks/asbx-xfs || limactl disk create asbx-xfs --size 20GiB --format raw
 	@if limactl list -q 2>/dev/null | grep -qx $(VM); then limactl start $(VM); \
 	else limactl start --name=$(VM) --tty=false dev/lima/gvisor.yaml; fi
 	limactl copy dev/gvisor/install-runsc.sh $(VM):/tmp/install-runsc.sh
 	limactl shell $(VM) sudo sh /tmp/install-runsc.sh
+	limactl copy dev/xfs/setup-docker-volumes-xfs.sh $(VM):/tmp/setup-xfs.sh
+	limactl shell $(VM) sudo sh /tmp/setup-xfs.sh auto
 	@echo "VM ready: RUNTIME=runsc make test"
 
 vm-down:

@@ -1,11 +1,13 @@
 use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::process::ExitCode;
 use std::sync::Arc;
+use std::time::Duration;
 
 use clap::Parser;
 use sandboxd::backend::docker::DockerBackend;
 use sandboxd::backend::Backend;
-use sandboxd::config::{Config, Listen};
+use sandboxd::config::{Config, Listen, Workspace};
+use sandboxd::lease;
 use sandboxd::state::AppState;
 use tracing_subscriber::EnvFilter;
 
@@ -36,6 +38,12 @@ async fn run(cfg: Config) -> Result<(), String> {
         );
     }
 
+    if cfg.workspace == Workspace::Tmpfs {
+        tracing::warn!(
+            "workspace is tmpfs: memory-backed, counts against each sandbox's mem_mb, noexec (ADR 0005)"
+        );
+    }
+
     let backend = DockerBackend::connect(cfg.clone()).map_err(|e| e.to_string())?;
     match backend.ping().await {
         Ok(()) => {
@@ -49,18 +57,53 @@ async fn run(cfg: Config) -> Result<(), String> {
         // Started before Docker: create re-checks the runtime once Docker is up.
         Err(e) => tracing::warn!(error = %e, "docker not reachable yet; /health reports degraded"),
     }
+    // One daemon per instance per host (ADR 0011): held until the process exits, so a crash
+    // releases it and the restart can reconcile.
+    let _lock = lock_instance(&cfg)?;
     let state = Arc::new(AppState::new(Arc::new(backend), cfg.clone()));
-    let app = sandboxd::api::router(state);
+    // Startup reconciliation before serving: destroy this instance's sandboxes left by an
+    // earlier process (ADR 0011). If Docker isn't reachable yet, the first create does it.
+    if let Err(e) = state.ensure_reconciled().await {
+        tracing::warn!(error = %e, "reconciliation deferred until Docker is reachable");
+    }
+    let app = sandboxd::api::router(state.clone());
+    let reaper = lease::spawn_reaper(state.clone());
+    let refiller = sandboxd::pool::spawn_refiller(state.clone());
 
+    let served = serve(&cfg, app).await;
+
+    // Graceful shutdown: destroy what this process still owns. After a crash, the next
+    // start's reconciliation does it instead (ADR 0011).
+    reaper.abort();
+    refiller.abort();
+    // Always drain: a pool refill still creating holds a reservation but no table entry yet,
+    // and its container must not outlive this process.
+    let done = lease::drain(&state, Duration::from_secs(10)).await;
+    let left = state.registry.stats().used;
+    if done > 0 || left > 0 {
+        tracing::info!(
+            destroyed = done,
+            left,
+            "shutdown: destroyed live sandboxes and pool entries"
+        );
+    }
+    served
+}
+
+async fn serve(cfg: &Config, app: axum::Router) -> Result<(), String> {
     match &cfg.listen {
         Listen::Unix(path) => {
             if let Some(dir) = path.parent() {
                 secure_socket_dir(dir)?;
             }
-            // Remove a stale socket from a previous run, but never a regular file.
+            // Remove a stale socket from a previous run, but never a regular file, and never
+            // one something is still listening on.
             if let Ok(meta) = std::fs::symlink_metadata(path) {
                 if !meta.file_type().is_socket() {
                     return Err(format!("{path:?} exists and is not a socket"));
+                }
+                if std::os::unix::net::UnixStream::connect(path).is_ok() {
+                    return Err(format!("{path:?} is in use by another process"));
                 }
                 std::fs::remove_file(path).map_err(|e| format!("remove stale {path:?}: {e}"))?;
             }
@@ -85,6 +128,27 @@ async fn run(cfg: Config) -> Result<(), String> {
                 .await
                 .map_err(|e| format!("server: {e}"))
         }
+    }
+}
+
+/// Take the exclusive per-instance lock, or fail if another daemon holds it. Uses std's
+/// `flock`-based `File::try_lock`; no new dependency.
+fn lock_instance(cfg: &Config) -> Result<std::fs::File, String> {
+    secure_socket_dir(&cfg.lock_dir)?;
+    let path = cfg.lock_dir.join(format!("instance-{}.lock", cfg.instance));
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(&path)
+        .map_err(|e| format!("open {path:?}: {e}"))?;
+    match file.try_lock() {
+        Ok(()) => Ok(file),
+        Err(std::fs::TryLockError::WouldBlock) => Err(format!(
+            "another sandboxd is running with instance {:?} on this host ({path:?} is locked)",
+            cfg.instance
+        )),
+        Err(std::fs::TryLockError::Error(e)) => Err(format!("lock {path:?}: {e}")),
     }
 }
 

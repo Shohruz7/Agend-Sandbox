@@ -14,14 +14,15 @@ use axum::body::Body;
 use axum::http::{header, Request, StatusCode};
 use axum::Router;
 use bollard::query_parameters::{
-    CreateImageOptionsBuilder, ListContainersOptionsBuilder, RemoveContainerOptionsBuilder,
+    CreateImageOptionsBuilder, ListContainersOptionsBuilder, ListVolumesOptionsBuilder,
+    RemoveContainerOptionsBuilder, RemoveVolumeOptions,
 };
 use bollard::Docker;
 use bytes::Bytes;
 use futures_util::StreamExt;
 use sandboxd::backend::docker::{managed_filter, DockerBackend};
 use sandboxd::backend::Backend;
-use sandboxd::config::{Config, Runtime};
+use sandboxd::config::{Config, Runtime, Workspace};
 use sandboxd::state::AppState;
 use serde_json::{json, Value};
 use tower::ServiceExt;
@@ -36,13 +37,32 @@ pub fn test_runtime() -> Runtime {
     }
 }
 
-/// sandboxd's default config with the test runtime. Tests that need other settings build on
-/// this with struct-update syntax, so every test runs on the selected runtime.
+/// sandboxd's default config with the test runtime and a fresh instance name. Tests that
+/// need other settings build on this with struct-update syntax, so every test runs on the
+/// selected runtime. The unique instance matters: reconciliation destroys every sandbox of
+/// its own instance, so tests must never share one (ADR 0011, M3 amendment).
+/// Workspace mode for Docker-backed tests: `ASBX_WORKSPACE` (the Makefile sets it), else
+/// sandboxd's default, `volume`.
+pub fn test_workspace() -> Workspace {
+    match std::env::var("ASBX_WORKSPACE").as_deref() {
+        Ok("tmpfs") => Workspace::Tmpfs,
+        Ok("volume") | Err(_) => Workspace::Volume,
+        Ok(other) => panic!("ASBX_WORKSPACE={other:?}: expected volume or tmpfs"),
+    }
+}
+
 pub fn test_config() -> Config {
     Config {
         runtime: test_runtime(),
+        workspace: test_workspace(),
+        instance: unique_instance(),
         ..Config::default()
     }
+}
+
+/// A fresh instance name for one test daemon.
+pub fn unique_instance() -> String {
+    format!("test-{}", uuid::Uuid::new_v4().simple())
 }
 
 pub fn image() -> String {
@@ -65,6 +85,9 @@ pub struct Harness {
     pub docker: Docker,
     pub test_label: String,
     pub runtime: Runtime,
+    pub state: Arc<AppState>,
+    /// The reaper runs in every harness, as it does in the daemon.
+    reaper: tokio::task::JoinHandle<()>,
 }
 
 impl Harness {
@@ -87,12 +110,28 @@ impl Harness {
         let docker = backend.docker().clone();
         ensure_image(&docker, &image()).await;
         let state = Arc::new(AppState::new(Arc::new(backend), cfg));
-        Some(Self {
-            app: sandboxd::api::router(state),
+        // As in the daemon: reconcile before serving. Each test has its own instance, so
+        // this only ever finds what an earlier harness of the same instance left.
+        state.ensure_reconciled().await.expect("reconciliation");
+        let label = uuid::Uuid::new_v4().simple().to_string();
+        Some(Self::from_parts(state, docker, label, runtime))
+    }
+
+    /// A harness around an existing daemon state (e.g. one pointed at a broken Docker).
+    pub fn from_parts(
+        state: Arc<AppState>,
+        docker: Docker,
+        test_label: String,
+        runtime: Runtime,
+    ) -> Self {
+        Self {
+            app: sandboxd::api::router(state.clone()),
             docker,
-            test_label: uuid::Uuid::new_v4().simple().to_string(),
+            test_label,
             runtime,
-        })
+            reaper: sandboxd::lease::spawn_reaper(state.clone()),
+            state,
+        }
     }
 
     pub async fn call(&self, req: Request<Body>) -> (StatusCode, Bytes) {
@@ -171,6 +210,15 @@ impl Harness {
         self.call(req).await
     }
 
+    /// POST /v1/sandboxes/{id}/lease with `{ttl_s}`.
+    pub async fn renew(&self, id: &str, ttl_s: u64) -> (StatusCode, Value) {
+        let req = Request::post(format!("/v1/sandboxes/{id}/lease"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(json!({ "ttl_s": ttl_s }).to_string()))
+            .expect("req");
+        self.call_json(req).await
+    }
+
     pub async fn destroy(&self, id: &str) -> StatusCode {
         let req = Request::delete(format!("/v1/sandboxes/{id}"))
             .body(Body::empty())
@@ -183,18 +231,78 @@ impl Harness {
         list_tagged(&self.docker, &self.test_label).await
     }
 
+    /// Nothing this test created is left: by its label, and (since a pool-claimed sandbox
+    /// carries no caller label) by instance, ignoring only idle pool entries in the table.
     pub async fn assert_no_leaks(&self) {
         let left = self.remaining().await;
         assert!(left.is_empty(), "leaked sandboxes: {left:?}");
+        let idle = self.state.registry.pooled_ids();
+        let left: Vec<String> = list_instance_names(&self.docker, &self.state.cfg.instance)
+            .await
+            .into_iter()
+            .filter(|n| !idle.contains(n))
+            .collect();
+        assert!(
+            left.is_empty(),
+            "leaked sandboxes of this instance: {left:?}"
+        );
+        let left: Vec<String> = self
+            .remaining_volumes()
+            .await
+            .into_iter()
+            .filter(|n| !idle.contains(n))
+            .collect();
+        assert!(left.is_empty(), "leaked workspace volumes: {left:?}");
+    }
+
+    /// Every Docker volume of this harness's instance (workspace volumes).
+    pub async fn remaining_volumes(&self) -> Vec<String> {
+        list_instance_volumes(&self.docker, &self.state.cfg.instance).await
+    }
+
+    /// Every container of this harness's instance, pool entries included.
+    pub async fn remaining_in_instance(&self) -> Vec<String> {
+        list_instance(&self.docker, &self.state.cfg.instance).await
+    }
+
+    /// Refill every pool until each holds its target (pool tests).
+    pub async fn fill_pools(&self) {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(90);
+        loop {
+            let stats = self.state.pools.stats(&self.state);
+            if stats.iter().all(|p| p.ready >= p.target) {
+                return;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "pools not filled: {stats:?}"
+            );
+            sandboxd::pool::refill_once(&self.state);
+            tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        }
+    }
+
+    /// Graceful shutdown as in the daemon: destroy everything in the table, then check
+    /// that nothing of this instance is left in Docker.
+    pub async fn shutdown_and_assert_clean(&self) {
+        sandboxd::lease::drain(&self.state, std::time::Duration::from_secs(60)).await;
+        let left = self.remaining_in_instance().await;
+        assert!(left.is_empty(), "leaked after shutdown: {left:?}");
+        let left = self.remaining_volumes().await;
+        assert!(left.is_empty(), "volumes leaked after shutdown: {left:?}");
     }
 }
 
 impl Drop for Harness {
     fn drop(&mut self) {
+        self.reaper.abort();
         // Best-effort cleanup even when the test panicked. Drop can't be async, so use a
         // throwaway runtime on a separate thread.
         let docker = self.docker.clone();
         let label = self.test_label.clone();
+        let instance = self.state.cfg.instance.clone();
+        // Each test instance has its own snapshot store directory.
+        let _ = std::fs::remove_dir_all(self.state.cfg.snapshot_dir());
         let _ = std::thread::spawn(move || {
             let Ok(rt) = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -203,9 +311,16 @@ impl Drop for Harness {
                 return;
             };
             rt.block_on(async move {
-                for id in list_tagged(&docker, &label).await {
+                let mut ids = list_tagged(&docker, &label).await;
+                ids.extend(list_instance(&docker, &instance).await);
+                for id in ids {
+                    // A paused gVisor sandbox can't be killed until it's thawed.
+                    let _ = docker.unpause_container(&id).await;
                     let opts = RemoveContainerOptionsBuilder::default().force(true).build();
                     let _ = docker.remove_container(&id, Some(opts)).await;
+                }
+                for v in list_instance_volumes(&docker, &instance).await {
+                    let _ = docker.remove_volume(&v, None::<RemoveVolumeOptions>).await;
                 }
             });
         })
@@ -225,6 +340,62 @@ async fn list_tagged(docker: &Docker, label: &str) -> Vec<String> {
         .expect("list containers")
         .into_iter()
         .filter_map(|c| c.id)
+        .collect()
+}
+
+async fn list_instance_volumes(docker: &Docker, instance: &str) -> Vec<String> {
+    let filters = std::collections::HashMap::from([(
+        "label".to_string(),
+        vec![format!("asbx.instance={instance}")],
+    )]);
+    let opts = ListVolumesOptionsBuilder::default()
+        .filters(&filters)
+        .build();
+    docker
+        .list_volumes(Some(opts))
+        .await
+        .expect("list volumes")
+        .volumes
+        .unwrap_or_default()
+        .into_iter()
+        .map(|v| v.name)
+        .collect()
+}
+
+async fn list_instance(docker: &Docker, instance: &str) -> Vec<String> {
+    let filters = std::collections::HashMap::from([(
+        "label".to_string(),
+        vec![format!("asbx.instance={instance}")],
+    )]);
+    let opts = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&filters)
+        .build();
+    docker
+        .list_containers(Some(opts))
+        .await
+        .expect("list containers")
+        .into_iter()
+        .filter_map(|c| c.id)
+        .collect()
+}
+
+async fn list_instance_names(docker: &Docker, instance: &str) -> Vec<String> {
+    let filters = std::collections::HashMap::from([(
+        "label".to_string(),
+        vec![format!("asbx.instance={instance}")],
+    )]);
+    let opts = ListContainersOptionsBuilder::default()
+        .all(true)
+        .filters(&filters)
+        .build();
+    docker
+        .list_containers(Some(opts))
+        .await
+        .expect("list containers")
+        .into_iter()
+        .flat_map(|c| c.names.unwrap_or_default())
+        .map(|n| n.trim_start_matches('/').to_string())
         .collect()
 }
 

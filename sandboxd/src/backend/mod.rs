@@ -9,6 +9,7 @@ use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
 use std::time::Duration;
+use tokio::sync::mpsc;
 
 use bytes::Bytes;
 use serde::Serialize;
@@ -44,6 +45,17 @@ pub struct SandboxSpec {
     pub ttl_s: u64,
     /// Caller labels (stored as `asbx.user.<key>`).
     pub labels: BTreeMap<String, String>,
+    /// Set for a warm-pool entry: labelled `asbx.pool=<key>`, without caller or lease labels
+    /// (those live in the table once it's claimed).
+    pub pool: Option<String>,
+}
+
+/// Outcome of [`Backend::reconcile`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Reconciled {
+    pub removed: usize,
+    /// Sandboxes that couldn't be removed (reconciliation is retried).
+    pub failed: Vec<String>,
 }
 
 /// What `create` returns (`POST /v1/sandboxes`).
@@ -86,6 +98,10 @@ pub struct ExecResult {
     pub truncated: bool,
     pub duration_ms: u64,
     pub killed: Option<Killed>,
+    /// The sandbox itself died during this exec (gVisor OOM) and has been removed. Not part
+    /// of the wire format; the API uses it to drop the sandbox from the live table.
+    #[serde(skip)]
+    pub sandbox_gone: bool,
 }
 
 /// Sandbox operations. Every method that takes an id returns `not_found` for an unknown or
@@ -102,6 +118,25 @@ pub trait Backend: Send + Sync + 'static {
     /// Write a workspace file, creating parent directories; `rel` is already confined.
     fn write_file<'a>(&'a self, id: &'a str, rel: &'a str, data: Bytes) -> BoxFut<'a, ()>;
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
+    /// Freeze every process of a sandbox (warm-pool entries wait paused).
+    fn pause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
+    /// Thaw a paused sandbox. `not_found` if it's gone; an error if it won't run again.
+    fn unpause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()>;
+    /// Destroy every sandbox of this daemon's instance that exists in the backend (startup
+    /// reconciliation, ADR 0011). Tries all of them, even if some fail. Never touches
+    /// sandboxes of other instances or containers sandboxd didn't create.
+    fn reconcile(&self) -> BoxFut<'_, Reconciled>;
+    /// Stream the workspace out as a tar (ADR 0005: `tar -c` inside the sandbox) into `sink`.
+    /// Ok only if the whole archive was produced; stops early if `sink` is closed.
+    fn capture<'a>(&'a self, id: &'a str, sink: mpsc::Sender<Bytes>) -> BoxFut<'a, ()>;
+    /// Extract the tar streamed from `source` into the workspace (`tar -x` inside the
+    /// sandbox, as the sandbox user). The archive is never parsed on the host.
+    fn restore<'a>(&'a self, id: &'a str, source: mpsc::Receiver<Bytes>) -> BoxFut<'a, ()>;
+    /// Retry removing what failed creates left behind (a workspace volume or helper whose
+    /// cleanup failed). The reaper calls this every tick; a no-op when nothing is pending.
+    fn retry_cleanup(&self) -> BoxFut<'_, ()> {
+        Box::pin(async { Ok(()) })
+    }
 }
 
 #[cfg(test)]

@@ -13,11 +13,29 @@ _(cost per resolved task per config; reviewer precision/recall vs. official grad
 ## E3: Sandbox performance
 _(start latency cold runc / cold gVisor / warm pool; exec overhead; density; snapshot latency)_
 
-| Row | Host | Runtime | Load | p50 | p99 | Results file |
-|---|---|---|---|---|---|---|
-| Cold start (dev baseline) | M5 Mac, Docker Desktop 29.10.1 arm64 | runc (not isolated) | closed loop, c=1, 3 × 200 | 175.9 ms | 210.6 ms | `bench/results/sandbox-start-20261209-4974ec9.json` |
+**Dev-machine numbers, not bench-host numbers.** Measured 2026-12-10 at commit `768040b` (clean tree) by `make bench NAME=sandbox_start`. Each row: 3 runs × 1,000 measured creates (10 warm-up), closed loop (each worker creates, then destroys, then creates again, with no pause), image `python:3.12-slim`, sandboxd default limits. Shown: the median run (by p50) and the range of p50 and p99 across the 3 runs. Client-side create latency. 0 leaked sandboxes in every file.
 
-Median of 3 runs shown. The p50 spread across runs was 174.1 to 175.9 ms. Not a bench-host number. An earlier run before the M1 review fixes (`sandbox-start-20261209-9e137b1.json`) is superseded.
+| Row | Host | Workspace | Concurrency | p50 | p99 | p50 range (3 runs) | p99 range (3 runs) | Results file |
+|---|---|---|---|---|---|---|---|---|
+| Cold, runc (not isolated) | Docker Desktop 29.10.1 (10 CPUs) | tmpfs | 1 | 186.0 ms | 407.1 ms | 181.2–196.0 ms | 373.1–451.3 ms | `bench/results/sandbox-start-cold-runc-c1-20261210-768040b.json` |
+| Cold, runc (not isolated) | Docker Desktop 29.10.1 (10 CPUs) | tmpfs | 16 | 869.3 ms | 1048.3 ms | 868.3–898.0 ms | 1048.3–1662.2 ms | `bench/results/sandbox-start-cold-runc-c16-20261210-768040b.json` |
+| Cold, gVisor | Lima VM, Docker 29.10.1 (4 CPUs) | XFS volume | 1 | 135.0 ms | 199.2 ms | 133.8–136.5 ms | 199.2–310.6 ms | `bench/results/sandbox-start-cold-runsc-c1-20261210-768040b.json` |
+| Cold, gVisor | Lima VM, Docker 29.10.1 (4 CPUs) | XFS volume | 16 | 1238.3 ms | 5521.6 ms | 1155.1–1309.2 ms | 1883.5–7359.4 ms | `bench/results/sandbox-start-cold-runsc-c16-20261210-768040b.json` |
+| Warm pool, gVisor (target 1, max 2) | Lima VM, Docker 29.10.1 (4 CPUs) | XFS volume | 1 | 10.9 ms | 671.3 ms | 10.3–11.0 ms | 314.7–671.3 ms | `bench/results/sandbox-start-pool-runsc-c1-20261210-768040b.json` |
+| Warm pool, gVisor (target 16, max 32) | Lima VM, Docker 29.10.1 (4 CPUs) | XFS volume | 16 | 98.5 ms | 8832.8 ms | 88.8–100.6 ms | 4579.0–9638.5 ms | `bench/results/sandbox-start-pool-runsc-c16-20261210-768040b.json` |
+
+Warm-pool rows, split by where the sandbox came from (median run):
+
+| Concurrency | Hit rate | Pool hits: p50 / p99 | Misses (cold): p50 / p99 |
+|---|---|---|---|
+| 1 | 0.667 (667 of 1,000) | 9.7 / 82.4 ms | 277.2 / 1661.4 ms |
+| 16 | 0.78 (780 of 1,000) | 63.4 / 244.1 ms | 3186.8 / 9119.2 ms |
+
+How to read these:
+- **Don't compare runc with gVisor across rows.** The two runtimes ran on different machines (Docker Desktop's VM with 10 CPUs and a tmpfs workspace, against a 4-CPU Lima VM with XFS volumes). gVisor's lower cold p50 at concurrency 1 says nothing about gVisor being faster than runc.
+- **The warm pool's hit rate is limited by refill, not by the pool.** The closed loop takes sandboxes back to back. At concurrency 1 the hits and misses form a fixed pattern (hit, hit, miss) for the whole run: the client takes them faster than the refiller can create and pause new ones with at most 2 in the pool. A real workload has gaps between creates, so the hit rate here is a floor for these settings.
+- **Concurrency 16 on 4 CPUs measures CPU contention.** On the Lima VM, the p99 of the cold gVisor row grew in each run (1883.5, 5521.6, then 7359.4 ms), and pool misses at concurrency 16 waited a median of 3186.8 ms behind the refiller. These rows show the VM saturating; the bench host (M10) gives the numbers that count.
+- **Earlier row:** the M1 cold runc baseline (175.9 ms p50, 3 × 200 creates, `bench/results/sandbox-start-20261209-4974ec9.json`) is superseded by the concurrency-1 runc row above (more creates per run, and the code since M3).
 
 ## E4: Chaos
 _(injections, recovery rate, mean recovery time, wasted steps, leaked sandboxes)_

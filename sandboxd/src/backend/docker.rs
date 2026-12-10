@@ -10,28 +10,29 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use bollard::container::LogOutput;
 use bollard::errors::Error as DockerError;
 use bollard::exec::{CreateExecOptions, StartExecOptions, StartExecResults};
-use bollard::models::ContainerCreateBody;
+use bollard::models::{ContainerCreateBody, HostConfig, Mount, MountType, VolumeCreateRequest};
 use bollard::query_parameters::{
     CreateContainerOptionsBuilder, EventsOptionsBuilder, KillContainerOptionsBuilder,
-    RemoveContainerOptionsBuilder,
+    ListContainersOptionsBuilder, ListVolumesOptionsBuilder, RemoveContainerOptionsBuilder,
+    RemoveVolumeOptionsBuilder, UploadToContainerOptionsBuilder,
 };
 use bollard::Docker;
 use bytes::Bytes;
 use futures_util::{Stream, StreamExt};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::OnceCell;
+use tokio::sync::{mpsc, OnceCell};
 use tokio::time::Instant;
 
 use super::{
-    is_sandbox_id, new_sandbox_id, Backend, BoxFut, ExecResult, ExecSpec, Killed, SandboxInfo,
-    SandboxSpec,
+    is_sandbox_id, new_sandbox_id, Backend, BoxFut, ExecResult, ExecSpec, Killed, Reconciled,
+    SandboxInfo, SandboxSpec,
 };
-use crate::config::{Config, Runtime};
+use crate::config::{Config, Runtime, Workspace};
 use crate::error::{Error, Result};
-use crate::limits::{host_config, CONTROL_DIR, WORKSPACE};
+use crate::limits::{host_config, CONTROL_DIR, WORKSPACE, WORKSPACE_SUBDIR};
 use crate::output::HeadTailBuffer;
 use crate::paths::{self, exit};
-use crate::MANAGED_LABEL;
+use crate::{INSTANCE_LABEL, MANAGED_LABEL};
 
 /// Runs every exec command as the leader of its own process group, so a timeout can kill
 /// the whole tree (`kill -9 -PGID`), not just the top process.
@@ -120,8 +121,19 @@ const OOM_FLAG_SETTLE: Duration = Duration::from_secs(1);
 const DRAIN_AFTER_KILL: Duration = Duration::from_millis(500);
 /// Deadline for sandboxd's own helper execs (kill, OOM check, file I/O).
 const HELPER_TIMEOUT: Duration = Duration::from_secs(30);
+/// Name suffix of the never-started container that prepares a workspace volume (ADR 0005).
+const INIT_SUFFIX: &str = "-init";
+const SNAPSHOT_TIMEOUT: Duration = crate::snapshot::TIMEOUT;
+/// Name prefix of the 1 MiB volume the startup quota check creates and removes.
+const QUOTA_CHECK_PREFIX: &str = "asbx-quota-check-";
 
 type OutputStream = Pin<Box<dyn Stream<Item = std::result::Result<LogOutput, DockerError>> + Send>>;
+
+/// What an exec reads on stdin.
+enum Stdin {
+    Bytes(Bytes),
+    Stream(mpsc::Receiver<Bytes>),
+}
 
 /// A started exec: its id, output stream, and the task feeding stdin (if any).
 struct RunningExec {
@@ -173,6 +185,10 @@ pub struct DockerBackend {
     /// which under gVisor looks exactly like an OOM death; an exec it interrupts is reported
     /// as "destroyed", not OOM. Also covers the M3 reaper, which destroys through here.
     destroying: Arc<std::sync::Mutex<std::collections::HashSet<String>>>,
+    /// Ids of failed creates whose cleanup (container, helper, volume) also failed. They're
+    /// in no table, so the reaper retries them here (`retry_cleanup`) instead of leaving
+    /// them until the next startup reconciliation.
+    cleanup: Arc<std::sync::Mutex<std::collections::BTreeSet<String>>>,
 }
 
 /// How a sandbox looks after it stopped under a running exec.
@@ -196,6 +212,7 @@ impl DockerBackend {
             cfg,
             runtime_ok: OnceCell::new(),
             destroying: Arc::default(),
+            cleanup: Arc::default(),
         })
     }
 
@@ -221,39 +238,270 @@ impl DockerBackend {
                 let want = self.cfg.runtime.as_str();
                 let mut have: Vec<String> = info.runtimes.unwrap_or_default().into_keys().collect();
                 have.sort();
-                if have.iter().any(|r| r == want) {
-                    Ok(())
-                } else {
-                    Err(runtime_missing(want, &have))
+                if !have.iter().any(|r| r == want) {
+                    return Err(runtime_missing(want, &have));
                 }
+                if self.cfg.workspace == Workspace::Volume {
+                    self.check_volume_quota().await?;
+                }
+                Ok(())
             })
             .await
             .map(|_| ())
+    }
+
+    /// Volume workspaces need Docker's local driver to set an XFS project quota (`size=`).
+    /// Without it a sandbox's disk would be unbounded, so refuse to run (ADR 0005): never a
+    /// silent fallback to an uncapped workspace.
+    async fn check_volume_quota(&self) -> Result<()> {
+        let name = format!("{QUOTA_CHECK_PREFIX}{}", uuid::Uuid::new_v4().simple());
+        let req = VolumeCreateRequest {
+            name: Some(name.clone()),
+            driver: Some("local".into()),
+            driver_opts: Some(HashMap::from([("size".to_string(), "1m".to_string())])),
+            labels: Some(self.owner_labels()),
+            ..Default::default()
+        };
+        if let Err(e) = self.docker.create_volume(req).await {
+            return Err(Error::Backend(format!(
+                "workspace volumes need Docker's volume directory on XFS mounted with prjquota \
+                 (dev/xfs/setup-docker-volumes-xfs.sh), or pass --workspace tmpfs for a \
+                 memory-backed workspace: Docker refused a quota-capped volume: {e}"
+            )));
+        }
+        self.remove_volume(&name).await
+    }
+
+    /// The labels that make a Docker object this instance's (reconciliation finds it).
+    fn owner_labels(&self) -> HashMap<String, String> {
+        HashMap::from([
+            (MANAGED_LABEL.to_string(), "true".to_string()),
+            (INSTANCE_LABEL.to_string(), self.cfg.instance.clone()),
+        ])
+    }
+
+    /// Create sandbox `id`'s workspace volume: an XFS-quota volume of `disk_mb` whose `w/`
+    /// subdirectory (owned by the sandbox user) becomes `/workspace` (ADR 0005). The volume
+    /// root stays root's, so the sandbox can't replace the mount point. `w/` is made by
+    /// uploading a one-entry tar through a never-started helper container: nothing runs.
+    async fn create_workspace(
+        &self,
+        id: &str,
+        spec: &SandboxSpec,
+        labels: &HashMap<String, String>,
+    ) -> Result<()> {
+        let req = VolumeCreateRequest {
+            name: Some(id.to_string()),
+            driver: Some("local".into()),
+            driver_opts: Some(HashMap::from([(
+                "size".to_string(),
+                format!("{}m", spec.limits.disk_mb),
+            )])),
+            labels: Some(labels.clone()),
+            ..Default::default()
+        };
+        self.docker
+            .create_volume(req)
+            .await
+            .map_err(|e| Error::Backend(format!("create workspace volume: {e}")))?;
+        let r = self.init_workspace(id, &spec.image).await;
+        let helper = format!("{id}{INIT_SUFFIX}");
+        match (r, self.remove_container(&helper).await) {
+            (Ok(()), Ok(())) => Ok(()),
+            (r, c) => {
+                self.clean_up_failed_create(id).await;
+                r.and(c)
+            }
+        }
+    }
+
+    /// Remove what a failed create made (container, helper, volume); if that fails too,
+    /// leave it for `retry_cleanup`.
+    async fn clean_up_failed_create(&self, id: &str) {
+        if let Err(e) = self.remove(id).await {
+            tracing::warn!(%id, error = %e, "cleanup after a failed create failed; the reaper retries it");
+            self.defer_cleanup(id);
+        }
+    }
+
+    /// Queue `id` for `retry_cleanup` (tests use this directly).
+    pub fn defer_cleanup(&self, id: &str) {
+        self.cleanup.lock().expect("lock").insert(id.to_string());
+    }
+
+    async fn retry_cleanup_impl(&self) -> Result<()> {
+        let pending: Vec<String> = self.cleanup.lock().expect("lock").iter().cloned().collect();
+        for id in pending {
+            match self.remove(&id).await {
+                Ok(()) => {
+                    self.cleanup.lock().expect("lock").remove(&id);
+                    tracing::info!(%id, "removed what a failed create left");
+                }
+                Err(e) => tracing::warn!(%id, error = %e, "cleanup retry failed"),
+            }
+        }
+        Ok(())
+    }
+
+    async fn init_workspace(&self, id: &str, image: &str) -> Result<()> {
+        let helper = format!("{id}{INIT_SUFFIX}");
+        let body = ContainerCreateBody {
+            image: Some(image.to_string()),
+            entrypoint: Some(vec!["true".into()]),
+            cmd: Some(vec![]),
+            labels: Some(self.owner_labels()),
+            network_disabled: Some(true),
+            host_config: Some(HostConfig {
+                network_mode: Some("none".into()),
+                mounts: Some(vec![Mount {
+                    target: Some("/v".into()),
+                    source: Some(id.to_string()),
+                    typ: Some(MountType::VOLUME),
+                    // Never copy the image's /v into the fresh volume.
+                    volume_options: Some(bollard::models::MountVolumeOptions {
+                        no_copy: Some(true),
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                }]),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let opts = CreateContainerOptionsBuilder::default()
+            .name(&helper)
+            .build();
+        self.docker
+            .create_container(Some(opts), body)
+            .await
+            .map_err(|e| match e {
+                DockerError::DockerResponseServerError {
+                    status_code: 404,
+                    message,
+                } => Error::ImageNotFound(format!(
+                    "image {image:?} is not present locally (sandboxd never pulls): {message}"
+                )),
+                e => Error::Backend(format!("create workspace helper: {e}")),
+            })?;
+        let tar = dir_tar(
+            WORKSPACE_SUBDIR,
+            self.cfg.sandbox_uid,
+            self.cfg.sandbox_gid,
+            0o755,
+        );
+        // No copy_uidgid: the tar header's owner is kept as is.
+        let opts = UploadToContainerOptionsBuilder::default()
+            .path("/v")
+            .build();
+        self.docker
+            .upload_to_container(&helper, Some(opts), bollard::body_full(Bytes::from(tar)))
+            .await
+            .map_err(|e| Error::Backend(format!("prepare workspace volume: {e}")))
+    }
+
+    async fn remove_container(&self, name: &str) -> Result<()> {
+        let opts = RemoveContainerOptionsBuilder::default().force(true).build();
+        match self.docker.remove_container(name, Some(opts)).await {
+            Ok(())
+            | Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            Err(e) => Err(Error::Backend(format!("remove {name}: {e}"))),
+        }
+    }
+
+    async fn remove_volume(&self, name: &str) -> Result<()> {
+        let opts = RemoveVolumeOptionsBuilder::default().force(false).build();
+        match self.docker.remove_volume(name, Some(opts)).await {
+            Ok(())
+            | Err(DockerError::DockerResponseServerError {
+                status_code: 404, ..
+            }) => Ok(()),
+            // In use (a container still being removed): not gone; the caller retries.
+            Err(e) => Err(Error::Backend(format!("remove volume {name}: {e}"))),
+        }
+    }
+
+    async fn reconcile_impl(&self) -> Result<Reconciled> {
+        let filters = HashMap::from([(
+            "label".to_string(),
+            vec![
+                format!("{MANAGED_LABEL}=true"),
+                format!("{INSTANCE_LABEL}={}", self.cfg.instance),
+            ],
+        )]);
+        let opts = ListContainersOptionsBuilder::default()
+            .all(true)
+            .filters(&filters)
+            .build();
+        let found = self
+            .docker
+            .list_containers(Some(opts))
+            .await
+            .map_err(|e| Error::Backend(format!("list containers: {e}")))?;
+        let mut out = Reconciled::default();
+        for c in found {
+            let names: Vec<String> = c
+                .names
+                .unwrap_or_default()
+                .into_iter()
+                .map(|n| n.trim_start_matches('/').to_string())
+                .collect();
+            // A workspace helper left by a crash mid-create: remove it, it's not a sandbox.
+            if let Some(helper) = names
+                .iter()
+                .find(|n| n.strip_suffix(INIT_SUFFIX).is_some_and(is_sandbox_id))
+            {
+                if let Err(e) = self.remove_container(helper).await {
+                    tracing::warn!(name = %helper, error = %e, "reconciliation: could not remove");
+                    out.failed.push(helper.clone());
+                }
+                continue;
+            }
+            // Belt and braces: only names sandboxd generates, so a hand-made container that
+            // copied our labels is still never touched.
+            let Some(name) = names.into_iter().find(|n| is_sandbox_id(n)) else {
+                continue;
+            };
+            self.mark_destroying(&name);
+            match self.remove(&name).await {
+                Ok(()) => out.removed += 1,
+                Err(e) => {
+                    tracing::warn!(id = %name, error = %e, "reconciliation: could not remove");
+                    out.failed.push(name);
+                }
+            }
+        }
+        // Workspace volumes whose sandbox is gone (removed above, or never made it), and a
+        // quota-check volume left by a crash. Same instance label, generated names only.
+        let opts = ListVolumesOptionsBuilder::default()
+            .filters(&filters)
+            .build();
+        let volumes = self
+            .docker
+            .list_volumes(Some(opts))
+            .await
+            .map_err(|e| Error::Backend(format!("list volumes: {e}")))?;
+        for v in volumes.volumes.unwrap_or_default() {
+            if !(is_sandbox_id(&v.name) || v.name.starts_with(QUOTA_CHECK_PREFIX)) {
+                continue;
+            }
+            if let Err(e) = self.remove_volume(&v.name).await {
+                tracing::warn!(volume = %v.name, error = %e, "reconciliation: could not remove");
+                out.failed.push(v.name);
+            }
+        }
+        Ok(out)
     }
 
     async fn create_impl(&self, spec: SandboxSpec) -> Result<SandboxInfo> {
         self.check_runtime_impl().await?;
         let t0 = Instant::now();
         let id = new_sandbox_id();
-        let now = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-
-        let mut labels = HashMap::from([
-            (MANAGED_LABEL.to_string(), "true".to_string()),
-            ("asbx.ttl_s".to_string(), spec.ttl_s.to_string()),
-            (
-                "asbx.expires_at".to_string(),
-                (now + spec.ttl_s).to_string(),
-            ),
-            (
-                "asbx.runtime".to_string(),
-                self.cfg.runtime.as_str().to_string(),
-            ),
-        ]);
-        for (k, v) in &spec.labels {
-            labels.insert(format!("asbx.user.{k}"), v.clone());
+        let labels = sandbox_labels(&spec, &self.cfg, unix_now());
+        let volume = self.cfg.workspace == Workspace::Volume;
+        if volume {
+            self.create_workspace(&id, &spec, &labels).await?;
         }
 
         let body = ContainerCreateBody {
@@ -271,29 +519,35 @@ impl DockerBackend {
             // namespace with loopback only (ADR 0010). Under gVisor, `network_disabled` also
             // removes loopback, which breaks test suites that start servers on 127.0.0.1.
             tty: Some(false),
-            host_config: Some(host_config(&spec.limits, &self.cfg)),
+            host_config: Some(host_config(
+                &spec.limits,
+                &self.cfg,
+                volume.then_some(id.as_str()),
+            )),
             ..Default::default()
         };
         let opts = CreateContainerOptionsBuilder::default().name(&id).build();
-        match self.docker.create_container(Some(opts), body).await {
-            Ok(_) => {}
+        let created = match self.docker.create_container(Some(opts), body).await {
+            Ok(_) => Ok(()),
             Err(DockerError::DockerResponseServerError {
                 status_code: 404,
                 message,
-            }) => {
-                return Err(Error::ImageNotFound(format!(
-                    "image {:?} is not present locally (sandboxd never pulls): {message}",
-                    spec.image
-                )))
+            }) => Err(Error::ImageNotFound(format!(
+                "image {:?} is not present locally (sandboxd never pulls): {message}",
+                spec.image
+            ))),
+            Err(e) => Err(Error::Backend(format!("create container: {e}"))),
+        };
+        if let Err(e) = created {
+            if volume {
+                self.clean_up_failed_create(&id).await;
             }
-            Err(e) => return Err(Error::Backend(format!("create container: {e}"))),
+            return Err(e);
         }
 
         if let Err(e) = self.docker.start_container(&id, None).await {
             // Never leave a created-but-unstarted container behind.
-            if let Err(rm) = self.remove(&id).await {
-                tracing::error!(%id, error = %rm, "failed to remove container after start failure");
-            }
+            self.clean_up_failed_create(&id).await;
             return Err(Error::Backend(format!("start container: {e}")));
         }
         Ok(SandboxInfo {
@@ -305,17 +559,49 @@ impl DockerBackend {
     }
 
     async fn remove(&self, id: &str) -> Result<()> {
+        // Docker can't kill a *paused* gVisor sandbox: `rm -f` waits 10 s, then fails with
+        // "PID is zombie and can not be killed" (M3b finding; unpause + rm takes ~0.1 s).
+        // Idle pool entries are paused, so under gVisor always thaw first. On a running
+        // container this is one cheap 409.
+        if self.cfg.runtime == Runtime::Runsc {
+            let _ = self.docker.unpause_container(id).await;
+        }
+        match self.remove_once(id).await {
+            // Belt and braces for any runtime: thaw and try once more.
+            Err(Error::Backend(m)) if !m.contains("still being removed") => {
+                let _ = self.docker.unpause_container(id).await;
+                self.remove_once(id).await
+            }
+            r => r,
+        }?;
+        // The workspace goes with the sandbox. A failure here is a failed destroy: the
+        // capacity stays held and the reaper (or reconciliation) retries.
+        if self.cfg.workspace == Workspace::Volume {
+            self.remove_container(&format!("{id}{INIT_SUFFIX}")).await?;
+            self.remove_volume(id).await?;
+        }
+        Ok(())
+    }
+
+    async fn remove_once(&self, id: &str) -> Result<()> {
         let opts = RemoveContainerOptionsBuilder::default()
             .force(true)
             .v(true)
             .build();
         match self.docker.remove_container(id, Some(opts)).await {
             Ok(()) => Ok(()),
-            // Already gone, or someone else is removing it: destroy is idempotent.
+            // Already gone: destroy is idempotent.
             Err(DockerError::DockerResponseServerError {
-                status_code: 404 | 409,
-                ..
+                status_code: 404, ..
             }) => Ok(()),
+            // Someone else's removal is in progress. Not gone yet: report it, so the caller
+            // keeps the sandbox's capacity and the reaper retries until Docker says 404.
+            Err(DockerError::DockerResponseServerError {
+                status_code: 409,
+                message,
+            }) => Err(Error::Backend(format!(
+                "remove container: still being removed ({message})"
+            ))),
             Err(e) => Err(Error::Backend(format!("remove container: {e}"))),
         }
     }
@@ -340,6 +626,16 @@ impl DockerBackend {
         cmd: Vec<String>,
         env: Vec<String>,
         stdin: Option<Bytes>,
+    ) -> Result<RunningExec> {
+        self.start_with(id, cmd, env, stdin.map(Stdin::Bytes)).await
+    }
+
+    async fn start_with(
+        &self,
+        id: &str,
+        cmd: Vec<String>,
+        env: Vec<String>,
+        stdin: Option<Stdin>,
     ) -> Result<RunningExec> {
         let opts = CreateExecOptions::<String> {
             attach_stdin: Some(stdin.is_some()),
@@ -376,9 +672,18 @@ impl DockerBackend {
             return Err(Error::Backend("exec started detached".into()));
         };
         let (stdin_task, input) = match stdin {
-            Some(data) => {
+            Some(Stdin::Bytes(data)) => {
                 let task = tokio::spawn(async move {
                     input.write_all(&data).await?;
+                    input.shutdown().await
+                });
+                (Some(task), None)
+            }
+            Some(Stdin::Stream(mut rx)) => {
+                let task = tokio::spawn(async move {
+                    while let Some(chunk) = rx.recv().await {
+                        input.write_all(&chunk).await?;
+                    }
                     input.shutdown().await
                 });
                 (Some(task), None)
@@ -570,6 +875,7 @@ impl DockerBackend {
             stderr: err.text,
             duration_ms: t0.elapsed().as_millis() as u64,
             killed,
+            sandbox_gone: false,
         })
     }
 
@@ -793,7 +1099,7 @@ impl DockerBackend {
             tracing::error!(%id, error = %e, "could not remove dead sandbox");
         }
         if !death.oom_killed {
-            return Err(Error::Backend(format!(
+            return Err(Error::SandboxDied(format!(
                 "sandbox {id} died during exec (container exit {:?}); it has been removed",
                 death.exit_code
             )));
@@ -805,6 +1111,7 @@ impl DockerBackend {
             stderr: err.text,
             duration_ms: t0.elapsed().as_millis() as u64,
             killed: Some(Killed::Oom),
+            sandbox_gone: true,
         })
     }
 
@@ -845,6 +1152,130 @@ impl DockerBackend {
             Some(0) => Ok(Bytes::from(o.stdout)),
             Some(code) => Err(file_error(code, rel, &o.stderr, max_bytes)),
             None => Err(Error::Backend(format!("reading {rel:?}: no exit status"))),
+        }
+    }
+
+    async fn capture_impl(&self, id: &str, sink: mpsc::Sender<Bytes>) -> Result<()> {
+        // pax keeps nanosecond mtimes (the default GNU format rounds to seconds). Its headers
+        // are made deterministic (no atime/ctime, no PID in header names), so the same files
+        // always give the same tar, and so the same snapshot id.
+        let cmd = [
+            "tar",
+            "-c",
+            "--format=posix",
+            "--pax-option=exthdr.name=%d/PaxHeaders/%f,delete=atime,delete=ctime",
+            "--sort=name",
+            "--numeric-owner",
+            "-f",
+            "-",
+            "-C",
+            WORKSPACE,
+            ".",
+        ];
+        let mut run = self
+            .start(id, cmd.map(String::from).to_vec(), Vec::new(), None)
+            .await?;
+        let deadline = Instant::now() + SNAPSHOT_TIMEOUT;
+        let mut stderr = Vec::new();
+        loop {
+            let next = tokio::time::timeout_at(deadline, run.output.next()).await;
+            match next {
+                Err(_) => return Err(Error::Backend("snapshot: tar timed out".into())),
+                Ok(None) => break,
+                Ok(Some(Err(e))) => return Err(Error::Backend(format!("snapshot: {e}"))),
+                Ok(Some(Ok(LogOutput::StdOut { message }))) => {
+                    if sink.send(message).await.is_err() {
+                        // The store stopped reading (e.g. full); it reports why.
+                        return Err(Error::Backend("snapshot: store stopped reading".into()));
+                    }
+                }
+                Ok(Some(Ok(LogOutput::StdErr { message }))) => {
+                    let room = 4096usize.saturating_sub(stderr.len());
+                    stderr.extend_from_slice(&message[..message.len().min(room)]);
+                }
+                Ok(Some(Ok(_))) => {}
+            }
+        }
+        match self.exit_code(&run.exec_id).await {
+            Some(0) => Ok(()),
+            code => Err(Error::Backend(format!(
+                "snapshot: tar exited {code:?}: {}",
+                String::from_utf8_lossy(&stderr).trim()
+            ))),
+        }
+    }
+
+    async fn restore_impl(&self, id: &str, source: mpsc::Receiver<Bytes>) -> Result<()> {
+        // -p: keep the archive's modes exactly (a non-root tar applies the umask otherwise).
+        // --no-same-owner: everything belongs to the sandbox user. GNU tar refuses `..`
+        // members and delays symlinks that point outside, so it never writes through them.
+        let cmd = [
+            "tar",
+            "-x",
+            "-p",
+            "--no-same-owner",
+            "-f",
+            "-",
+            "-C",
+            WORKSPACE,
+        ];
+        let mut run = self
+            .start_with(
+                id,
+                cmd.map(String::from).to_vec(),
+                Vec::new(),
+                Some(Stdin::Stream(source)),
+            )
+            .await?;
+        let mut stderr = Vec::new();
+        let pumped = pump(
+            &mut run.output,
+            Instant::now() + SNAPSHOT_TIMEOUT,
+            |is_err, b| {
+                if is_err {
+                    let room = 4096usize.saturating_sub(stderr.len());
+                    stderr.extend_from_slice(&b[..b.len().min(room)]);
+                }
+            },
+        )
+        .await;
+        if !matches!(pumped, Ok(true)) {
+            // Stop feeding the archive: dropping the stdin task drops its receiver, which
+            // stops the host-side reader at once.
+            if let Some(task) = run.stdin_task.take() {
+                task.abort();
+            }
+            pumped?;
+            return Err(Error::Backend("restore: tar timed out".into()));
+        }
+        let stdin_ok = match run.stdin_task.take() {
+            Some(task) => matches!(task.await, Ok(Ok(()))),
+            None => true,
+        };
+        let code = self.exit_code(&run.exec_id).await;
+        let stderr = String::from_utf8_lossy(&stderr);
+        match code {
+            Some(0) if stdin_ok => Ok(()),
+            // ENOSPC/EDQUOT under runc; a short write ("Wrote only N of M bytes") under gVisor.
+            // Only tar's own messages count: a member name can contain any text.
+            _ if stderr.lines().any(|l| {
+                l.starts_with("tar: ")
+                    && (l.ends_with("No space left on device")
+                        || l.ends_with("Disk quota exceeded")
+                        || (l.contains(": Wrote only ") && l.ends_with(" bytes")))
+            }) =>
+            {
+                Err(Error::LimitExceeded(
+                    "the snapshot doesn't fit in this sandbox's disk_mb".into(),
+                ))
+            }
+            Some(0) => Err(Error::Backend(
+                "restore: the archive was not fully delivered".into(),
+            )),
+            code => Err(Error::Backend(format!(
+                "restore: tar exited {code:?}: {}",
+                stderr.trim()
+            ))),
         }
     }
 
@@ -1017,6 +1448,52 @@ impl Backend for DockerBackend {
         })
     }
 
+    fn capture<'a>(&'a self, id: &'a str, sink: mpsc::Sender<Bytes>) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            ensure_id(id)?;
+            self.capture_impl(id, sink).await
+        })
+    }
+
+    fn restore<'a>(&'a self, id: &'a str, source: mpsc::Receiver<Bytes>) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            ensure_id(id)?;
+            self.restore_impl(id, source).await
+        })
+    }
+
+    fn retry_cleanup(&self) -> BoxFut<'_, ()> {
+        Box::pin(self.retry_cleanup_impl())
+    }
+
+    fn reconcile(&self) -> BoxFut<'_, Reconciled> {
+        Box::pin(self.reconcile_impl())
+    }
+
+    fn pause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            if !is_sandbox_id(id) {
+                return Err(Error::NotFound(format!("sandbox {id:?} not found")));
+            }
+            self.docker
+                .pause_container(id)
+                .await
+                .map_err(|e| pause_error(id, "pause", e))
+        })
+    }
+
+    fn unpause<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
+        Box::pin(async move {
+            if !is_sandbox_id(id) {
+                return Err(Error::NotFound(format!("sandbox {id:?} not found")));
+            }
+            self.docker
+                .unpause_container(id)
+                .await
+                .map_err(|e| pause_error(id, "unpause", e))
+        })
+    }
+
     fn destroy<'a>(&'a self, id: &'a str) -> BoxFut<'a, ()> {
         Box::pin(async move {
             if !is_sandbox_id(id) {
@@ -1037,6 +1514,67 @@ fn ensure_id(id: &str) -> Result<()> {
     }
 }
 
+/// Docker's answer to a pause or unpause, as a typed error (404: the sandbox is gone).
+fn pause_error(id: &str, what: &str, e: DockerError) -> Error {
+    match e {
+        DockerError::DockerResponseServerError {
+            status_code: 404, ..
+        } => Error::NotFound(format!("sandbox {id:?} not found")),
+        e => Error::Backend(format!("{what} container {id}: {e}")),
+    }
+}
+
+/// A tar archive holding one directory entry `name/`, owned by `uid:gid`. Hand-built (one
+/// 512-byte ustar header) rather than adding a tar crate for a single entry.
+fn dir_tar(name: &str, uid: u32, gid: u32, mode: u32) -> Vec<u8> {
+    fn octal(field: &mut [u8], v: u64) {
+        let s = format!("{v:0w$o}\0", w = field.len() - 1);
+        field.copy_from_slice(s.as_bytes());
+    }
+    let path = format!("{name}/");
+    assert!(path.len() < 100, "tar name too long");
+    let mut h = [0u8; 512];
+    h[..path.len()].copy_from_slice(path.as_bytes());
+    octal(&mut h[100..108], mode.into());
+    octal(&mut h[108..116], uid.into());
+    octal(&mut h[116..124], gid.into());
+    octal(&mut h[124..136], 0); // size
+    octal(&mut h[136..148], 0); // mtime
+    h[156] = b'5'; // directory
+    h[257..263].copy_from_slice(b"ustar\0");
+    h[263..265].copy_from_slice(b"00");
+    h[148..156].fill(b' ');
+    let sum: u32 = h.iter().map(|&b| u32::from(b)).sum();
+    h[148..156].copy_from_slice(format!("{sum:06o}\0 ").as_bytes());
+    let mut out = h.to_vec();
+    out.extend_from_slice(&[0u8; 1024]); // end of archive
+    out
+}
+
+/// Docker labels of a new sandbox (ADR 0011). Caller labels are namespaced, so they can't
+/// spoof the managed, instance or lease labels.
+fn sandbox_labels(spec: &SandboxSpec, cfg: &Config, now: u64) -> HashMap<String, String> {
+    let mut labels = HashMap::from([
+        (MANAGED_LABEL.to_string(), "true".to_string()),
+        (INSTANCE_LABEL.to_string(), cfg.instance.clone()),
+        ("asbx.runtime".to_string(), cfg.runtime.as_str().to_string()),
+    ]);
+    // A pool entry has no lease or caller yet; the table holds both once it's claimed.
+    if let Some(pool) = &spec.pool {
+        labels.insert(crate::pool::POOL_LABEL.to_string(), pool.clone());
+        return labels;
+    }
+    labels.insert("asbx.ttl_s".to_string(), spec.ttl_s.to_string());
+    labels.insert(
+        "asbx.expires_at".to_string(),
+        (now + spec.ttl_s).to_string(),
+    );
+    for (k, v) in &spec.labels {
+        labels.insert(format!("asbx.user.{k}"), v.clone());
+    }
+    labels
+}
+
 /// Labels exposed for tests and reconciliation (M3).
 pub fn managed_filter(extra: &BTreeMap<String, String>) -> HashMap<String, Vec<String>> {
     let mut labels = vec![format!("{MANAGED_LABEL}=true")];
@@ -1047,6 +1585,80 @@ pub fn managed_filter(extra: &BTreeMap<String, String>) -> HashMap<String, Vec<S
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn dir_tar_is_a_valid_one_entry_archive() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("w.tar");
+        std::fs::write(&path, dir_tar("w", 1000, 1001, 0o755)).expect("write");
+        let out = std::process::Command::new("tar")
+            .args(["-tvf"])
+            .arg(&path)
+            .args(["--numeric-owner"])
+            .output()
+            .expect("tar");
+        let listing = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(listing.lines().count(), 1, "{listing}");
+        assert!(listing.starts_with("drwxr-xr-x"), "{listing}");
+        assert!(
+            listing.contains("1000") && listing.contains("1001"),
+            "{listing}"
+        );
+        assert!(listing.trim_end().ends_with("w/"), "{listing}");
+    }
+
+    #[test]
+    fn labels_carry_instance_and_namespace_caller_labels() {
+        let cfg = Config {
+            instance: "ci-7".into(),
+            runtime: crate::config::Runtime::Runsc,
+            ..Config::default()
+        };
+        let spec = SandboxSpec {
+            image: "img".into(),
+            limits: crate::limits::LimitsRequest::default()
+                .resolve(&cfg)
+                .expect("defaults"),
+            ttl_s: 30,
+            labels: BTreeMap::from([
+                ("test".to_string(), "t1".to_string()),
+                ("managed".to_string(), "false".to_string()),
+            ]),
+            pool: None,
+        };
+        let l = sandbox_labels(&spec, &cfg, 1000);
+        assert_eq!(l["asbx.managed"], "true");
+        assert_eq!(l["asbx.instance"], "ci-7");
+        assert_eq!(l["asbx.expires_at"], "1030");
+        assert_eq!(l["asbx.runtime"], "runsc");
+        assert_eq!(l["asbx.user.test"], "t1");
+        assert_eq!(
+            l["asbx.user.managed"], "false",
+            "caller can't spoof asbx.managed"
+        );
+        assert_eq!(l.len(), 7);
+
+        let pooled = SandboxSpec {
+            pool: Some("img|x".into()),
+            ..spec
+        };
+        let l = sandbox_labels(&pooled, &cfg, 1000);
+        assert_eq!(l["asbx.pool"], "img|x");
+        assert_eq!(
+            l["asbx.instance"], "ci-7",
+            "pool entries are reconciled too"
+        );
+        assert!(
+            !l.keys()
+                .any(|k| k.starts_with("asbx.user.") || k.contains("expires")),
+            "no caller or lease labels on an idle entry: {l:?}"
+        );
+    }
 
     #[test]
     fn file_exit_codes_map_to_stable_errors() {

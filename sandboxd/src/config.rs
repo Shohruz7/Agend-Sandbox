@@ -29,6 +29,26 @@ impl Runtime {
     }
 }
 
+/// Where a sandbox's `/workspace` lives (ADR 0005).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum Workspace {
+    /// A Docker volume per sandbox with an XFS project quota of `disk_mb`: on disk, exec
+    /// allowed. Needs Docker's volume directory on XFS with `prjquota`; checked at startup.
+    Volume,
+    /// A tmpfs inside the container: memory-backed (counts against `mem_mb`), `noexec`. For
+    /// Docker hosts without XFS quotas (Docker Desktop); explicit opt-in, logged.
+    Tmpfs,
+}
+
+impl Workspace {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Workspace::Volume => "volume",
+            Workspace::Tmpfs => "tmpfs",
+        }
+    }
+}
+
 /// Where the API listens (ADR 0002).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Listen {
@@ -82,6 +102,12 @@ pub struct Config {
     #[arg(long, env = "ASBX_RUNTIME", value_enum, default_value = "runsc")]
     pub runtime: Runtime,
 
+    /// Workspace storage (ADR 0005): `volume` (XFS-quota volume, the default) or `tmpfs`
+    /// (memory-backed, explicit opt-in). In `volume` mode sandboxd refuses to start if Docker
+    /// can't apply a volume quota.
+    #[arg(long, env = "ASBX_WORKSPACE", value_enum, default_value = "volume")]
+    pub workspace: Workspace,
+
     /// Docker endpoint; defaults to DOCKER_HOST / the current docker context.
     #[arg(long, env = "ASBX_DOCKER_HOST")]
     pub docker_host: Option<String>,
@@ -116,7 +142,8 @@ pub struct Config {
     #[arg(long, default_value_t = 256)]
     pub tmp_mb: u64,
 
-    /// Default and maximum lease TTL (labels only in M1; the reaper is M3).
+    /// Default and maximum lease TTL. A sandbox whose lease isn't renewed (`POST /lease`)
+    /// within its TTL is destroyed by the reaper (ADR 0011).
     #[arg(long, default_value_t = 120)]
     pub default_ttl_s: u64,
     #[arg(long, default_value_t = 86_400)]
@@ -139,6 +166,49 @@ pub struct Config {
     /// How long an Idempotency-Key is remembered.
     #[arg(long, default_value_t = 600)]
     pub idempotency_ttl_s: u64,
+
+    /// This daemon's instance name, stored as the `asbx.instance` label. Reconciliation and
+    /// the reaper only touch sandboxes of their own instance (ADR 0011, M3 amendment).
+    #[arg(long, env = "ASBX_INSTANCE", default_value = "default")]
+    pub instance: String,
+
+    /// Host capacity: most sandboxes alive at once, and most memory reserved by them
+    /// (sum of `mem_mb`). A create beyond either gets `capacity` (SPEC §6.5).
+    #[arg(long, env = "ASBX_CAPACITY_SANDBOXES", default_value_t = 32)]
+    pub capacity_sandboxes: u64,
+    #[arg(long, env = "ASBX_CAPACITY_MEM_MB", default_value_t = 32768)]
+    pub capacity_mem_mb: u64,
+
+    /// How often the reaper looks for expired leases.
+    #[arg(long, env = "ASBX_REAPER_INTERVAL_MS", default_value_t = 2000)]
+    pub reaper_interval_ms: u64,
+
+    /// Directory for the per-instance lock file: a second daemon of the same instance on
+    /// this host refuses to start instead of reconciling away the first one's sandboxes.
+    #[arg(long, env = "ASBX_LOCK_DIR", default_value = "/tmp/asbx")]
+    pub lock_dir: std::path::PathBuf,
+
+    /// Snapshot store directory (ADR 0005), created 0700. Default
+    /// `/tmp/asbx/snapshots/<instance>`: each daemon needs its own store.
+    #[arg(long, env = "ASBX_SNAPSHOT_DIR")]
+    pub snapshot_dir: Option<std::path::PathBuf>,
+
+    /// Cap on the snapshot store's total (compressed) size. A snapshot past it gets
+    /// `capacity`; the orchestrator deletes snapshots it no longer needs.
+    #[arg(long, env = "ASBX_MAX_SNAPSHOT_STORE_MB", default_value_t = 10240)]
+    pub max_snapshot_store_mb: u64,
+
+    /// Warm pool, repeatable: `image=<img>,target=N,max=M[,cpus=..,mem_mb=..,pids=..,disk_mb=..]`.
+    /// In `ASBX_POOLS`, separate pools with `;`.
+    #[arg(long = "pool", env = "ASBX_POOLS", value_delimiter = ';')]
+    pub pools: Vec<String>,
+}
+
+/// Whether `s` is a valid instance name: 1-63 of `[a-z0-9-]`.
+pub fn valid_instance(s: &str) -> bool {
+    (1..=63).contains(&s.len())
+        && s.bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
 }
 
 impl Default for Config {
@@ -148,13 +218,28 @@ impl Default for Config {
         cfg.listen = Listen::Unix(PathBuf::from("/tmp/asbx/sandboxd.sock"));
         cfg.token = None;
         cfg.runtime = Runtime::Runsc;
+        cfg.workspace = Workspace::Volume;
         cfg.docker_host = None;
         cfg.max_file_bytes = 10 * 1024 * 1024;
+        cfg.instance = "default".into();
+        cfg.capacity_sandboxes = 32;
+        cfg.capacity_mem_mb = 32768;
+        cfg.reaper_interval_ms = 2000;
+        cfg.lock_dir = "/tmp/asbx".into();
+        cfg.snapshot_dir = None;
+        cfg.pools = Vec::new();
         cfg
     }
 }
 
 impl Config {
+    /// Where this daemon keeps snapshots.
+    pub fn snapshot_dir(&self) -> std::path::PathBuf {
+        self.snapshot_dir
+            .clone()
+            .unwrap_or_else(|| std::path::PathBuf::from("/tmp/asbx/snapshots").join(&self.instance))
+    }
+
     /// Cross-field checks that clap can't express.
     pub fn validate(&self) -> Result<(), String> {
         if matches!(self.listen, Listen::Tcp(_)) && self.token.as_deref().unwrap_or("").len() < 16 {
@@ -173,6 +258,24 @@ impl Config {
         {
             return Err("a default limit is larger than its maximum".into());
         }
+        if !valid_instance(&self.instance) {
+            return Err(format!(
+                "instance {:?} must be 1-63 characters of a-z, 0-9 and '-'",
+                self.instance
+            ));
+        }
+        // A request the limits allow must be able to fit on an empty host; otherwise it
+        // would get `capacity` (which means "queue and retry") forever.
+        if self.capacity_sandboxes == 0 || self.capacity_mem_mb < self.max_mem_mb {
+            return Err(format!(
+                "capacity must fit one sandbox of the largest allowed size: capacity_mem_mb {} < max_mem_mb {}",
+                self.capacity_mem_mb, self.max_mem_mb
+            ));
+        }
+        if self.reaper_interval_ms == 0 {
+            return Err("reaper_interval_ms must be > 0".into());
+        }
+        crate::pool::parse_all(self)?;
         Ok(())
     }
 }
@@ -242,6 +345,44 @@ mod tests {
             ..Config::default()
         };
         assert!(c.validate().is_err());
+    }
+
+    #[test]
+    fn instance_names_are_checked() {
+        for ok in ["default", "a", "test-0f3a", &"x".repeat(63)] {
+            assert!(valid_instance(ok), "{ok}");
+        }
+        for bad in ["", "Default", "a_b", "a.b", "a/b", &"x".repeat(64)] {
+            assert!(!valid_instance(bad), "{bad}");
+            let c = Config {
+                instance: bad.to_string(),
+                ..Config::default()
+            };
+            assert!(c.validate().is_err(), "{bad}");
+        }
+    }
+
+    #[test]
+    fn capacity_must_hold_one_default_sandbox() {
+        let c = Config::default();
+        assert_eq!((c.capacity_sandboxes, c.capacity_mem_mb), (32, 32768));
+        assert_eq!(c.instance, "default");
+        for bad in [
+            Config {
+                capacity_sandboxes: 0,
+                ..Config::default()
+            },
+            Config {
+                capacity_mem_mb: c.max_mem_mb - 1,
+                ..Config::default()
+            },
+            Config {
+                reaper_interval_ms: 0,
+                ..Config::default()
+            },
+        ] {
+            assert!(bad.validate().is_err());
+        }
     }
 
     #[test]

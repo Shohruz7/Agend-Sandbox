@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use common::{code, image};
-use sandboxd::config::{Config, Runtime};
+use sandboxd::config::{Config, Runtime, Workspace};
 use serde_json::json;
 
 #[tokio::test]
@@ -48,6 +48,73 @@ async fn create_exec_write_read_destroy() {
 async fn hardening_flags_are_in_effect() {
     let Some(h) = docker_or_skip!() else { return };
     let id = h.create(json!({"mem_mb": 128, "pids": 100})).await;
+    check_hardening(&h, &id).await;
+
+    // Labels the reaper (M3) and leak checks rely on.
+    let info = h
+        .docker
+        .inspect_container(&id, None)
+        .await
+        .expect("inspect");
+    let labels = info.config.and_then(|c| c.labels).expect("labels");
+    assert_eq!(labels["asbx.managed"], "true");
+    assert_eq!(labels["asbx.ttl_s"], "120");
+    assert_eq!(labels["asbx.runtime"], h.runtime.as_str());
+    assert!(labels["asbx.expires_at"].parse::<u64>().is_ok());
+    assert_eq!(labels["asbx.user.test"], h.test_label);
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.assert_no_leaks().await;
+}
+
+#[tokio::test]
+async fn hardening_flags_are_in_effect_on_a_pool_hit() {
+    let cfg = Config {
+        pools: vec![format!(
+            "image={},target=1,mem_mb=128,pids=100",
+            common::image()
+        )],
+        ..common::test_config()
+    };
+    let Some(h) = docker_or_skip!(cfg) else {
+        return;
+    };
+    h.fill_pools().await;
+    let (s, v) = h
+        .create_raw(
+            json!({"image": common::image(), "limits": {"mem_mb": 128, "pids": 100}}),
+            None,
+        )
+        .await;
+    assert_eq!(s, StatusCode::CREATED, "{v}");
+    assert_eq!(v["source"], "pool", "{v}");
+    let id = v["id"].as_str().expect("id").to_string();
+    check_hardening(&h, &id).await;
+
+    // An idle entry is labelled with its pool and instance, never with a caller's labels.
+    let labels = h
+        .docker
+        .inspect_container(&id, None)
+        .await
+        .expect("inspect")
+        .config
+        .and_then(|c| c.labels)
+        .expect("labels");
+    assert_eq!(labels["asbx.managed"], "true");
+    assert_eq!(labels["asbx.instance"], h.state.cfg.instance);
+    assert_eq!(labels["asbx.pool"], h.state.pools.stats(&h.state)[0].key);
+    assert!(
+        !labels.keys().any(|k| k.starts_with("asbx.user.")),
+        "{labels:?}"
+    );
+
+    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
+    h.shutdown_and_assert_clean().await;
+}
+
+/// The SPEC §6.2 hardening, checked from inside the sandbox and read back from Docker.
+async fn check_hardening(h: &common::Harness, id: &str) {
+    let id = id.to_string();
 
     let v = h.run(&id, &["id", "-u"]).await;
     assert_eq!(v["stdout"], "1000\n", "sandbox must not run as root");
@@ -135,11 +202,40 @@ async fn hardening_flags_are_in_effect() {
         }
     }
     assert!(hc.binds.unwrap_or_default().is_empty(), "no host mounts");
-    assert!(hc.mounts.unwrap_or_default().is_empty(), "no volumes");
     assert!(hc.devices.unwrap_or_default().is_empty(), "no devices");
+    let mounts: Vec<(Option<String>, Option<String>, Option<String>)> = hc
+        .mounts
+        .unwrap_or_default()
+        .into_iter()
+        .map(|m| {
+            let sub = m.volume_options.and_then(|o| o.subpath);
+            (m.target, m.source, sub)
+        })
+        .collect();
     let mut tmpfs: Vec<String> = hc.tmpfs.unwrap_or_default().into_keys().collect();
     tmpfs.sort();
-    assert_eq!(tmpfs, ["/run/asbx", "/tmp", "/workspace"]);
+    match h.state.cfg.workspace {
+        Workspace::Volume => {
+            // Only the sandbox's own volume, by name, and only its `w/` subdirectory.
+            assert_eq!(
+                mounts,
+                [(
+                    Some("/workspace".into()),
+                    Some(id.clone()),
+                    Some("w".into())
+                )]
+            );
+            assert_eq!(tmpfs, ["/run/asbx", "/tmp"]);
+            let v = h
+                .run(&id, &["sh", "-c", "stat -c '%u %g %a' /workspace"])
+                .await;
+            assert_eq!(v["stdout"], "1000 1000 755\n", "{v}");
+        }
+        Workspace::Tmpfs => {
+            assert!(mounts.is_empty(), "no volumes: {mounts:?}");
+            assert_eq!(tmpfs, ["/run/asbx", "/tmp", "/workspace"]);
+        }
+    }
 
     let v = h
         .run(
@@ -160,22 +256,6 @@ async fn hardening_flags_are_in_effect() {
         )
         .await;
     assert_eq!(v["stdout"], "none\n", "no Docker socket inside a sandbox");
-
-    // Labels the reaper (M3) and leak checks rely on.
-    let info = h
-        .docker
-        .inspect_container(&id, None)
-        .await
-        .expect("inspect");
-    let labels = info.config.and_then(|c| c.labels).expect("labels");
-    assert_eq!(labels["asbx.managed"], "true");
-    assert_eq!(labels["asbx.ttl_s"], "120");
-    assert_eq!(labels["asbx.runtime"], h.runtime.as_str());
-    assert!(labels["asbx.expires_at"].parse::<u64>().is_ok());
-    assert_eq!(labels["asbx.user.test"], h.test_label);
-
-    assert_eq!(h.destroy(&id).await, StatusCode::NO_CONTENT);
-    h.assert_no_leaks().await;
 }
 
 #[tokio::test]
@@ -336,16 +416,8 @@ async fn docker_unreachable_is_backend_error() {
     };
     let cfg = Arc::new(cfg);
     let backend = sandboxd::backend::docker::DockerBackend::connect(cfg.clone()).expect("client");
-    let app = sandboxd::api::router(Arc::new(sandboxd::state::AppState::new(
-        Arc::new(backend),
-        cfg,
-    )));
-    let bad = common::Harness {
-        app,
-        docker: h.docker.clone(),
-        test_label: h.test_label.clone(),
-        runtime: h.runtime,
-    };
+    let state = Arc::new(sandboxd::state::AppState::new(Arc::new(backend), cfg));
+    let bad = common::Harness::from_parts(state, h.docker.clone(), h.test_label.clone(), h.runtime);
     let (s, v) = bad.create_raw(json!({"image": image()}), None).await;
     assert_eq!(s, StatusCode::BAD_GATEWAY, "{v}");
     assert_eq!(v["code"], "backend_error");

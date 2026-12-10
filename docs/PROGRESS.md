@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M2 is wrapped (PR #2 ready for review); next is M3, see **Next**.
+**Current task:** none. M3 is wrapped (PR #3, CI green); next is `/task M4` once it merges.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -10,10 +10,11 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | Starter kit | 2026-12-05 | agent setup, SPEC, compiling scaffold | — |
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
+| M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 
 ## Next
-1. Review and merge PR #2 (M2)
-2. `/task M3`: warm pools, snapshots, leases (SPEC M3; ADR 0005 workspace storage, incl. whether the workspace allows exec)
+1. Review and merge PR #3 (M3)
+2. `/task M4`
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -27,11 +28,18 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | No network ever in agent sandboxes (`network_mode=none`, loopback only); changes need a new ADR | [0010](adr/0010-network-policy.md) |
 | 2026-12-09 | gVisor is the default; refuse to start without it; pinned release `20261130.0` | [0001](adr/0001-sandbox-technology.md) amendment |
 | 2026-12-09 | Escape suite: contained = test passed and evidence recorded; `/dev/shm` capped at 64 MiB; results files only from deliberate local runs, nightly uploads artifacts | M2 [decisions](progress/M2-isolation/decisions.md) |
+| 2026-12-09 | Workspace: an XFS-quota Docker volume per sandbox (tmpfs only as an explicit opt-in), exec allowed; snapshots are `tar` inside the sandbox, zstd and sha256 outside | [0005](adr/0005-workspace-storage-and-snapshots.md) |
+| 2026-12-09 | Reconciliation and the reaper are scoped by an `asbx.instance` label; pool entries and volumes are labelled and reconciled; pool entries count toward capacity | [0011](adr/0011-leases-and-reconciliation.md) M3 amendment |
+| 2026-12-09 | Leases renewed only by `POST /lease`; the live table gates every call; capacity held until a destroy completes | [0002](adr/0002-sandboxd-api.md) M3a amendment |
+| 2026-12-09 | Warm pools: paused entries in the live table, claimed on an exact (image, limits) match; refill within capacity, never evicting; gVisor destroy thaws first | [0002](adr/0002-sandboxd-api.md) M3b amendment |
+| 2026-12-09 | Workspace volumes as built (no `nodev` on the XFS mount, helper-made `w/` subpath); snapshots in deterministic pax, hash re-checked on restore; memory check passed | [0005](adr/0005-workspace-storage-and-snapshots.md) M3c amendment, [0002](adr/0002-sandboxd-api.md) M3c amendment |
+| 2026-12-10 | E3 start latency stays dev-only (runc and gVisor on different VMs); the resume number waits for the bench host | [benchmarks](benchmarks.md) E3 |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
 - Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
+- Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 
 ## Later / ideas (not in scope yet)
@@ -41,7 +49,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 ## Measured so far
 | What | p50 | p99 | Results file | Date |
 |---|---|---|---|---|
-| Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated) | 175.9 ms | 210.6 ms | `bench/results/sandbox-start-20261209-4974ec9.json` | 2026-12-09 |
+| Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated), c=1 | 186.0 ms | 407.1 ms | `bench/results/sandbox-start-cold-runc-c1-20261210-768040b.json` | 2026-12-10 |
+| Cold create, gVisor, Lima VM (4 CPUs), c=1 | 135.0 ms | 199.2 ms | `bench/results/sandbox-start-cold-runsc-c1-20261210-768040b.json` | 2026-12-10 |
+| Warm-pool create, gVisor, Lima VM (4 CPUs), c=1 | 10.9 ms | 671.3 ms | `bench/results/sandbox-start-pool-runsc-c1-20261210-768040b.json` | 2026-12-10 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.

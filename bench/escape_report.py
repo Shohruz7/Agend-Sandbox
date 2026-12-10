@@ -152,9 +152,9 @@ def docker_host_kind(host: str | None) -> str:
     return "unix-socket" if host.startswith("unix://") else "remote"
 
 
-def output_path(out_dir: Path, runtime: str, sha: str) -> Path:
+def output_path(out_dir: Path, tag: str, sha: str) -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    base = out_dir / f"escape-{runtime}-{stamp}-{sha[:7] or 'nogit'}"
+    base = out_dir / f"escape-{tag}-{stamp}-{sha[:7] or 'nogit'}"
     path, i = base.with_suffix(".json"), 2
     while path.exists():  # results are never overwritten
         path = Path(f"{base}-{i}.json")
@@ -170,6 +170,12 @@ def main() -> None:
         default=os.environ.get("ASBX_TEST_RUNTIME", "runc"),
     )
     ap.add_argument("--host-label", default="local-dev", help="e.g. 'gha-ubuntu-x86'")
+    ap.add_argument(
+        "--source",
+        choices=["cold", "pool"],
+        default="cold",
+        help="run every attack in a cold sandbox, or in one claimed from a warm pool",
+    )
     ap.add_argument("--no-write", action="store_true", help="print only, write no file")
     ap.add_argument(
         "--out-dir",
@@ -181,7 +187,9 @@ def main() -> None:
     args = ap.parse_args()
 
     env = dict(os.environ)
-    env.update(ASBX_TEST_RUNTIME=args.runtime, ASBX_REQUIRE_DOCKER="1")
+    env.update(
+        ASBX_TEST_RUNTIME=args.runtime, ASBX_REQUIRE_DOCKER="1", ASBX_TEST_SOURCE=args.source
+    )
     host = docker_host_for(args.runtime)
     if host:
         env["DOCKER_HOST"] = host
@@ -228,7 +236,7 @@ def main() -> None:
     for r in report["attacks"]:
         mark = "contained" if r["contained"] else "NOT CONTAINED"
         print(f"  {r['id']:<26} {mark}")
-    print(report["summary"])
+    print(f"{report['summary']} (source={args.source})")
 
     if args.no_write:
         print("--no-write: no results file written")
@@ -239,6 +247,7 @@ def main() -> None:
             "description": "escape suite: real attacks from inside a sandbox (SPEC §6.2)",
             "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
             **report,
+            "sandbox_source": args.source,
             "duration_s": duration_s,
             "environment": {
                 **environment(IMAGE, args.host_label),
@@ -251,7 +260,8 @@ def main() -> None:
         if args.runtime == "runc":
             result["note"] = "runtime is runc: NOT an isolation boundary (dev baseline, ADR 0001)"
         args.out_dir.mkdir(parents=True, exist_ok=True)
-        path = output_path(args.out_dir, args.runtime, result["environment"]["git_commit"])
+        tag = args.runtime if args.source == "cold" else f"{args.runtime}-pool"
+        path = output_path(args.out_dir, tag, result["environment"]["git_commit"])
         path.write_text(json.dumps(result, indent=2) + "\n")
         print(f"wrote {path.relative_to(REPO) if path.is_relative_to(REPO) else path}")
 

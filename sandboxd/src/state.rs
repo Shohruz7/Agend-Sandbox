@@ -2,6 +2,7 @@
 
 use std::collections::HashMap;
 use std::future::Future;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -11,20 +12,106 @@ use crate::api::types::CreateRequest;
 use crate::backend::{Backend, SandboxInfo};
 use crate::config::Config;
 use crate::error::{Error, Result};
+use crate::lease::{Capacity, Registry};
 
 pub struct AppState {
     pub backend: Arc<dyn Backend>,
     pub cfg: Arc<Config>,
     pub idempotency: IdempotencyCache,
+    /// The live table: leases and capacity (ADR 0011).
+    pub registry: Registry,
+    /// Sandboxes destroyed because their lease ran out.
+    pub reaped_lease: AtomicU64,
+    /// Sandboxes of this instance left over from an earlier process, destroyed at startup.
+    pub reaped_orphan: AtomicU64,
+    /// Warm pools (SPEC §6.4).
+    pub pools: crate::pool::Pools,
+    /// Content-addressed workspace snapshots (ADR 0005).
+    pub snapshots: crate::snapshot::Store,
+    /// Set once startup reconciliation has run (ADR 0011).
+    reconciled: OnceCell<()>,
+    reconcile_attempted: AtomicBool,
 }
 
 impl AppState {
     pub fn new(backend: Arc<dyn Backend>, cfg: Arc<Config>) -> Self {
         let ttl = Duration::from_secs(cfg.idempotency_ttl_s);
+        let registry = Registry::new(Capacity {
+            sandboxes: cfg.capacity_sandboxes,
+            mem_mb: cfg.capacity_mem_mb,
+        });
+        let pools = crate::pool::Pools::from_config(&cfg);
+        let snapshots = crate::snapshot::Store::new(cfg.snapshot_dir(), cfg.max_snapshot_store_mb);
         Self {
+            snapshots,
             backend,
             cfg,
             idempotency: IdempotencyCache::new(ttl),
+            registry,
+            reaped_lease: AtomicU64::new(0),
+            reaped_orphan: AtomicU64::new(0),
+            pools,
+            reconciled: OnceCell::new(),
+            reconcile_attempted: AtomicBool::new(false),
+        }
+    }
+
+    /// Run startup reconciliation once: destroy every sandbox of this instance that an
+    /// earlier process left behind. A fresh daemon's table is empty, so all of them are
+    /// orphans (ADR 0011). Called before serving, and lazily before the first create if
+    /// Docker was down at startup. A failure is retried on the next call.
+    pub async fn ensure_reconciled(&self) -> Result<()> {
+        self.reconcile_attempted
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.reconciled
+            .get_or_try_init(|| async {
+                let r = self.backend.reconcile().await?;
+                let n = r.removed;
+                self.reaped_orphan
+                    .fetch_add(n as u64, std::sync::atomic::Ordering::Relaxed);
+                if !r.failed.is_empty() {
+                    // Not done: an orphan still holds resources. Every create (and /health)
+                    // retries until it's gone.
+                    return Err(Error::Backend(format!(
+                        "reconciliation: could not remove {} leftover sandbox(es) of this instance: {}",
+                        r.failed.len(),
+                        r.failed.join(", ")
+                    )));
+                }
+                if n > 0 {
+                    tracing::warn!(
+                        destroyed = n,
+                        instance = %self.cfg.instance,
+                        "reconciliation: destroyed sandboxes left by an earlier process"
+                    );
+                } else {
+                    tracing::info!(instance = %self.cfg.instance, "reconciliation: nothing to clean up");
+                }
+                Ok(())
+            })
+            .await
+            .map(|_| ())
+    }
+
+    /// Whether startup reconciliation has completed.
+    pub fn reconciled(&self) -> bool {
+        self.reconciled.initialized()
+    }
+
+    /// Whether reconciliation has been tried at least once (it may have failed).
+    pub fn reconcile_attempted(&self) -> bool {
+        self.reconcile_attempted
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `not_found` unless `id` is a live sandbox of this daemon with a valid lease. Nothing
+    /// outside the table is ever passed to the backend: not other instances' sandboxes, not
+    /// reaped ones.
+    pub fn ensure_live(&self, id: &str) -> Result<()> {
+        if self.registry.contains(id, Instant::now()) {
+            Ok(())
+        } else {
+            Err(Error::NotFound(format!("sandbox {id:?} not found")))
         }
     }
 }

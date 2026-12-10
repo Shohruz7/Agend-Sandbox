@@ -119,6 +119,41 @@ Runtime-specific behaviour found by the M2 spike (`docs/progress/M2-isolation/de
   - gVisor's cgroup files use the v1 layout (`/sys/fs/cgroup/memory/memory.limit_in_bytes`) and it has no `/sys/class/net`.
   - Tests branch on these; clients shouldn't rely on either.
 
+### Amendment 2026-12-09 (M3a: leases, capacity, the live table)
+Implements ADR 0011 and its M3 amendment. New and changed behaviour:
+- **`POST /v1/sandboxes/{id}/lease`**: body `{ttl_s?}` (optional; an empty body uses the default TTL) → `200 {id, ttl_s, expires_at}`, with `expires_at` in unix seconds. `ttl_s` is checked like on create: `0` is `invalid_request`, above `max_ttl_s` is `limit_exceeded`. An unknown, destroyed or **already expired** lease is `not_found`: an expired lease can't be revived. Only this call renews a lease.
+- **The live table gates every call.** `exec`, the file API and `lease` return `not_found` for any id that isn't a live sandbox of this daemon with a valid lease, without asking Docker. `DELETE` of an id **not in this daemon's table** is a `204` no-op (an expired but not yet reaped sandbox is still in the table, and `DELETE` really destroys it). So one daemon can never touch another instance's sandboxes.
+- **One destroyer at a time.** `DELETE`, the reaper and the shutdown drain hand each sandbox to exactly one destroyer; a second `DELETE` while one is running returns `204` at once. Docker's `409` "removal in progress" is not treated as gone. A failed or timed-out destroy (30 s) goes back to the reaper, which retries until Docker confirms the container is gone.
+- **A container Docker reports gone, or a sandbox that died during an exec** (OOM-death under gVisor, `backend_error` death), is hidden at once (`not_found`, and its lease can't be renewed); its capacity is freed when the reaper confirms the removal.
+- **`capacity` (503) is enforced:** `create` reserves one slot and `mem_mb` against `capacity_sandboxes` / `capacity_mem_mb` before the container exists. Startup refuses a `capacity_mem_mb` below `max_mem_mb`, so an allowed request always fits an empty host; `capacity` therefore always means "retry later". A sandbox keeps its share until Docker has actually removed it; a failed destroy keeps it until the reaper's retry succeeds.
+- **Reaper:** every `reaper_interval_ms` (default 2 s) it destroys expired sandboxes through the normal destroy path, so an exec running at that moment gets `backend_error` "destroyed while this command was running".
+- **One daemon per instance per host:** sandboxd takes an exclusive lock on `<lock_dir>/instance-<name>.lock` (`--lock-dir`, default `/tmp/asbx`) before reconciling, and refuses to start if it's held. It also refuses to replace a unix socket another process is listening on.
+- **Startup reconciliation** runs before serving (or before the first create if Docker was down) and only removes containers with `asbx.managed=true`, this daemon's `asbx.instance` label **and** a sandbox-id name. It tries every leftover; if any can't be removed, creates fail with `backend_error` naming them and `/health` reports `degraded` until a retry succeeds.
+- **Graceful shutdown** (SIGTERM, ctrl-c): once the server has stopped (which first waits for in-flight requests, an exec up to its own timeout), new creates are refused and every sandbox in the table is destroyed, bounded at 10 s.
+- **`/health`** adds `instance`, `reconciled`, `sandboxes {live, pooled, used, mem_mb_reserved, capacity_sandboxes, capacity_mem_mb}` and `reaped {lease, orphan}`. `reconciled` is false while the runtime check fails too. Only the first probe runs reconciliation inline; after a failure the reaper retries it every tick, so a stuck leftover never slows probes.
+- **New config:** `--instance` / `ASBX_INSTANCE` (default `default`, `[a-z0-9-]{1,63}`), `--capacity-sandboxes` (32), `--capacity-mem-mb` (32768), `--reaper-interval-ms` (2000), `--lock-dir` (`/tmp/asbx`).
+
+### Amendment 2026-12-09 (M3b: warm pools)
+Implements the pool parts of ADR 0011's M3 amendment.
+- **Config:** `--pool image=<img>,target=N,max=M[,cpus=..,mem_mb=..,pids=..,disk_mb=..]`, repeatable (`ASBX_POOLS`, pools separated by `;`). Limits are resolved and checked like a create request's. A pool's key is the image plus its resolved limits; two pools can't share a key, and all pools at `max` must fit capacity.
+- **`POST /v1/sandboxes`** with exactly a pool's image and resolved limits claims that pool's oldest idle entry: unpaused, given the request's lease, caller labels kept in the table only. The response is `source: "pool"` with `start_ms` measured from the claim to the unpause. An entry that won't unpause is destroyed and the next one tried; with none left it's a miss and a cold create (`source: "cold"`). Same request contract, same errors.
+- **Idle entries** are paused containers labelled `asbx.pool=<key>` (no caller or lease labels). They count toward capacity, have no lease and aren't reachable through the API. A claimed sandbox never returns to the pool.
+- **Refill** runs in the background: each pool is topped up to its goal (`target`; each miss raises it by one up to `max`; after 30 s without a miss it falls back and extra idle entries are destroyed). Refill stays within `max` and capacity and never evicts; failures back off from 1 s to 30 s.
+- **Capacity:** a cold create that would get `capacity` first evicts idle entries of other pools, oldest first, and only as many as make room; if evicting all of them wouldn't, nothing is evicted. A refill still in flight holds its reservation and isn't evictable.
+- **`DELETE`** of an idle entry's id is a `204` no-op: idle entries aren't reachable through the API.
+- **A broken entry** (won't unpause within 10 s) is destroyed before the next entry or the cold create is tried, so its slot is free even on a full host. An entry that won't pause stays in the table, holding capacity, until it's removed.
+- **`GET /v1/pool`** → `{pools: [{key, image, limits, target, max, goal, ready, creating, hits, misses, broken, refill_errors, last_refill_ms, below_goal_ms}], sandboxes, reaped}`.
+- **Graceful shutdown** also destroys idle entries and refills still being created; reconciliation removes a crashed daemon's entries (same instance label).
+- **Matching is exact:** `python:3.12-slim` and `docker.io/library/python:3.12-slim` are different images to the pool, and idle entries have no maximum age, so after a `docker pull` of the same tag they keep serving the old image until claimed or the daemon restarts.
+- **Destroy under gVisor thaws first:** Docker can't kill a paused gVisor sandbox (`rm -f` waits 10 s, then fails with "PID is zombie"), so sandboxd unpauses before removing under runsc (about 0.1 s).
+
+### Amendment 2026-12-09 (M3c: workspace volumes and snapshots, ADR 0005)
+- **`POST /v1/sandboxes/{id}/snapshot`** → `201 {snapshot_id, size_bytes, tar_bytes}`. `snapshot_id` is the lowercase hex sha256 of the workspace tar, so the same files give the same id; `size_bytes` is the stored (zstd) size. `not_found` for a sandbox this daemon doesn't own; `capacity` when the store is full; `backend_error` if `tar` fails in the sandbox (nothing is kept).
+- **`POST /v1/sandboxes`** accepts `from_snapshot: <snapshot_id>`. An unknown id gives `not_found` and makes no sandbox; a malformed one `invalid_request`. The new sandbox (pool or cold) has the snapshot extracted into its workspace before the response; `limit_exceeded` if it doesn't fit `disk_mb`, `backend_error` for a corrupt or unextractable snapshot. A sandbox whose restore failed is destroyed, never returned. Idempotency covers the whole create, restore included.
+- **`DELETE /v1/snapshots/{snapshot_id}`** → `204`, idempotent; `invalid_request` for a malformed id.
+- **`/health`** adds `workspace: "volume" | "tmpfs"`.
+- **Workspace storage** follows ADR 0005; the interim tmpfs workspace above is now `--workspace tmpfs`, an explicit opt-in.
+
 ## Consequences
 - Easier: `curl --unix-socket` debugging; a ~300-line Python client; retries are safe; errors are branchable.
 - Harder: request and response types are written twice (Rust serde, Python dataclasses). The Python round-trip test guards against drift.

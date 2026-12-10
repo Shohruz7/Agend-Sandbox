@@ -23,6 +23,9 @@ futures-util = "0.3.34"
 serde = { version = "1.0.230", features = ["derive"] }
 # JSON bodies
 serde_json = "1.0.157"
+# snapshot ids: sha256 of the workspace tar, computed on the host (ADR 0005). Alt: sha256sum
+# inside the sandbox, which would let sandbox code choose its own snapshot id
+sha2 = "0.11.3"
 # typed error enum with stable codes
 thiserror = "2.0.21"
 # async runtime (timers, unix sockets, signals)
@@ -33,6 +36,9 @@ tracing = "0.1.44"
 tracing-subscriber = { version = "0.3.23", features = ["json", "env-filter"] }
 # random sandbox and exec ids
 uuid = { version = "1.29.3", features = ["v4"] }
+# snapshot compression (ADR 0005). Alt: flate2/gzip (slower, larger), or zstd inside the
+# sandbox (not in every image, and the host should not trust what the sandbox compresses)
+zstd = "0.14.5"
 
 [dev-dependencies]
 # temporary socket dirs in tests

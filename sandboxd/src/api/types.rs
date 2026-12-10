@@ -30,6 +30,9 @@ pub struct CreateRequest {
     pub ttl_s: Option<u64>,
     #[serde(default)]
     pub labels: BTreeMap<String, String>,
+    /// Restore this snapshot into the new sandbox's workspace before returning (ADR 0005).
+    #[serde(default)]
+    pub from_snapshot: Option<String>,
 }
 
 impl CreateRequest {
@@ -51,16 +54,7 @@ impl CreateRequest {
                 )))
             }
         }
-        let ttl_s = self.ttl_s.unwrap_or(cfg.default_ttl_s);
-        if ttl_s == 0 {
-            return Err(Error::InvalidRequest("ttl_s must be > 0".into()));
-        }
-        if ttl_s > cfg.max_ttl_s {
-            return Err(Error::LimitExceeded(format!(
-                "ttl_s={ttl_s} is above the maximum {}",
-                cfg.max_ttl_s
-            )));
-        }
+        let ttl_s = resolve_ttl(self.ttl_s, cfg)?;
         if self.labels.len() > MAX_LABELS {
             return Err(Error::InvalidRequest(format!(
                 "at most {MAX_LABELS} labels"
@@ -87,7 +81,38 @@ impl CreateRequest {
             limits: self.limits.resolve(cfg)?,
             ttl_s,
             labels: self.labels.clone(),
+            pool: None,
         })
+    }
+}
+
+/// A requested lease TTL, defaulted and bounded like on create.
+fn resolve_ttl(ttl_s: Option<u64>, cfg: &Config) -> Result<u64> {
+    let ttl_s = ttl_s.unwrap_or(cfg.default_ttl_s);
+    if ttl_s == 0 {
+        return Err(Error::InvalidRequest("ttl_s must be > 0".into()));
+    }
+    if ttl_s > cfg.max_ttl_s {
+        return Err(Error::LimitExceeded(format!(
+            "ttl_s={ttl_s} is above the maximum {}",
+            cfg.max_ttl_s
+        )));
+    }
+    Ok(ttl_s)
+}
+
+/// `POST /v1/sandboxes/{id}/lease`. The body is optional; without `ttl_s` the lease is
+/// extended by the default TTL.
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LeaseRequest {
+    #[serde(default)]
+    pub ttl_s: Option<u64>,
+}
+
+impl LeaseRequest {
+    pub fn ttl_s(&self, cfg: &Config) -> Result<u64> {
+        resolve_ttl(self.ttl_s, cfg)
     }
 }
 
@@ -220,7 +245,9 @@ mod tests {
 
     #[test]
     fn unknown_fields_are_rejected() {
-        assert!(create(json!({"image": "x", "from_snapshot": "abc"})).is_err());
+        assert!(create(json!({"image": "x", "from_image": "abc"})).is_err());
+        // from_snapshot is part of the API since M3 (ADR 0005); its id is checked on create.
+        assert!(create(json!({"image": "x", "from_snapshot": "abc"})).is_ok());
         assert!(create(json!({"image": "x", "limits": {"gpus": 1}})).is_err());
     }
 

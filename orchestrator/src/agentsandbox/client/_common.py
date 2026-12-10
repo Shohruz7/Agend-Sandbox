@@ -49,8 +49,11 @@ def create_body(
     limits: Limits | None,
     ttl_s: int | None,
     labels: Mapping[str, str] | None,
+    from_snapshot: str | None = None,
 ) -> dict[str, Any]:
     body: dict[str, Any] = {"image": image, "network": "none"}
+    if from_snapshot is not None:
+        body["from_snapshot"] = from_snapshot
     if limits is not None:
         body["limits"] = limits.to_json()
     if ttl_s is not None:
@@ -101,6 +104,33 @@ def sandbox_path(sandbox_id: str, suffix: str = "") -> str:
     return f"/v1/sandboxes/{quote(sandbox_id, safe='')}{suffix}"
 
 
+def snapshot_path(snapshot_id: str) -> str:
+    return f"/v1/snapshots/{quote(snapshot_id, safe='')}"
+
+
+# A snapshot streams the whole workspace through tar; allow it more than a normal call.
+SNAPSHOT_HTTP_TIMEOUT_S = 600.0
+
+
+def lease_body(ttl_s: int | None) -> dict[str, int]:
+    return {} if ttl_s is None else {"ttl_s": ttl_s}
+
+
+# Renew a lease three times per TTL, so one or two lost heartbeats don't lose the sandbox.
+HEARTBEATS_PER_TTL = 3
+MIN_HEARTBEAT_S = 0.2
+
+
+def heartbeat_interval(ttl_s: int) -> float:
+    return max(ttl_s / HEARTBEATS_PER_TTL, MIN_HEARTBEAT_S)
+
+
+def heartbeat_timeout(ttl_s: int, client_timeout: float) -> float:
+    """One renewal may not take longer than the gap between renewals: a hung call must not
+    block the next ones past the TTL, nor delay the block's exit by the client timeout."""
+    return min(client_timeout, heartbeat_interval(ttl_s))
+
+
 def check(resp: httpx.Response) -> httpx.Response:
     if resp.is_success:
         return resp
@@ -112,6 +142,13 @@ def json_of(resp: httpx.Response) -> object:
         return json.loads(resp.content)
     except ValueError as e:
         raise ProtocolError(f"invalid JSON from sandboxd: {e}", status=resp.status_code) from e
+
+
+def json_object(resp: httpx.Response) -> dict[str, Any]:
+    v = json_of(resp)
+    if not isinstance(v, dict):
+        raise ProtocolError("expected a JSON object from sandboxd", status=resp.status_code)
+    return v
 
 
 def to_bytes(data: bytes | str) -> bytes:

@@ -44,6 +44,9 @@ jobs:
       - name: Install gVisor (pinned, checksum-verified)
         run: sudo dev/gvisor/install-runsc.sh
 
+      - name: Docker volumes on XFS with project quotas (workspace volumes, ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
@@ -51,6 +54,10 @@ jobs:
       # never the committed files from the checkout.
       - name: Escape suite and report (runsc)
         run: make escape-report RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/escape"
+
+      - name: Escape suite and report (runsc, warm-pool sandboxes)
+        if: always()
+        run: make escape-report RUNTIME=runsc SOURCE=pool ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/escape"
 
       - name: Upload report
         if: always()
@@ -63,5 +70,5 @@ jobs:
       - name: No leaked sandboxes
         if: always()
         run: |
-          left="$(docker ps -aq --filter label=asbx.managed=true)"
-          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; exit 1; fi
+          left="$(docker ps -aq --filter label=asbx.managed=true)$(docker volume ls -q --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi

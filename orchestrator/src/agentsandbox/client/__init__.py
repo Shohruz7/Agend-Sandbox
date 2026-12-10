@@ -22,7 +22,15 @@ from agentsandbox.client.errors import (
     Unauthorized,
 )
 from agentsandbox.client.sync import SandboxdClient
-from agentsandbox.client.types import ExecResult, Health, Limits, SandboxInfo
+from agentsandbox.client.types import (
+    ExecResult,
+    Health,
+    Lease,
+    Limits,
+    SandboxInfo,
+    SandboxStats,
+    Snapshot,
+)
 
 __all__ = [
     "DEFAULT_SOCKET",
@@ -34,11 +42,14 @@ __all__ = [
     "ImageNotFound",
     "InvalidPath",
     "InvalidRequest",
+    "Lease",
     "LimitExceeded",
     "Limits",
     "NotFound",
     "ProtocolError",
     "SandboxInfo",
+    "SandboxStats",
+    "Snapshot",
     "SandboxdClient",
     "SandboxdError",
     "TransportError",
