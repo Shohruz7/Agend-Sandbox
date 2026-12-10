@@ -1,8 +1,40 @@
-# Per-model token prices in USD per million tokens. Fill from the provider's pricing page
-# and record the date you checked it. Costs in results are computed from this file, so a
-# price change never silently changes old results (results store the table they used).
-# checked = "YYYY-MM-DD"
+# Per-model token prices, USD per million tokens (ADR 0008). Copied from the provider's
+# pricing page; `checked` is the date it was read. Costs in results are computed from this
+# file, and results store a copy of it, so a price change never silently changes old results.
 #
-# [models."<model-id>"]
-# input = 0.0
-# output = 0.0
+# A model with no entry here is an error, never $0.
+
+[meta]
+currency = "USD"
+unit = "per_million_tokens"
+
+# Peak windows per provider, in UTC. Any time outside them is off-peak.
+# DeepSeek: Chinese public holidays are off-peak too, but we keep no holiday calendar,
+# so holidays are priced as peak and computed costs can only be too high (ADR 0008).
+[schedules.deepseek]
+weekdays = ["mon", "tue", "wed", "thu", "fri"]
+peak_utc = [["01:00", "04:00"], ["06:00", "10:00"]]
+
+[models."deepseek-flash"]
+provider = "deepseek"
+checked = "2026-12-09"
+source = "https://api-docs.deepseek.com/quick_start/pricing"
+note = "served by DeepSeek-V4.1-Flash-1017 on the checked date"
+schedule = "deepseek"
+peak = { input_cache_hit = 0.006, input_cache_miss = 0.3, output = 1.2 }
+off_peak = { input_cache_hit = 0.003, input_cache_miss = 0.15, output = 0.6 }
+
+[models."deepseek-v4-pro"]
+provider = "deepseek"
+checked = "2026-12-09"
+source = "https://api-docs.deepseek.com/quick_start/pricing"
+note = "DeepSeek-V4-Pro-0813 on the checked date; fallback model (ADR 0008)"
+schedule = "deepseek"
+peak = { input_cache_hit = 0.044, input_cache_miss = 1.32, output = 3.96 }
+off_peak = { input_cache_hit = 0.022, input_cache_miss = 0.66, output = 1.98 }
+
+[models.fake]
+provider = "fake"
+checked = "2026-12-09"
+source = "agentsandbox.models.fake (scripted, no API calls)"
+flat = { input_cache_hit = 0.0, input_cache_miss = 0.0, output = 0.0 }
