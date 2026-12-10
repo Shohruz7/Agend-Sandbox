@@ -1,0 +1,13 @@
+diff --git a/leaderboard/ranking.py b/leaderboard/ranking.py
+index 94bffc7..bb6b760 100644
+--- a/leaderboard/ranking.py
++++ b/leaderboard/ranking.py
+@@ -6,7 +6,7 @@ from __future__ import annotations
+ def rank(scores: dict[str, int]) -> list[tuple[int, str, int]]:
+     """(rank, name, score), best score first; equal scores share a rank and are listed
+     alphabetically."""
+-    ordered = sorted(scores.items(), key=lambda kv: (kv[1], kv[0]), reverse=True)
++    ordered = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))
+     out: list[tuple[int, str, int]] = []
+     for i, (name, score) in enumerate(ordered):
+         if out and out[-1][2] == score:

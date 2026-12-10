@@ -1,0 +1,58 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "kvconf/parser.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "write_file",
+     "arguments": {
+      "path": "kvconf/parser.py",
+      "content": "\"\"\"Parse simple `key = value` config text.\"\"\"\n\nfrom __future__ import annotations\n\n\nclass ParseError(ValueError):\n    pass\n\n\ndef parse_line(line: str) -> tuple[str, str] | None:\n    \"\"\"One line: blank lines and `#` comments give None.\"\"\"\n    line = line.strip()\n    if not line or line.startswith(\"#\"):\n        return None\n    if \"=\" not in line:\n        raise ParseError(f\"missing '=' in {line!r}\")\n    key, value = line.split(\"=\", 1)\n    key = key.strip()\n    if not key:\n        raise ParseError(\"empty key\")\n    return key, value.strip()\n\n\ndef parse(text: str) -> dict[str, str]:\n    out: dict[str, str] = {}\n    for n, line in enumerate(text.splitlines(), start=1):\n        try:\n            item = parse_line(line)\n        except ParseError as e:\n            raise ParseError(f\"line {n}: {e}\") from None\n        if item is not None:\n            out[item[0]] = item[1]\n    return out\n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-02-kvparse."
+     }
+    }
+   ]
+  }
+ ]
+}

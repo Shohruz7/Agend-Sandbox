@@ -1,0 +1,16 @@
+diff --git a/tagged/item.py b/tagged/item.py
+index 7ae74f4..82a9790 100644
+--- a/tagged/item.py
++++ b/tagged/item.py
+@@ -4,9 +4,9 @@ from __future__ import annotations
+ 
+ 
+ class Item:
+-    def __init__(self, name: str, tags: list[str] = []) -> None:
++    def __init__(self, name: str, tags: list[str] | None = None) -> None:
+         self.name = name
+-        self.tags = tags
++        self.tags = list(tags) if tags is not None else []
+ 
+     def add_tag(self, tag: str) -> None:
+         tag = tag.strip().lower()

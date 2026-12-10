@@ -1,0 +1,57 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "memo/cache.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "apply_patch",
+     "arguments": {
+      "patch": "--- a/memo/cache.py\n+++ b/memo/cache.py\n@@ -15,3 +15,3 @@\n     def wrapper(*args: Any, **kwargs: Any) -> Any:\n-        key = args\n+        key = (args, frozenset(kwargs.items()))\n         if key not in cache:\n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-07-memo."
+     }
+    }
+   ]
+  }
+ ]
+}

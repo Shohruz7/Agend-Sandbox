@@ -1,0 +1,16 @@
+id = "toy-01-pagination"
+kind = "off-by-one"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_pager.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_partial_last_page_is_reachable",
+  "hidden_tests/test_issue.py::test_has_next_before_partial_page",
+  "hidden_tests/test_issue.py::test_page_count_rounds_up",
+]
+pass_to_pass = [
+  "hidden_tests/test_issue.py::test_past_the_end_still_rejected",
+  "tests/test_pager.py::test_exact_multiple",
+  "tests/test_pager.py::test_first_page",
+  "tests/test_pager.py::test_bad_arguments",
+  "tests/test_pager.py::test_empty_sequence_has_one_empty_page",
+]

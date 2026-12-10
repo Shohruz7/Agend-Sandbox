@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M3 is wrapped (PR #3, CI green); next is `/task M4` once it merges.
+**Current task:** none. M4 is wrapped (PR #4, branch `task/M4-single-agent-loop`); next is M5 once PR #4 is merged.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -11,10 +11,11 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M1 sandboxd core | 2026-12-09 | Rust daemon: hardened Docker sandboxes, exec (timeout/OOM/output cap), confined file API, idempotent create; Python client; cold-start bench | [docs/progress/M1-sandboxd-core/](progress/M1-sandboxd-core/README.md) |
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
+| M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
 
 ## Next
-1. Review and merge PR #3 (M3)
-2. `/task M4`
+1. Review and merge PR #4 (M4)
+2. `/task M5`: durable orchestrator (event store, step replay, task leases, budgets, loop detection; resume property test; E4 chaos harness)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -34,13 +35,20 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | Warm pools: paused entries in the live table, claimed on an exact (image, limits) match; refill within capacity, never evicting; gVisor destroy thaws first | [0002](adr/0002-sandboxd-api.md) M3b amendment |
 | 2026-12-09 | Workspace volumes as built (no `nodev` on the XFS mount, helper-made `w/` subpath); snapshots in deterministic pax, hash re-checked on restore; memory check passed | [0005](adr/0005-workspace-storage-and-snapshots.md) M3c amendment, [0002](adr/0002-sandboxd-api.md) M3c amendment |
 | 2026-12-10 | E3 start latency stays dev-only (runc and gVisor on different VMs); the resume number waits for the bench host | [benchmarks](benchmarks.md) E3 |
+| 2026-12-09 | Models: one httpx `OpenAICompatible` adapter; DeepSeek `deepseek-flash` (thinking on) for the toy recording and M8, with `deepseek-v4-pro` or a local vLLM model (Qwen, Kimi, GLM) as fallbacks; cassettes are ordered per task, each step checked against a normalised request; time-of-day price table, holidays counted as peak | [0008](adr/0008-model-abstraction-and-testing.md) |
+| 2026-12-10 | Models also retry HTTP 502 and a 200 with `finish_reason: aborted` (ADR 0008 amendment) | [0008](adr/0008-model-abstraction-and-testing.md) |
+| 2026-12-10 | Coder outcomes add `error:model`/`error:sandbox`/`error:internal`; the patch is graded whatever the outcome; `pass_to_pass` graded too; paid runs need `--max-usd` | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
+| 2026-12-10 | Toy grader runs only the graded files, trusts only pytest's final summary (duplicates are conflicts), flags import tricks; official grader for SWE-bench (M7) | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
+| 2026-12-10 | Tool output made deterministic for replay (`rg --sort=path`, `PYTHONHASHSEED=0`); cassettes replay only on the workspace storage they were recorded on (XFS volume) | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
-- Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
+
+- The model often sends patches in OpenAI's `*** Begin Patch` format first (16 failed `apply_patch` calls across 9 toy tasks, all recovered). Describe the unified-diff format in the tool description, or accept that format, before prompts are frozen for M8? Either is a new prompt/tool version.
+- Please check the toy run's cost once against DeepSeek's usage page: the price table gives $0.018204585 for the run plus $0.001385718 and $0.001729635 for the two trial recordings.
 
 ## Later / ideas (not in scope yet)
 - Export the exec kill reasons and start latency as Prometheus metrics (M9)
@@ -52,6 +60,10 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | Cold create, runc, Docker Desktop on M5 Mac (dev baseline, not isolated), c=1 | 186.0 ms | 407.1 ms | `bench/results/sandbox-start-cold-runc-c1-20261210-768040b.json` | 2026-12-10 |
 | Cold create, gVisor, Lima VM (4 CPUs), c=1 | 135.0 ms | 199.2 ms | `bench/results/sandbox-start-cold-runsc-c1-20261210-768040b.json` | 2026-12-10 |
 | Warm-pool create, gVisor, Lima VM (4 CPUs), c=1 | 10.9 ms | 671.3 ms | `bench/results/sandbox-start-pool-runsc-c1-20261210-768040b.json` | 2026-12-10 |
+
+| What | Result | Cost | Results file | Date |
+|---|---|---|---|---|
+| Toy suite, coder only, `deepseek-flash`, runsc | 10/10 solved | $0.018204585 (price table) | `bench/results/toy-coder-deepseek-flash-20261210-b342994.json` | 2026-12-10 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.

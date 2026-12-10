@@ -1,0 +1,13 @@
+diff --git a/memo/cache.py b/memo/cache.py
+index 09170e4..a3e75bc 100644
+--- a/memo/cache.py
++++ b/memo/cache.py
+@@ -13,7 +13,7 @@ def memoize(fn: Callable[..., Any]) -> Callable[..., Any]:
+ 
+     @functools.wraps(fn)
+     def wrapper(*args: Any, **kwargs: Any) -> Any:
+-        key = args
++        key = (args, frozenset(kwargs.items()))
+         if key not in cache:
+             cache[key] = fn(*args, **kwargs)
+         return cache[key]

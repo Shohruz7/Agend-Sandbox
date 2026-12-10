@@ -1,0 +1,15 @@
+id = "toy-09-textwrap"
+kind = "unicode"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_wrap.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_wrap_counts_characters",
+  "hidden_tests/test_issue.py::test_pad_counts_characters",
+]
+pass_to_pass = [
+  "hidden_tests/test_issue.py::test_ascii_unchanged",
+  "tests/test_wrap.py::test_wrap_ascii",
+  "tests/test_wrap.py::test_long_word_gets_own_line",
+  "tests/test_wrap.py::test_pad_ascii",
+  "tests/test_wrap.py::test_bad_width",
+]

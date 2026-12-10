@@ -10,6 +10,9 @@ __pycache__/
 .pytest_cache/
 .hypothesis/
 
+# Local toy runs: traces and summaries (python -m agentsandbox.toy, make dev)
+.runs/
+
 # Secrets (never commit)
 .env
 .env.*

@@ -47,6 +47,9 @@ jobs:
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
+      - name: Build toy task image (M4)
+        run: make toy-image
+
       - name: Build sandboxd
         run: cargo build -p sandboxd
 
@@ -55,6 +58,9 @@ jobs:
 
       - name: Test (runc)
         run: make test RUNTIME=runc
+
+      - name: End-to-end toy run, fake model and cassette replay (runc)
+        run: make e2e RUNTIME=runc
 
       - name: Escape suite (runc, not an isolation boundary)
         run: make escape RUNTIME=runc
@@ -95,11 +101,17 @@ jobs:
       - name: Pull test image
         run: docker pull "$ASBX_TEST_IMAGE"
 
+      - name: Build toy task image (M4)
+        run: make toy-image
+
       - name: Build sandboxd
         run: cargo build -p sandboxd
 
       - name: Test (runsc)
         run: make test RUNTIME=runsc
+
+      - name: End-to-end toy run, fake model and cassette replay (runsc)
+        run: make e2e RUNTIME=runsc
 
       - name: Escape suite (runsc)
         run: make escape RUNTIME=runsc

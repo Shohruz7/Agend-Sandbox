@@ -1,0 +1,12 @@
+id = "toy-07-memo"
+kind = "wrong-edge-case"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_cache.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_keyword_arguments_are_part_of_the_key",
+  "hidden_tests/test_issue.py::test_same_keywords_still_cached",
+]
+pass_to_pass = [
+  "tests/test_cache.py::test_positional_calls_are_cached",
+  "tests/test_cache.py::test_cache_clear",
+]

@@ -1,0 +1,15 @@
+id = "toy-08-config"
+kind = "error-handling"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_loader.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_syntax_error_raises_with_line",
+  "hidden_tests/test_issue.py::test_empty_file_is_an_error",
+]
+pass_to_pass = [
+  "hidden_tests/test_issue.py::test_missing_file_still_defaults",
+  "tests/test_loader.py::test_missing_file_gives_defaults",
+  "tests/test_loader.py::test_values_override_defaults",
+  "tests/test_loader.py::test_wrong_type",
+  "tests/test_loader.py::test_unknown_key",
+]

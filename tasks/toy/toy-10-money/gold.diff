@@ -1,0 +1,18 @@
+diff --git a/money/cents.py b/money/cents.py
+index 418413f..9bbe2b8 100644
+--- a/money/cents.py
++++ b/money/cents.py
+@@ -2,10 +2,12 @@
+ 
+ from __future__ import annotations
+ 
++from decimal import ROUND_HALF_UP, Decimal
++
+ 
+ def round_cents(amount: float) -> float:
+     """Round to whole cents, halves away from zero (2.675 -> 2.68)."""
+-    return round(amount, 2)
++    return float(Decimal(str(amount)).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+ 
+ 
+ def split_bill(total: float, people: int) -> list[float]:

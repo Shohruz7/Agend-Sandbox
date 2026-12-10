@@ -1,0 +1,15 @@
+id = "toy-06-ranking"
+kind = "wrong-edge-case"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_ranking.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_ties_are_alphabetical",
+  "hidden_tests/test_issue.py::test_top_cuts_inside_tie_alphabetically",
+]
+pass_to_pass = [
+  "hidden_tests/test_issue.py::test_scores_still_descending",
+  "tests/test_ranking.py::test_distinct_scores",
+  "tests/test_ranking.py::test_shared_rank_skips_positions",
+  "tests/test_ranking.py::test_top_without_ties",
+  "tests/test_ranking.py::test_empty",
+]

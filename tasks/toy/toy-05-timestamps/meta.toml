@@ -1,0 +1,15 @@
+id = "toy-05-timestamps"
+kind = "wrong-api-use"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_ts.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_parse_afternoon",
+  "hidden_tests/test_issue.py::test_format_afternoon",
+  "hidden_tests/test_issue.py::test_minutes_across_noon",
+  "hidden_tests/test_issue.py::test_midnight_hour",
+]
+pass_to_pass = [
+  "tests/test_ts.py::test_parse_morning",
+  "tests/test_ts.py::test_format_morning",
+  "tests/test_ts.py::test_minutes_between",
+]

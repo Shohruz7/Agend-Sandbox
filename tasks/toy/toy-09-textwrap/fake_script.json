@@ -1,0 +1,57 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "textfmt/wrap.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "apply_patch",
+     "arguments": {
+      "patch": "--- a/textfmt/wrap.py\n+++ b/textfmt/wrap.py\n@@ -6,3 +6,3 @@\n def _width(s: str) -> int:\n-    return len(s.encode(\"utf-8\"))\n+    return len(s)\n \n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-09-textwrap."
+     }
+    }
+   ]
+  }
+ ]
+}

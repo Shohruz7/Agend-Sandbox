@@ -1,0 +1,15 @@
+id = "toy-02-kvparse"
+kind = "wrong-api-use"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_parser.py"
+timeout_s = 120
+fail_to_pass = [
+  "hidden_tests/test_issue.py::test_value_with_equals_is_kept",
+  "hidden_tests/test_issue.py::test_base64_padding",
+]
+pass_to_pass = [
+  "hidden_tests/test_issue.py::test_empty_value_still_allowed",
+  "tests/test_parser.py::test_basic",
+  "tests/test_parser.py::test_comments_and_blank_lines",
+  "tests/test_parser.py::test_missing_equals_names_the_line",
+  "tests/test_parser.py::test_empty_key",
+]

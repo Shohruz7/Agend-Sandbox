@@ -1,0 +1,57 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "logtime/ts.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "apply_patch",
+     "arguments": {
+      "patch": "--- a/logtime/ts.py\n+++ b/logtime/ts.py\n@@ -6,3 +6,3 @@\n \n-FORMAT = \"%Y-%m-%d %I:%M\"\n+FORMAT = \"%Y-%m-%d %H:%M\"\n \n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-05-timestamps."
+     }
+    }
+   ]
+  }
+ ]
+}

@@ -1,0 +1,58 @@
+{
+ "version": 1,
+ "steps": [
+  {
+   "tool_calls": [
+    {
+     "name": "list_dir",
+     "arguments": {
+      "path": ".",
+      "depth": 2
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "read_file",
+     "arguments": {
+      "path": "leaderboard/ranking.py"
+     }
+    }
+   ],
+   "expect_messages": 4
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "write_file",
+     "arguments": {
+      "path": "leaderboard/ranking.py",
+      "content": "\"\"\"Leaderboard ranking with shared ranks for ties (\"1224\" ranking).\"\"\"\n\nfrom __future__ import annotations\n\n\ndef rank(scores: dict[str, int]) -> list[tuple[int, str, int]]:\n    \"\"\"(rank, name, score), best score first; equal scores share a rank and are listed\n    alphabetically.\"\"\"\n    ordered = sorted(scores.items(), key=lambda kv: (-kv[1], kv[0]))\n    out: list[tuple[int, str, int]] = []\n    for i, (name, score) in enumerate(ordered):\n        if out and out[-1][2] == score:\n            position = out[-1][0]\n        else:\n            position = i + 1\n        out.append((position, name, score))\n    return out\n\n\ndef top(scores: dict[str, int], n: int) -> list[str]:\n    return [name for _, name, _ in rank(scores)[:n]]\n"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "run",
+     "arguments": {
+      "command": "python -m pytest -q"
+     }
+    }
+   ]
+  },
+  {
+   "tool_calls": [
+    {
+     "name": "submit",
+     "arguments": {
+      "summary": "Fixed toy-06-ranking."
+     }
+    }
+   ]
+  }
+ ]
+}
