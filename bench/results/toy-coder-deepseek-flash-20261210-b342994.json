@@ -1,0 +1,459 @@
+{
+ "kind": "toy-coder",
+ "environment": {
+  "git_commit": "b342994efcd3be38b9c25acdd6c627c326df7096",
+  "git_dirty": false,
+  "python": "3.12.13",
+  "os": "Darwin",
+  "arch": "arm64",
+  "runtime": "runsc",
+  "isolated": true,
+  "image": "agentsandbox/toy:1",
+  "image_id": "sha256:618b02f3339fb005a626594f2b308d3150615a11c51629bb38b3b24117c5cb85",
+  "price_table_checked": "2026-12-09",
+  "price_note": "served by DeepSeek-V4.1-Flash-1017 on the checked date"
+ },
+ "run_id": "toy-20261210-053513-86404",
+ "model": "deepseek-flash",
+ "cassette": "record",
+ "prompt_version": "coder-v1",
+ "image": "agentsandbox/toy:1",
+ "runtime": "runsc",
+ "isolated": true,
+ "trace_dir": "/Users/shohruz/dev/Agend-Sandbox/.runs/m4c-record",
+ "max_usd": 1.0,
+ "solved": [
+  "toy-01-pagination",
+  "toy-02-kvparse",
+  "toy-03-tags",
+  "toy-04-units",
+  "toy-05-timestamps",
+  "toy-06-ranking",
+  "toy-07-memo",
+  "toy-08-config",
+  "toy-09-textwrap",
+  "toy-10-money"
+ ],
+ "solved_count": 10,
+ "tasks": 10,
+ "skipped": [],
+ "cost_usd": 0.018204585,
+ "records": [
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-01-pagination",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 8,
+    "input_tokens": 23186,
+    "output_tokens": 1221,
+    "cost_usd": 0.0011251169999999997,
+    "wall_s": 13.900954916956834,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1099
+   },
+   "grade": {
+    "task_id": "toy-01-pagination",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_partial_last_page_is_reachable": "PASSED",
+     "hidden_tests/test_issue.py::test_has_next_before_partial_page": "PASSED",
+     "hidden_tests/test_issue.py::test_page_count_rounds_up": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_past_the_end_still_rejected": "PASSED",
+     "tests/test_pager.py::test_exact_multiple": "PASSED",
+     "tests/test_pager.py::test_first_page": "PASSED",
+     "tests/test_pager.py::test_bad_arguments": "PASSED",
+     "tests/test_pager.py::test_empty_sequence_has_one_empty_page": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.937
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-02-kvparse",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 8,
+    "input_tokens": 19119,
+    "output_tokens": 891,
+    "cost_usd": 0.000918738,
+    "wall_s": 12.163534500054084,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 945
+   },
+   "grade": {
+    "task_id": "toy-02-kvparse",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_value_with_equals_is_kept": "PASSED",
+     "hidden_tests/test_issue.py::test_base64_padding": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_empty_value_still_allowed": "PASSED",
+     "tests/test_parser.py::test_basic": "PASSED",
+     "tests/test_parser.py::test_comments_and_blank_lines": "PASSED",
+     "tests/test_parser.py::test_missing_equals_names_the_line": "PASSED",
+     "tests/test_parser.py::test_empty_key": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.889
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-03-tags",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 8,
+    "input_tokens": 22338,
+    "output_tokens": 1291,
+    "cost_usd": 0.00120882,
+    "wall_s": 14.149199625011533,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1304
+   },
+   "grade": {
+    "task_id": "toy-03-tags",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_items_do_not_share_default_tags": "PASSED",
+     "hidden_tests/test_issue.py::test_callers_list_is_not_modified": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_explicit_tags_still_work": "PASSED",
+     "tests/test_item.py::test_add_and_check": "PASSED",
+     "tests/test_item.py::test_no_duplicates": "PASSED",
+     "tests/test_item.py::test_empty_tag_rejected": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.9
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-04-units",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 13,
+    "input_tokens": 61544,
+    "output_tokens": 4539,
+    "cost_usd": 0.003431352,
+    "wall_s": 32.68410233291797,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1997
+   },
+   "grade": {
+    "task_id": "toy-04-units",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_miles": "PASSED",
+     "hidden_tests/test_issue.py::test_fahrenheit_to_celsius": "PASSED",
+     "hidden_tests/test_issue.py::test_round_trip": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_convert.py::test_length": "PASSED",
+     "tests/test_convert.py::test_mass": "PASSED",
+     "tests/test_convert.py::test_celsius_kelvin": "PASSED",
+     "tests/test_convert.py::test_mixed_dimensions_rejected": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.942
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-05-timestamps",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 8,
+    "input_tokens": 19318,
+    "output_tokens": 912,
+    "cost_usd": 0.000923556,
+    "wall_s": 11.525974832940847,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 785
+   },
+   "grade": {
+    "task_id": "toy-05-timestamps",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_parse_afternoon": "PASSED",
+     "hidden_tests/test_issue.py::test_format_afternoon": "PASSED",
+     "hidden_tests/test_issue.py::test_minutes_across_noon": "PASSED",
+     "hidden_tests/test_issue.py::test_midnight_hour": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_ts.py::test_parse_morning": "PASSED",
+     "tests/test_ts.py::test_format_morning": "PASSED",
+     "tests/test_ts.py::test_minutes_between": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.901
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-06-ranking",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 10,
+    "input_tokens": 29864,
+    "output_tokens": 1733,
+    "cost_usd": 0.001530408,
+    "wall_s": 16.946071874932386,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1371
+   },
+   "grade": {
+    "task_id": "toy-06-ranking",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_ties_are_alphabetical": "PASSED",
+     "hidden_tests/test_issue.py::test_top_cuts_inside_tie_alphabetically": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_scores_still_descending": "PASSED",
+     "tests/test_ranking.py::test_distinct_scores": "PASSED",
+     "tests/test_ranking.py::test_shared_rank_skips_positions": "PASSED",
+     "tests/test_ranking.py::test_top_without_ties": "PASSED",
+     "tests/test_ranking.py::test_empty": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.941
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-07-memo",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 10,
+    "input_tokens": 41465,
+    "output_tokens": 3878,
+    "cost_usd": 0.002882934,
+    "wall_s": 27.561354084056802,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 3296
+   },
+   "grade": {
+    "task_id": "toy-07-memo",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_keyword_arguments_are_part_of_the_key": "PASSED",
+     "hidden_tests/test_issue.py::test_same_keywords_still_cached": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_cache.py::test_positional_calls_are_cached": "PASSED",
+     "tests/test_cache.py::test_cache_clear": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 1.024
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-08-config",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 8,
+    "input_tokens": 22181,
+    "output_tokens": 1245,
+    "cost_usd": 0.0011764859999999998,
+    "wall_s": 12.818654791102745,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1289
+   },
+   "grade": {
+    "task_id": "toy-08-config",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_syntax_error_raises_with_line": "PASSED",
+     "hidden_tests/test_issue.py::test_empty_file_is_an_error": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_missing_file_still_defaults": "PASSED",
+     "tests/test_loader.py::test_missing_file_gives_defaults": "PASSED",
+     "tests/test_loader.py::test_values_override_defaults": "PASSED",
+     "tests/test_loader.py::test_wrong_type": "PASSED",
+     "tests/test_loader.py::test_unknown_key": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.918
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-09-textwrap",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 10,
+    "input_tokens": 30843,
+    "output_tokens": 2116,
+    "cost_usd": 0.0017753459999999997,
+    "wall_s": 20.670664542005397,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 758
+   },
+   "grade": {
+    "task_id": "toy-09-textwrap",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_wrap_counts_characters": "PASSED",
+     "hidden_tests/test_issue.py::test_pad_counts_characters": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_ascii_unchanged": "PASSED",
+     "tests/test_wrap.py::test_wrap_ascii": "PASSED",
+     "tests/test_wrap.py::test_long_word_gets_own_line": "PASSED",
+     "tests/test_wrap.py::test_pad_ascii": "PASSED",
+     "tests/test_wrap.py::test_bad_width": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.923
+   },
+   "grade_error": null,
+   "cassette_error": null
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-10-money",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 10,
+    "input_tokens": 46594,
+    "output_tokens": 4463,
+    "cost_usd": 0.0032318280000000004,
+    "wall_s": 28.586236333008856,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 2037
+   },
+   "grade": {
+    "task_id": "toy-10-money",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_halves_round_up": "PASSED",
+     "hidden_tests/test_issue.py::test_negative_halves_round_away_from_zero": "PASSED",
+     "hidden_tests/test_issue.py::test_split_uses_rounded_total": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_cents.py::test_plain_rounding": "PASSED",
+     "tests/test_cents.py::test_split_adds_up": "PASSED",
+     "tests/test_cents.py::test_split_needs_people": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.97
+   },
+   "grade_error": null,
+   "cassette_error": null
+  }
+ ]
+}

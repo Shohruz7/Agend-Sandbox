@@ -336,6 +336,9 @@ def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | No
             "runtime": summary.runtime,
             "isolated": summary.isolated,
             "image": summary.image,
+            # Workspace storage (ADR 0005): replay needs the same one, since directory
+            # listings the model asks for come back in the filesystem's own order.
+            "workspace": os.environ.get("ASBX_WORKSPACE", "volume"),
             "image_id": _sh("docker", "image", "inspect", summary.image, "--format", "{{.Id}}"),
             "price_table_checked": entry.get("checked"),
             "price_note": entry.get("note"),

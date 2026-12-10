@@ -60,5 +60,6 @@ def test_results_file_records_the_run_and_never_overwrites(tmp_path: Path) -> No
     env = doc["environment"]
     assert len(env["git_commit"]) == 40 and isinstance(env["git_dirty"], bool)
     assert env["runtime"] == "runsc" and env["isolated"] is True
+    assert env["workspace"] in ("volume", "tmpfs")
     assert doc["model"] == "fake" and doc["prompt_version"] == "coder-v1"
     assert doc["solved_count"] == 0 and doc["records"] == []
