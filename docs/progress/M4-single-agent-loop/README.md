@@ -14,7 +14,7 @@ Branch `task/M4-single-agent-loop` · task file `docs/tasks/M4.md` · ADR 0008 (
 
 ## What changed (M4c)
 - **Re-checked before spending (2026-12-10):** DeepSeek's pricing page still lists `deepseek-flash` as DeepSeek-V4.1-Flash-1017, at the prices and UTC windows in `config/prices.toml`.
-- **1-task trial** (`toy-01-pagination`): solved; the re-recorded trial cost $0.0017. Its first recording didn't replay: `search` returned matches in a different order each run. Fixed with `rg --sort=path` and `PYTHONHASHSEED=0` in the sandbox env.
+- **1-task trial** (`toy-01-pagination`): solved; the re-recorded trial cost $0.001729635 (its trace, not committed). Its first recording didn't replay: `search` returned matches in a different order each run. Fixed with `rg --sort=path` and `PYTHONHASHSEED=0` in the sandbox env.
 - **Recording run** at `b342994` (clean tree), under runsc with XFS volume workspaces, all calls off-peak, hard cap $1.00:
   - **10/10 solved**, $0.018204585 total by the price table, prompt `coder-v1`; every answer from `deepseek-flash`.
   - Results: `bench/results/toy-coder-deepseek-flash-20261210-b342994.json`. Cassettes: `orchestrator/tests/cassettes/toy/deepseek-flash/` (10 files, 1.6 MB).

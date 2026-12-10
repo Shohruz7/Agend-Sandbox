@@ -9,7 +9,7 @@
 ## From M4c
 - **The model often sends patches in OpenAI's `*** Begin Patch` format.** 16 `apply_patch` calls failed across 9 of the 10 tasks (traces of the recording run); it recovered every time, at the cost of extra turns. Options before experiment prompts are frozen (M6/M8): describe the expected unified-diff format in the tool description, or accept the format. Changing either needs a new prompt/tool version.
 - **10/10 means the toy suite doesn't separate models or pipelines.** It proves the loop works end to end; it says nothing about SWE-bench difficulty. That's M7/M8's job.
-- **Check the computed cost against DeepSeek's billing page once** (task file risk): the price table gives $0.018204585 for the run, plus $0.0014 and $0.0017 for the two trial recordings.
+- **Check the computed cost against DeepSeek's billing page once** (task file risk): the price table gives $0.018204585 for the run, plus $0.001385718 and $0.001729635 for the two trial recordings (from their traces in `.runs/`, not committed).
 - **Cassettes depend on workspace storage** (XFS volume). If CI's storage changes, replay will mismatch and must be re-recorded rather than loosened.
 
 ## From M4b
