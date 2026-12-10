@@ -4,10 +4,17 @@ A task is solved when every fail_to_pass and every pass_to_pass test shows `PASS
 pytest's `-rA` summary. A test that doesn't show up at all (not collected, a collection
 error, the run killed) counts as not passed.
 
-Known limit: a patch could change pytest's behaviour through config or plugins. The test
-command runs with `--noconftest`, every test must be reported PASSED by id, and patches
-touching test config or `hidden_tests/` are flagged in `suspicious_paths`. SWE-bench runs
-use the official grader (M7).
+Hardening, and its limit:
+- The test command lists the graded files (an extra or broken test file the agent left
+  can't abort collection), runs the `pytest` console script with `-o pythonpath=.` (a
+  repo-root `pytest.py` or `sitecustomize.py` isn't on the path when Python starts), and
+  uses `--noconftest` and `--import-mode=importlib`.
+- Only the final short-summary block is read, and an id reported twice counts as not
+  passed (a line printed later by the code under test can't overwrite a real FAILED).
+- Patches touching test config, `hidden_tests/`, import hooks or new top-level modules
+  are flagged in `suspicious_paths`.
+Code the tests import still runs inside pytest's process and could tamper with it; that
+is flagged, not prevented. SWE-bench runs use the official grader (M7).
 """
 
 from __future__ import annotations
@@ -23,8 +30,13 @@ from agentsandbox.toy.workspace import WORKSPACE_ENV, apply_patch, setup_repo
 
 _STATUS = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)", re.MULTILINE)
 _SUSPICIOUS = re.compile(
-    r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml)$|^hidden_tests/"
+    r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|pytest\.py"
+    r"|sitecustomize\.py|usercustomize\.py|[^/]+\.pth)$"
+    r"|(^|/)_?pytest/|^hidden_tests/"
+    r"|^[^/]+\.py$"  # a new or changed top-level module: shadows imports from the cwd
 )
+_SUMMARY = "short test summary info"
+CONFLICT = "CONFLICT"
 _PATHS = re.compile(r"^diff --git a/(\S+) b/(\S+)$", re.MULTILINE)
 _OUTPUT_BYTES = 1024 * 1024
 
@@ -59,7 +71,15 @@ def patch_paths(patch: str) -> set[str]:
 
 
 def parse_statuses(output: str) -> dict[str, str]:
-    return {m.group(2): m.group(1) for m in _STATUS.finditer(output)}
+    """Statuses from the last short-summary block; an id seen twice there is CONFLICT."""
+    start = output.rfind(_SUMMARY)
+    if start < 0:
+        return {}
+    out: dict[str, str] = {}
+    for m in _STATUS.finditer(output, start):
+        status, test_id = m.group(1), m.group(2)
+        out[test_id] = CONFLICT if test_id in out else status
+    return out
 
 
 async def grade(

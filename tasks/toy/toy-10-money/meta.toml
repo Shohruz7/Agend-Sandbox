@@ -1,6 +1,6 @@
 id = "toy-10-money"
 kind = "numeric"
-test_cmd = "python -m pytest -q -rA -p no:cacheprovider --noconftest hidden_tests tests"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_cents.py"
 timeout_s = 120
 fail_to_pass = [
   "hidden_tests/test_issue.py::test_halves_round_up",

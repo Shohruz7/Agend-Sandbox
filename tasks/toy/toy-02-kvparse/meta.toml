@@ -1,6 +1,6 @@
 id = "toy-02-kvparse"
 kind = "wrong-api-use"
-test_cmd = "python -m pytest -q -rA -p no:cacheprovider --noconftest hidden_tests tests"
+test_cmd = "pytest -q -rA -p no:cacheprovider --noconftest --import-mode=importlib -o pythonpath=. hidden_tests/test_issue.py tests/test_parser.py"
 timeout_s = 120
 fail_to_pass = [
   "hidden_tests/test_issue.py::test_value_with_equals_is_kept",
