@@ -7,7 +7,7 @@ from typing import Any
 
 import pytest
 
-from agentsandbox.client import ExecResult, NotFound
+from agentsandbox.client import BackendError, ExecResult, NotFound
 from agentsandbox.models.types import ToolCall
 from agentsandbox.tools import ALL_TOOLS, READ_ONLY_TOOLS, SandboxFailure, ToolBox
 from agentsandbox.tools.schema import SCHEMAS, validate
@@ -117,6 +117,35 @@ def test_missing_sandbox_is_a_sandbox_failure() -> None:
     client = FakeClient(execs=[NotFound("sandbox sb not found")])
     with pytest.raises(SandboxFailure, match="gone"):
         run(box(client).call(call("read_file", {"path": "nope.py"})))
+
+
+def test_an_unreadable_file_is_a_tool_error_when_the_sandbox_is_alive() -> None:
+    class Unreadable(FakeClient):
+        async def read_file(self, sid: str, path: str) -> bytes:
+            self.calls.append(("read", path))
+            raise BackendError("cannot read file: permission denied")
+
+    client = Unreadable()
+    r = run(box(client).call(call("read_file", {"path": "locked.py"})))
+    assert r.is_error and "permission denied" in r.content
+    assert client.calls == [("read", "locked.py"), ("exec", ["true"])]
+
+
+def test_a_backend_error_with_the_sandbox_gone_is_a_sandbox_failure() -> None:
+    client = FakeClient(execs=[BackendError("boom"), NotFound("sandbox sb not found")])
+    with pytest.raises(SandboxFailure, match="gone"):
+        run(box(client).call(call("run", {"command": "ls"})))
+
+
+def test_unencodable_arguments_are_a_tool_error() -> None:
+    client = FakeClient()
+    r = run(box(client).call(call("write_file", {"path": "a.py", "content": "\ud83d"})))
+    assert r.is_error and "UTF-8" in r.content and client.calls == []
+
+
+def test_error_results_are_truncated_too() -> None:
+    r = run(box(FakeClient(), budget_chars=100).call(call("x" * 5000, {})))
+    assert r.is_error and r.truncated and len(r.content) < 200
 
 
 def test_read_file_numbers_lines_and_honours_ranges() -> None:

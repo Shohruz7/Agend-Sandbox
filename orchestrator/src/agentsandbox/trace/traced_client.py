@@ -1,12 +1,14 @@
 """A sandboxd client that traces every operation it performs.
 
-It shares the wrapped client's HTTP connection and overrides the operations, so
-`sandbox()` and its lease heartbeat (inherited) are traced too: no sandbox operation can
-bypass the trace.
+It shares the wrapped client's state (its HTTP connection is created once and never
+replaced) and overrides every public operation, so `sandbox()` and its lease heartbeat
+(inherited) are traced too. A test checks that each public async method of the client is
+overridden here, so a new one can't be added untraced.
 """
 
 from __future__ import annotations
 
+import asyncio
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from typing import Any, TypeVar
@@ -14,10 +16,12 @@ from typing import Any, TypeVar
 from agentsandbox.client import (
     AsyncSandboxdClient,
     ExecResult,
+    Health,
     Lease,
     Limits,
     SandboxdError,
     SandboxInfo,
+    Snapshot,
 )
 from agentsandbox.trace.writer import TraceWriter, clip
 
@@ -44,14 +48,16 @@ class TracedClient(AsyncSandboxdClient):
         t0 = time.monotonic()
         try:
             result = await fn()
-        except SandboxdError as e:
+        except (SandboxdError, asyncio.CancelledError) as e:
+            # Cancelled: the task's wall-time limit cut the call off mid-flight.
+            error = str(e)[:500] if isinstance(e, SandboxdError) else "cancelled"
             self._trace.emit(
                 "sandbox_op",
                 op=op,
                 sandbox_id=sandbox_id,
                 ok=False,
                 latency_s=round(time.monotonic() - t0, 4),
-                error=str(e)[:500],
+                error=error,
                 **detail,
             )
             raise
@@ -163,4 +169,35 @@ class TracedClient(AsyncSandboxdClient):
     async def destroy(self, sandbox_id: str) -> None:
         await self._op(
             "destroy", sandbox_id, lambda: super(TracedClient, self).destroy(sandbox_id), {}
+        )
+
+    async def snapshot(self, sandbox_id: str, *, http_timeout_s: float | None = None) -> Snapshot:
+        return await self._op(
+            "snapshot",
+            sandbox_id,
+            lambda: super(TracedClient, self).snapshot(sandbox_id, http_timeout_s=http_timeout_s),
+            {},
+            lambda snap: {"snapshot_id": snap.snapshot_id},
+        )
+
+    async def delete_snapshot(self, snapshot_id: str) -> None:
+        await self._op(
+            "delete_snapshot",
+            None,
+            lambda: super(TracedClient, self).delete_snapshot(snapshot_id),
+            {"snapshot_id": snapshot_id},
+        )
+
+    async def health(self) -> Health:
+        return await self._op(
+            "health",
+            None,
+            lambda: super(TracedClient, self).health(),
+            {},
+            lambda h: {"runtime": h.runtime},
+        )
+
+    async def pool_stats(self) -> dict[str, Any]:
+        return await self._op(
+            "pool_stats", None, lambda: super(TracedClient, self).pool_stats(), {}
         )

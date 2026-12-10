@@ -54,6 +54,7 @@ EVENTS: Mapping[str, Mapping[str, tuple[type, ...]]] = {
         "result_chars": (int,),
         "truncated": (bool,),
         "is_error": (bool,),
+        "error_text": _OPT_STR,
         "latency_s": _NUM,
     },
     "sandbox_op": {
@@ -79,6 +80,8 @@ EVENTS: Mapping[str, Mapping[str, tuple[type, ...]]] = {
         "output_tokens": (int,),
         "cost_usd": _NUM,
         "wall_s": _NUM,
+        "error": _OPT_STR,
+        "cleanup_error": _OPT_STR,
     },
 }
 

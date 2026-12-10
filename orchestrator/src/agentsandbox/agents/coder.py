@@ -31,6 +31,7 @@ from agentsandbox.models.types import (
     Params,
     Response,
     SystemMessage,
+    ToolCall,
     ToolResultMessage,
     UserMessage,
 )
@@ -44,6 +45,7 @@ NUDGE = (
     "if your fix is complete."
 )
 _AFTER_SUBMIT = "not run: submit was already called in this turn"
+_CANCELLED = "cancelled: the task's wall-time limit was reached"
 
 
 @dataclass(frozen=True)
@@ -84,6 +86,9 @@ class CoderResult:
     prompt_version: str
     models_returned: tuple[str, ...]
     error: str | None
+    # Destroying the sandbox failed after the loop had finished and the patch was
+    # captured: the outcome stands, the failure is recorded here.
+    cleanup_error: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -164,16 +169,27 @@ class Coder:
             if remaining <= 0:
                 return stop("time")
             turn = res.turns + 1
+            t0 = self._clock()
             try:
                 async with asyncio.timeout(remaining):
                     resp = await self.model.complete(messages, specs, self.params)
             except TimeoutError:
+                # The call in flight may still be billed; its usage is unknown.
+                res.turns = turn
+                self._trace_failed_call(trace, turn, _CANCELLED, (), 0.0, self._clock() - t0)
                 return stop("time")
             except ModelError as e:
                 spent = sum(a.cost_usd for a in e.attempts)
                 res.cost_usd += spent
                 res.turns = turn
-                self._trace_failed_call(trace, turn, e, spent)
+                self._trace_failed_call(
+                    trace,
+                    turn,
+                    f"{type(e).__name__}: {str(e)[:500]}",
+                    e.attempts,
+                    spent,
+                    sum(a.latency_s for a in e.attempts),
+                )
                 res.ended_by, res.error = "error", f"model: {e}"
                 return res
             res.turns = turn
@@ -217,23 +233,19 @@ class Coder:
                         async with asyncio.timeout(remaining):
                             result = await tools.call(call)
                     except TimeoutError:
+                        self._trace_tool(
+                            trace,
+                            turn,
+                            call,
+                            ToolResult(_CANCELLED, is_error=True),
+                            self._clock() - t0,
+                        )
                         return stop("time")
                     except SandboxFailure as e:
                         res.ended_by, res.error = "error", f"sandbox: {e}"
                         return res
                     latency = self._clock() - t0
-                trace.emit(
-                    "tool_call",
-                    turn=turn,
-                    call_id=call.id,
-                    tool=call.name,
-                    arguments=clip(call.arguments) if call.arguments is not None else None,
-                    raw_arguments=None if call.arguments is not None else clip(call.raw_arguments),
-                    result_chars=len(result.content),
-                    truncated=result.truncated,
-                    is_error=result.is_error,
-                    latency_s=round(latency, 4),
-                )
+                self._trace_tool(trace, turn, call, result, latency)
                 messages.append(
                     ToolResultMessage(
                         call.id, tool_result(call.name, result.content), result.is_error
@@ -267,6 +279,8 @@ class Coder:
         )
         loop = LoopResult(ended_by="error")
         patch_text, patch_cut = "", False
+        captured = False
+        cleanup_error: str | None = None
         try:
             async with traced.sandbox(image, labels={"role": "coder", "task": task.task_id}) as sb:
                 try:
@@ -276,11 +290,14 @@ class Coder:
                     loop = await self.run_loop(task, ToolBox(traced, sb.id), trace)
                     patch = await capture_patch(traced, sb.id, base)
                     patch_text, patch_cut = patch.text, patch.truncated
+                    captured = True
                 finally:
                     if hooks.before_destroy:
                         await hooks.before_destroy(traced, sb.id)
         except (SandboxdError, WorkspaceError) as e:
-            if loop.error is None:
+            if captured and loop.error is None:
+                cleanup_error = f"destroy: {e}"
+            elif loop.error is None:
                 loop.ended_by, loop.error = "error", f"sandbox: {e}"
         result = CoderResult(
             task_id=task.task_id,
@@ -296,6 +313,7 @@ class Coder:
             prompt_version=self.prompt.version,
             models_returned=tuple(loop.models_returned),
             error=loop.error,
+            cleanup_error=cleanup_error,
         )
         trace.emit(
             "task_end",
@@ -309,8 +327,27 @@ class Coder:
             cost_usd=result.cost_usd,
             wall_s=round(result.wall_s, 3),
             error=result.error,
+            cleanup_error=cleanup_error,
         )
         return result
+
+    def _trace_tool(
+        self, trace: TraceWriter, turn: int, call: ToolCall, result: ToolResult, latency: float
+    ) -> None:
+        trace.emit(
+            "tool_call",
+            turn=turn,
+            call_id=call.id,
+            tool=call.name,
+            arguments=clip(call.arguments) if call.arguments is not None else None,
+            raw_arguments=None if call.arguments is not None else clip(call.raw_arguments),
+            result_chars=len(result.content),
+            truncated=result.truncated,
+            is_error=result.is_error,
+            # Error text (git apply, a missing file, ...) is short and worth keeping.
+            error_text=result.content[:300] if result.is_error else None,
+            latency_s=round(latency, 4),
+        )
 
     def _trace_call(self, trace: TraceWriter, turn: int, r: Response) -> None:
         trace.emit(
@@ -333,7 +370,13 @@ class Coder:
         )
 
     def _trace_failed_call(
-        self, trace: TraceWriter, turn: int, e: ModelError, spent: float
+        self,
+        trace: TraceWriter,
+        turn: int,
+        error: str,
+        attempts: tuple[Attempt, ...],
+        spent: float,
+        latency: float,
     ) -> None:
         trace.emit(
             "model_call",
@@ -347,11 +390,11 @@ class Coder:
             reasoning_tokens=0,
             cost_usd=spent,
             price_window=None,
-            latency_s=round(sum(a.latency_s for a in e.attempts), 4),
+            latency_s=round(latency, 4),
             stop_reason=None,
-            attempts=_attempts_json(e.attempts),
+            attempts=_attempts_json(attempts),
             tool_calls=[],
-            error=f"{type(e).__name__}: {str(e)[:500]}",
+            error=error,
         )
 
 

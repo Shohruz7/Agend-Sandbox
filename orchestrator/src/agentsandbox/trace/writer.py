@@ -56,7 +56,8 @@ class TraceWriter:
         problems = validate_line(line)
         if problems:
             raise TraceSchemaError(f"invalid {event} trace line: {'; '.join(problems)}")
-        text = _KEY_LIKE.sub("sk-<redacted>", json.dumps(line, ensure_ascii=False))
+        # ASCII-escaped: a lone surrogate from a model can't be written as UTF-8.
+        text = _KEY_LIKE.sub("sk-<redacted>", json.dumps(line, ensure_ascii=True))
         line = json.loads(text)
         self.lines.append(line)
         if self._file is not None:

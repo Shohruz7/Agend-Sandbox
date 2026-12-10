@@ -25,6 +25,7 @@ def tool_call_fields(**over: Any) -> dict[str, Any]:
         "result_chars": 3,
         "truncated": False,
         "is_error": False,
+        "error_text": None,
         "latency_s": 0.1,
         **over,
     }
@@ -139,3 +140,86 @@ def test_every_operation_is_traced_including_sandbox_and_errors() -> None:
     assert write["bytes"] == 8 and read["bytes"] == 3
     assert failed["error"] == "not_found: no sandbox"
     assert all(validate_line(x) == [] for x in w.lines)
+
+
+def test_every_public_client_operation_is_traced() -> None:
+    """A method added to the client later must be traced too, or this fails."""
+    import inspect
+
+    untraced_by_design = {"aclose", "sandbox"}  # aclose is a no-op; sandbox uses the ops
+    public = {
+        n
+        for n, f in inspect.getmembers(AsyncSandboxdClient, inspect.isfunction)
+        if not n.startswith("_")
+        and (inspect.iscoroutinefunction(f) or inspect.isasyncgenfunction(f))
+    }
+    missing = {n for n in public - untraced_by_design if n not in TracedClient.__dict__}
+    assert missing == set()
+    assert "sandbox" in {n for n, _ in inspect.getmembers(AsyncSandboxdClient)}
+
+
+def test_snapshot_health_and_pool_are_traced_and_share_the_connection() -> None:
+    def mock(request: httpx.Request) -> httpx.Response:
+        p = request.url.path
+        if p.endswith("/snapshot"):
+            return httpx.Response(201, json={"snapshot_id": "s1", "size_bytes": 1, "tar_bytes": 2})
+        if p == "/health":
+            return httpx.Response(
+                200,
+                json={
+                    "status": "ok",
+                    "version": "x",
+                    "runtime": "runsc",
+                    "isolated": True,
+                    "docker": "x",
+                    "runtime_available": True,
+                },
+            )
+        if p == "/v1/pool":
+            return httpx.Response(200, json={"pools": []})
+        return httpx.Response(204)
+
+    w = TraceWriter(None, "r", "t")
+
+    async def go() -> None:
+        inner = AsyncSandboxdClient(base_url="http://sandboxd", transport=httpx.MockTransport(mock))
+        c = TracedClient(inner, w)
+        assert c._http is inner._http
+        await c.snapshot("sb1")
+        await c.delete_snapshot("s1")
+        await c.health()
+        await c.pool_stats()
+        await inner.aclose()
+
+    asyncio.run(go())
+    assert [x["op"] for x in w.lines] == ["snapshot", "delete_snapshot", "health", "pool_stats"]
+    assert w.lines[0]["snapshot_id"] == "s1" and w.lines[2]["runtime"] == "runsc"
+    assert all(validate_line(x) == [] for x in w.lines)
+
+
+def test_a_cancelled_operation_is_traced() -> None:
+    async def slow(request: httpx.Request) -> httpx.Response:
+        await asyncio.sleep(5)
+        return httpx.Response(204)
+
+    w = TraceWriter(None, "r", "t")
+
+    async def go() -> None:
+        inner = AsyncSandboxdClient(base_url="http://sandboxd", transport=httpx.MockTransport(slow))
+        c = TracedClient(inner, w)
+        with pytest.raises(TimeoutError):
+            async with asyncio.timeout(0.05):
+                await c.exec("sb1", ["sleep", "9"])
+        await inner.aclose()
+
+    asyncio.run(go())
+    (line,) = w.lines
+    assert line["op"] == "exec" and line["ok"] is False and line["error"] == "cancelled"
+
+
+def test_lone_surrogates_are_written_escaped(tmp_path: Path) -> None:
+    path = tmp_path / "t.jsonl"
+    with TraceWriter(path, "r", "t") as w:
+        w.emit("tool_call", **tool_call_fields(arguments={"content": "\ud83d"}))
+    assert "\\ud83d" in path.read_text()
+    assert validate_line(json.loads(path.read_text())) == []

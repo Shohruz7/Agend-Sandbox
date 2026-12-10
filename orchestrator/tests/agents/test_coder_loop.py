@@ -7,15 +7,18 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 
 from agentsandbox.agents.coder import NUDGE, Coder, CoderLimits, LoopResult, _outcome
 from agentsandbox.agents.prompt import PromptVersionError, load_prompt
 from agentsandbox.agents.wrap import issue_message, tool_result, wrap
+from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.models.errors import ModelUnavailableError
 from agentsandbox.models.fake import FakeModel, FakeStep, FakeToolCall
 from agentsandbox.models.prices import PriceTable
 from agentsandbox.models.types import (
+    AssistantMessage,
     Attempt,
     Message,
     Params,
@@ -257,3 +260,92 @@ def test_prompt_text_cannot_change_without_a_new_version(tmp_path: Path) -> None
     (tmp_path / "coder.md").write_text("version: coder-v9\n---\nhi\n")
     with pytest.raises(PromptVersionError, match="not in VERSIONS"):
         load_prompt("coder", tmp_path)
+
+
+def test_a_model_call_cut_off_by_the_time_limit_is_traced() -> None:
+    class Slow:
+        name = "slow"
+
+        async def complete(self, *a: Any) -> Response:
+            await asyncio.sleep(5)
+            raise AssertionError("unreachable")
+
+    trace = TraceWriter(None, "r", "t")
+    coder = Coder(Slow(), limits=CoderLimits(max_wall_s=0.05))  # type: ignore[arg-type]
+    res = asyncio.run(coder.run_loop(TASK, FakeTools(), trace))
+    assert (res.limit, res.turns) == ("time", 1)
+    (call,) = events(trace, "model_call")
+    assert call["error"].startswith("cancelled") and validate_line(call) == []
+
+
+def test_a_tool_call_cut_off_by_the_time_limit_is_traced() -> None:
+    res, trace, *_ = loop([step(("run", {"command": "x"}))], FakeTools(slow=5), max_wall_s=0.2)
+    assert res.limit == "time"
+    (call,) = events(trace, "tool_call")
+    assert call["is_error"] and call["error_text"].startswith("cancelled")
+
+
+def test_two_tool_calls_in_one_turn_both_answer_in_order() -> None:
+    script = [
+        FakeStep(
+            tool_calls=(FakeToolCall("list_dir", {}), FakeToolCall("read_file", {"path": "x"}))
+        ),
+        step(("submit", {})),
+    ]
+    _, _, model, _ = loop(script)
+    asked = model.requests[1][-3]
+    answers = model.requests[1][-2:]
+    assert isinstance(asked, AssistantMessage)
+    assert all(isinstance(m, ToolResultMessage) for m in answers)
+    assert [m.tool_call_id for m in answers] == [c.id for c in asked.tool_calls]  # type: ignore[union-attr]
+    assert '<tool_result tool="read_file">' in answers[1].content  # type: ignore[union-attr]
+
+
+def test_error_results_keep_their_text_in_the_trace() -> None:
+    script = [FakeStep(tool_calls=(FakeToolCall("rm_rf"),), allow_unknown_tool=True)]
+    _, trace, *_ = loop([*script, step(("submit", {}))])
+    assert events(trace, "tool_call")[0]["error_text"] == "unknown tool 'rm_rf'"
+    assert events(trace, "tool_call")[1]["error_text"] is None
+
+
+def test_a_failed_destroy_after_a_good_run_keeps_the_outcome() -> None:
+    def mock(request: httpx.Request) -> httpx.Response:
+        path, method = request.url.path, request.method
+        if method == "POST" and path == "/v1/sandboxes":
+            return httpx.Response(
+                201, json={"id": "sb1", "source": "cold", "start_ms": 1, "runtime": "runsc"}
+            )
+        if path.endswith("/exec"):
+            out = "diff --git a/x b/x\n"  # setup's rev-parse and the patch capture alike
+            return httpx.Response(
+                200,
+                json={
+                    "exit_code": 0,
+                    "stdout": out,
+                    "stderr": "",
+                    "truncated": False,
+                    "duration_ms": 1,
+                    "killed": None,
+                },
+            )
+        if path.endswith("/lease"):
+            return httpx.Response(200, json={"id": "sb1", "ttl_s": 60, "expires_at": 1})
+        if method == "DELETE":
+            return httpx.Response(500, json={"code": "backend_error", "message": "docker down"})
+        return httpx.Response(204)
+
+    async def go() -> Any:
+        client = AsyncSandboxdClient(
+            base_url="http://sandboxd", transport=httpx.MockTransport(mock)
+        )
+        trace = TraceWriter(None, "r", "toy-x")
+        model = FakeModel([step(("submit", {}))])
+        res = await Coder(model).solve(client, "img", TASK, trace)
+        await client.aclose()
+        return res, trace
+
+    res, trace = asyncio.run(go())
+    assert res.outcome == "submitted" and res.error is None
+    assert res.cleanup_error and "docker down" in res.cleanup_error
+    end = trace.lines[-1]
+    assert end["event"] == "task_end" and end["cleanup_error"] == res.cleanup_error

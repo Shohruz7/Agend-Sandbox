@@ -11,6 +11,7 @@ offers a write tool and refuses one without touching the sandbox.
 
 from __future__ import annotations
 
+import json
 import posixpath
 from collections.abc import Mapping
 from dataclasses import dataclass
@@ -18,6 +19,7 @@ from typing import Any, Protocol
 
 from agentsandbox.client import (
     AsyncSandboxdClient,
+    BackendError,
     ExecResult,
     InvalidPath,
     InvalidRequest,
@@ -97,28 +99,39 @@ class ToolBox:
         ]
 
     async def call(self, call: ToolCall) -> ToolResult:
+        result = await self._dispatch(call)
+        # Every result, errors included, fits the budget: errors can embed git or rg
+        # output, or the model's own (arbitrarily long) tool name.
+        text, cut = truncate(result.content, self._budget)
+        return ToolResult(text, result.is_error, cut, result.submitted)
+
+    async def _dispatch(self, call: ToolCall) -> ToolResult:
         if call.name not in ALL_TOOLS:
             return _error(f"unknown tool {call.name!r}; available: {', '.join(self._names())}")
         if call.name not in self._allowed:
             return _error(f"tool {call.name!r} is not available to this agent (read-only)")
         if call.arguments is None:
             return _error(call.error or "arguments are not valid JSON")
+        if not _encodable(call.arguments):
+            # Valid JSON can hold a lone surrogate ("\ud83d"), which can't be sent on.
+            return _error(f"{call.name}: arguments contain text that isn't valid UTF-8")
         problem = validate(call.arguments, SCHEMAS[call.name][1])
         if problem:
             return _error(f"{call.name}: {problem}")
         try:
-            result = await getattr(self, f"_{call.name}")(call.arguments)
+            result: ToolResult = await getattr(self, f"_{call.name}")(call.arguments)
         except ToolError as e:
             return _error(str(e))
         except (InvalidPath, InvalidRequest, LimitExceeded) as e:
             return _error(e.message)
-        except NotFound as e:
+        except (NotFound, BackendError) as e:
+            # The files API reports a missing file and a missing sandbox alike, and an
+            # unreadable or unwritable file (the agent's own chmod) as a backend error.
             await self._alive()  # raises SandboxFailure if it's the sandbox that's gone
             return _error(e.message)
         except SandboxdError as e:
             raise SandboxFailure(f"{call.name}: {e}") from e
-        text, cut = truncate(result.content, self._budget)
-        return ToolResult(text, result.is_error, cut, result.submitted)
+        return result
 
     def _names(self) -> list[str]:
         return [n for n in ALL_TOOLS if n in self._allowed]
@@ -237,6 +250,14 @@ class ToolBox:
 
     async def _submit(self, a: Mapping[str, Any]) -> ToolResult:
         return ToolResult("submitted", submitted=True)
+
+
+def _encodable(value: Any) -> bool:
+    try:
+        json.dumps(value, ensure_ascii=False).encode()
+    except UnicodeEncodeError:
+        return False
+    return True
 
 
 def _error(message: str) -> ToolResult:
