@@ -86,8 +86,9 @@ images:
 eval:
 	@echo "make eval: available from M7"; exit 1
 
+# ARGS go to the script, e.g. make bench NAME=sandbox_start RUNTIME=runsc ARGS='--pool --concurrency 16'
 bench:
-	cd bench && uv run python $(NAME).py
+	cd bench && uv run python $(NAME).py $(ARGS)
 
 bench-up:
 	cd infra && npx cdk deploy BenchStack
