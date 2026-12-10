@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M3: Warm pool, snapshots, leases](tasks/M3.md) (approved 2026-12-09), on branch `task/M3-pool-snapshots-leases`. M3a (leases, reaper, reconciliation, capacity), M3b (warm pool) and M3c (workspace volumes, snapshots) are built; the E3 start-latency runs are left. Details: [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md).
+**Current task:** [M3: Warm pool, snapshots, leases](tasks/M3.md) (approved 2026-12-09), on branch `task/M3-pool-snapshots-leases`. M3a (leases, reaper, reconciliation, capacity), M3b (warm pool) and M3c (workspace volumes, snapshots) are built; E3 start-latency dev numbers are in `docs/benchmarks.md`. PR #3 (draft), CI green. Details: [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -12,9 +12,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 
 ## Next
-1. PR for M3 (CI must pass the new XFS step on GitHub runners)
-2. E3 start-latency runs (ask first: long-running), then the E3 rows in `docs/benchmarks.md`
-3. `/wrap` M3, then `/task M4`
+1. `/wrap` M3, then merge PR #3
+2. `/task M4`
 
 ## Decisions log
 | Date | Decision | ADR |

@@ -1,8 +1,8 @@
 # M3: Warm pool, snapshots, leases
 
-**Status:** built; E3 result rows wait for the full benchmark runs.
+**Status:** built; E3 start-latency dev numbers measured (`docs/benchmarks.md`, E3).
 - **M3a** (leases, reaper, reconciliation, capacity): done; reviewer findings fixed.
-- **M3b** (warm pool, E3 start latency): done; reviewer findings fixed. The E3 rows wait for the full benchmark runs.
+- **M3b** (warm pool, E3 start latency): done; reviewer findings fixed. E3 rows measured 2026-12-10 at `768040b`.
 - **M3c** (workspace volumes, snapshots): built.
 
 Branch `task/M3-pool-snapshots-leases` · task file `docs/tasks/M3.md` · ADRs 0005, 0011 (M3 amendment), 0002 (M3a and M3b amendments)

@@ -8,7 +8,8 @@
 - **Pool images match by exact string, and idle entries never expire:** after a `docker pull` of the same tag, a pool keeps serving the old image until its entries are claimed or the daemon restarts. A max idle age is a possible later addition.
 - **Refills in flight hold capacity** and aren't evictable; on a full host a real request can get `capacity` while a refill is being created.
 - **Pool claims are FIFO** (oldest idle entry first). No health check beyond the unpause: an entry whose keeper died while paused fails on its first exec, like any dead sandbox.
-- **E3 rows** for M3 need the full benchmark runs (1,000 creates × concurrency 1 and 16 × cold runc, cold runsc, pool runsc). Dev-machine numbers only; the bench host is M10.
+- **E3 start latency** is measured on dev machines only (two different VMs, so runc and gVisor rows aren't comparable). The bench host (M10) runs both runtimes on one machine.
+- **Warm-pool refill can't keep up with a back-to-back closed loop:** hit rate 0.667 at concurrency 1 (target 1, max 2) and 0.78 at 16 on the 4-CPU VM. Worth measuring with think time between creates, and sizing `max` from it, on the bench host.
 
 ## Known limits (M3c)
 - **Snapshots need GNU tar** in the image (`--sort`, pax options). Debian, Ubuntu and the SWE-bench images have it; busybox images don't, and their snapshots fail with `backend_error`.

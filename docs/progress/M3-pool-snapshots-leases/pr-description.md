@@ -8,7 +8,7 @@ sandboxd now owns the whole life of a sandbox:
 - **Workspace volumes:** each workspace is its own XFS-quota volume (on disk, exec allowed, hard size cap).
 - **Snapshots:** a workspace can be stored as a content-addressed snapshot and restored into a new sandbox.
 
-The E3 start-latency result rows are not in this PR yet: they need the full benchmark runs.
+E3 start latency (dev machines, `docs/benchmarks.md`): warm-pool gVisor p50 10.9 ms against 135.0 ms cold gVisor at concurrency 1, on the same Lima VM. Pool hits alone: p50 9.7 ms. Hit rate 0.667, limited by refill under a back-to-back loop.
 
 ## Changes
 - **ADRs:**
@@ -74,7 +74,7 @@ The E3 start-latency result rows are not in this PR yet: they need the full benc
 - [x] A hostile archive (`..`, absolute paths, symlinks out) can't write outside the workspace
 - [x] Escape suite 12/12 under both runtimes, pooled sandboxes included; every new test asserts no leaks
 - [x] Python client covers the new endpoints; the heartbeat keeps a sandbox past its TTL
-- [ ] E3 start-latency results committed and cited (the full runs are long and need approval first)
+- [x] E3 start-latency results committed and cited (six files, `bench/results/sandbox-start-*-20261210-768040b.json`)
 - [x] ADR 0005 accepted; ADRs 0011 and 0002 amended
 - [x] `make lint` and `make test` pass in CI
 
