@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M3 is wrapped (PR #3, CI green); next is `/task M4` once it merges.
+**Current task:** M4 single-agent loop ([docs/tasks/M4.md](tasks/M4.md)), approved 2026-12-09. Branch `task/M4-single-agent-loop`.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -13,8 +13,9 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 
 ## Next
-1. Review and merge PR #3 (M3)
-2. `/task M4`
+1. `/milestone M4` → M4a: model layer (protocol, price table, DeepSeek adapter on a mock transport, fake model, cassettes); free
+2. M4b: tools, coder, toy suite, traces, `make e2e`; free
+3. M4c: the paid toy recording run (1-task trial and your OK first)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -34,10 +35,10 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-09 | Warm pools: paused entries in the live table, claimed on an exact (image, limits) match; refill within capacity, never evicting; gVisor destroy thaws first | [0002](adr/0002-sandboxd-api.md) M3b amendment |
 | 2026-12-09 | Workspace volumes as built (no `nodev` on the XFS mount, helper-made `w/` subpath); snapshots in deterministic pax, hash re-checked on restore; memory check passed | [0005](adr/0005-workspace-storage-and-snapshots.md) M3c amendment, [0002](adr/0002-sandboxd-api.md) M3c amendment |
 | 2026-12-10 | E3 start latency stays dev-only (runc and gVisor on different VMs); the resume number waits for the bench host | [benchmarks](benchmarks.md) E3 |
+| 2026-12-09 | Models: one httpx `OpenAICompatible` adapter; DeepSeek `deepseek-flash` (thinking on) for the toy recording and M8, with `deepseek-v4-pro` or a local vLLM model (Qwen, Kimi, GLM) as fallbacks; cassettes are ordered per task, each step checked against a normalised request; time-of-day price table, holidays counted as peak | [0008](adr/0008-model-abstraction-and-testing.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
-- Which model for experiments? (Pick before M8; it goes in the README and the resume conversation.)
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
