@@ -1,4 +1,6 @@
-"""The toy image works inside a real sandbox: uid 1000, read-only root, no network."""
+"""The toy image's tools (git, ripgrep, pytest) work inside a real sandbox, as uid 1000
+with HOME=/tmp. The read-only root and the missing network are sandboxd's, tested in its
+own suites (sandboxd/tests, the escape suite)."""
 
 from __future__ import annotations
 

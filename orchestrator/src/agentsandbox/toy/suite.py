@@ -47,6 +47,10 @@ def _files(root: Path, prefix: str = "") -> dict[str, bytes]:
     out: dict[str, bytes] = {}
     for p in sorted(root.rglob("*")):
         rel = p.relative_to(root)
+        if p.is_symlink():
+            # A link could point at hidden_tests/ or gold.diff and carry it into the
+            # agent's view: task files must be plain files.
+            raise ToyTaskError(f"{p}: symlinks are not allowed in a task")
         if p.is_file() and not _SKIP_PARTS & set(rel.parts) and p.suffix != ".pyc":
             out[prefix + rel.as_posix()] = p.read_bytes()
     return out

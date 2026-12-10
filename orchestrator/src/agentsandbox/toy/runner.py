@@ -8,6 +8,7 @@ kept apart so the coder's trace never contains anything from the hidden tests.
 from __future__ import annotations
 
 import json
+import logging
 import os
 import uuid
 from collections.abc import Sequence
@@ -36,6 +37,7 @@ from agentsandbox.trace import TracedClient, TraceWriter
 CassetteMode = Literal["off", "record", "replay"]
 REAL_MODELS: dict[str, ProviderConfig] = {c.model: c for c in (DEEPSEEK_FLASH, DEEPSEEK_V4_PRO)}
 MODELS = ("fake", *REAL_MODELS)
+log = logging.getLogger(__name__)
 CASSETTE_ROOT = Path(__file__).resolve().parents[3] / "tests" / "cassettes" / "toy"
 
 
@@ -75,6 +77,8 @@ class RunSummary:
     records: list[TaskRecord] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)  # not started: the run's USD cap
     max_usd: float | None = None
+    runtime: str = "unknown"  # from sandboxd's health: runsc, or runc (not isolated)
+    isolated: bool | None = None
 
     @property
     def solved(self) -> list[str]:
@@ -91,6 +95,8 @@ class RunSummary:
             "cassette": self.cassette,
             "prompt_version": self.prompt_version,
             "image": self.image,
+            "runtime": self.runtime,
+            "isolated": self.isolated,
             "trace_dir": self.trace_dir,
             "max_usd": self.max_usd,
             "solved": self.solved,
@@ -112,12 +118,13 @@ class RunSummary:
         rows += [f"{t:22} skipped (USD cap)" for t in self.skipped]
         rows.append(
             f"solved {len(self.solved)}/{len(self.records) + len(self.skipped)}; "
-            f"cost ${self.cost_usd:.4f}; traces in {self.trace_dir}"
+            f"cost ${self.cost_usd:.4f}; runtime {self.runtime}"
+            f"{'' if self.isolated else ' (NOT ISOLATED)'}; traces in {self.trace_dir}"
         )
         return "\n".join(rows)
 
 
-def check_model_setup(model: str, cassette: CassetteMode) -> None:
+def check_model_setup(model: str, cassette: CassetteMode, max_usd: float | None) -> None:
     if model not in MODELS:
         raise RunError(f"unknown model {model!r}; choose from {', '.join(MODELS)}")
     if model == "fake":
@@ -125,6 +132,8 @@ def check_model_setup(model: str, cassette: CassetteMode) -> None:
             raise RunError("the fake model needs no cassette; use --cassette off")
         return
     if cassette != "replay":
+        if max_usd is None or max_usd <= 0:
+            raise RunError("a paid run needs a hard cap: pass --max-usd")
         var = REAL_MODELS[model].api_key_env
         if not os.environ.get(var):  # presence only; the value is never read here
             raise RunError(f"{var} is not set; a real run needs it (replay doesn't)")
@@ -163,7 +172,7 @@ async def run_tasks(
     suite: ToySuite | None = None,
     run_id: str | None = None,
 ) -> RunSummary:
-    check_model_setup(model, cassette)
+    check_model_setup(model, cassette, max_usd)
     suite = suite or ToySuite()
     limits = limits or CoderLimits()
     prices = PriceTable.load()
@@ -179,44 +188,117 @@ async def run_tasks(
         trace_dir=str(trace_dir),
         max_usd=max_usd,
     )
-    for task_id in task_ids:
-        task_limits = limits
-        if max_usd is not None:
-            left = max_usd - summary.cost_usd
-            if left <= 0:
-                summary.skipped.append(task_id)
-                continue
-            cap = left if limits.max_cost_usd is None else min(left, limits.max_cost_usd)
-            task_limits = replace(limits, max_cost_usd=cap)
+    health = await client.health()
+    summary.runtime, summary.isolated = health.runtime, health.isolated
+    if not health.isolated:
+        log.warning("sandboxd runs %s: sandboxes are NOT isolated (dev only)", health.runtime)
+    try:
+        for task_id in task_ids:
+            await _run_one(
+                client,
+                summary,
+                suite,
+                task_id,
+                image,
+                trace_dir,
+                model,
+                cassette,
+                cassette_dir,
+                limits,
+                max_usd,
+                prices,
+            )
+            _write_summary(trace_dir, summary)
+    finally:
+        _write_summary(trace_dir, summary)
+    return summary
+
+
+def _write_summary(trace_dir: Path, summary: RunSummary) -> None:
+    (trace_dir / "summary.json").write_text(json.dumps(summary.to_json(), indent=1) + "\n")
+
+
+async def _run_one(
+    client: AsyncSandboxdClient,
+    summary: RunSummary,
+    suite: ToySuite,
+    task_id: str,
+    image: str,
+    trace_dir: Path,
+    model: str,
+    cassette: CassetteMode,
+    cassette_dir: Path,
+    limits: CoderLimits,
+    max_usd: float | None,
+    prices: PriceTable,
+) -> None:
+    """One task: coder, then grader. Anything unexpected is recorded as error:internal
+    for this task, and the run goes on (the summary is still written)."""
+    task_limits = limits
+    if max_usd is not None:
+        left = max_usd - summary.cost_usd
+        if left <= 0:
+            summary.skipped.append(task_id)
+            return
+        cap = left if limits.max_cost_usd is None else min(left, limits.max_cost_usd)
+        task_limits = replace(limits, max_cost_usd=cap)
+    try:
         llm, tape = make_model(suite, task_id, model, cassette, cassette_dir, prices)
         with TraceWriter(trace_dir / f"{task_id}.jsonl", summary.run_id, task_id) as trace:
             result = await Coder(llm, limits=task_limits).solve(
                 client, image, suite.agent_task(task_id), trace
             )
-        record = TaskRecord(result, None)
-        if tape is not None and cassette == "replay":
-            try:
-                tape.assert_complete()
-            except CassetteError as e:
-                record.cassette_error = str(e)
-        gpath = trace_dir / f"{task_id}.grade.jsonl"
-        with TraceWriter(gpath, summary.run_id, task_id) as gtrace:
-            try:
-                record.grade = await grade(
-                    TracedClient(client, gtrace), image, suite.grader_task(task_id), result.patch
-                )
-            except (SandboxdError, WorkspaceError) as e:
-                record.grade_error = str(e)
-            g = record.grade
-            gtrace.emit(
-                "grade",
-                solved=bool(g and g.solved),
-                applied=bool(g and g.applied),
-                error=(g.error if g else record.grade_error),
-                fail_to_pass=dict(g.fail_to_pass) if g else {},
-                pass_to_pass=dict(g.pass_to_pass) if g else {},
-                suspicious_paths=list(g.suspicious_paths) if g else [],
+    except Exception as e:  # noqa: BLE001 - one task's bug must not end a paid run
+        log.exception("task %s failed inside the orchestrator", task_id)
+        summary.records.append(
+            TaskRecord(_internal_error(task_id, summary.prompt_version, e), None)
+        )
+        return
+    record = TaskRecord(result, None)
+    if tape is not None and cassette == "replay":
+        try:
+            tape.assert_complete()
+        except CassetteError as e:
+            record.cassette_error = str(e)
+    gpath = trace_dir / f"{task_id}.grade.jsonl"
+    with TraceWriter(gpath, summary.run_id, task_id) as gtrace:
+        try:
+            record.grade = await grade(
+                TracedClient(client, gtrace), image, suite.grader_task(task_id), result.patch
             )
-        summary.records.append(record)
-    (trace_dir / "summary.json").write_text(json.dumps(summary.to_json(), indent=1) + "\n")
-    return summary
+        except (SandboxdError, WorkspaceError) as e:
+            record.grade_error = str(e)
+        except Exception as e:  # noqa: BLE001
+            log.exception("grading %s failed inside the orchestrator", task_id)
+            record.grade_error = f"internal: {type(e).__name__}: {e}"
+        g = record.grade
+        gtrace.emit(
+            "grade",
+            solved=bool(g and g.solved),
+            applied=bool(g and g.applied),
+            error=(g.error if g else record.grade_error),
+            fail_to_pass=dict(g.fail_to_pass) if g else {},
+            pass_to_pass=dict(g.pass_to_pass) if g else {},
+            suspicious_paths=list(g.suspicious_paths) if g else [],
+        )
+    summary.records.append(record)
+
+
+def _internal_error(task_id: str, prompt_version: str, e: Exception) -> CoderResult:
+    """A task the orchestrator itself failed on. Its spend, if any, is unknown here: the
+    trace's model_call lines up to the failure hold what was recorded."""
+    return CoderResult(
+        task_id=task_id,
+        outcome="error:internal",
+        ended_by="error",
+        patch="",
+        patch_truncated=False,
+        turns=0,
+        input_tokens=0,
+        output_tokens=0,
+        cost_usd=0.0,
+        wall_s=0.0,
+        prompt_version=prompt_version,
+        models_returned=(),
+        error=f"internal: {type(e).__name__}: {str(e)[:500]}",
+    )

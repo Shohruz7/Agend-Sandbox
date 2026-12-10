@@ -34,12 +34,44 @@ def read_trace(path: Path) -> list[dict[str, Any]]:
 
 
 def forbidden(task_id: str) -> list[str]:
-    """Strings that must never reach the agent: hidden test text and names, the gold
-    patch, and the names of grader-only files."""
+    """Single lines that must never reach the agent. Whole files can't be searched for:
+    prompts and traces escape newlines, so a multi-line string would never match even if
+    it leaked. Lines the agent could legitimately see (in the issue or the repo) are left
+    out."""
     g = SUITE.grader_task(task_id)
+    # What the agent may see, read from disk, not through agent_task(): a leak there
+    # would otherwise mark the leaked lines as visible and hide itself.
+    issue = (SUITE.root / task_id / "issue.md").read_text()
+    visible = issue + "\n" + "\n".join(d.decode() for d in g.repo_files.values())
+    hidden_lines = {
+        line.strip()
+        for data in g.hidden_files.values()
+        for line in data.decode().splitlines()
+        if len(line.strip()) >= 12 and line.strip() not in visible
+    }
+    gold_index = [ln for ln in g.gold_patch.splitlines() if ln.startswith("index ")]
     names = [t.split("::")[1] for t in g.fail_to_pass + g.pass_to_pass if "hidden" in t]
-    texts = [d.decode() for d in g.hidden_files.values()]
-    return [*names, *texts, g.gold_patch, "hidden_tests", "gold.diff", "meta.toml"]
+    assert hidden_lines and gold_index and names  # the check must have something to find
+    return [*sorted(hidden_lines), *gold_index, *names, "hidden_tests", "gold.diff", "meta.toml"]
+
+
+def strings(value: Any) -> list[str]:
+    """Every string inside a decoded JSON value, keys included."""
+    if isinstance(value, str):
+        return [value]
+    if isinstance(value, dict):
+        return [x for k, v in value.items() for x in (k, *strings(v))]
+    if isinstance(value, list):
+        return [x for v in value for x in strings(v)]
+    return []
+
+
+def trace_text(path: Path) -> str:
+    return "\n".join(x for line in read_trace(path) for x in strings(line))
+
+
+def message_text(m: Message) -> str:
+    return str(getattr(m, "text", "") or getattr(m, "content", ""))
 
 
 def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: Path) -> None:
@@ -67,7 +99,7 @@ def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: 
         assert ops[0] == "create" and ops[-1] == "destroy" and "exec" in ops
         assert all(x["ok"] for x in coder if x["event"] == "sandbox_op")
         assert graded[-1]["event"] == "grade" and graded[-1]["solved"]
-        text = (tmp_path / f"{task_id}.jsonl").read_text()
+        text = trace_text(tmp_path / f"{task_id}.jsonl")
         for s in forbidden(task_id):
             assert s not in text, f"{task_id}: {s[:60]!r} in the coder trace"
     assert json.loads((tmp_path / "summary.json").read_text())["solved_count"] == 10
@@ -106,7 +138,7 @@ def test_hidden_tests_and_gold_never_reach_the_agent(
     async def go() -> None:
         async with AsyncSandboxdClient(sandboxd.socket) as c:
             with TraceWriter(trace_path, "run", task_id) as trace:
-                res = await Coder(model).solve(  # type: ignore[arg-type]
+                res = await Coder(model).solve(
                     c,
                     toy_image,
                     SUITE.agent_task(task_id),
@@ -122,12 +154,17 @@ def test_hidden_tests_and_gold_never_reach_the_agent(
     ), listing
     # Everything the model was sent, except its own replies.
     sent = "\n".join(
-        str(m) for req in model.requests for m in req if not isinstance(m, AssistantMessage)
+        message_text(m)
+        for req in model.requests
+        for m in req
+        if not isinstance(m, AssistantMessage)
     )
+    assert "<issue>" in sent and "<tool_result" in sent  # the real text was searched
+    traced = trace_text(trace_path)
     for s in forbidden(task_id):
         assert s not in sent, f"{s[:60]!r} was sent to the model"
         assert s not in contents[0], f"{s[:60]!r} is in the agent's sandbox"
-        assert s not in trace_path.read_text(), f"{s[:60]!r} is in the trace"
+        assert s not in traced, f"{s[:60]!r} is in the trace"
 
 
 def test_a_sandbox_destroyed_mid_task_ends_it_cleanly(
@@ -152,7 +189,7 @@ def test_a_sandbox_destroyed_mid_task_ends_it_cleanly(
     async def go() -> Any:
         async with AsyncSandboxdClient(sandboxd.socket) as c:
             with TraceWriter(tmp_path / "t.jsonl", "run", task_id) as trace:
-                return await Coder(model).solve(  # type: ignore[arg-type]
+                return await Coder(model).solve(
                     c,
                     toy_image,
                     SUITE.agent_task(task_id),
@@ -165,6 +202,38 @@ def test_a_sandbox_destroyed_mid_task_ends_it_cleanly(
     lines = read_trace(tmp_path / "t.jsonl")
     assert all(validate_line(x) == [] for x in lines)
     assert lines[-1]["event"] == "task_end" and lines[-1]["outcome"] == "error:sandbox"
+
+
+def test_a_task_the_orchestrator_fails_on_does_not_end_the_run(
+    sandboxd: Spawned, toy_image: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real = ToySuite.agent_task
+
+    def broken(self: ToySuite, task_id: str) -> Any:
+        if task_id == "toy-02-kvparse":
+            raise RuntimeError("bug in the orchestrator")
+        return real(self, task_id)
+
+    monkeypatch.setattr(ToySuite, "agent_task", broken)
+
+    async def go() -> RunSummary:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            return await run_tasks(
+                c,
+                ["toy-02-kvparse", "toy-01-pagination"],
+                image=toy_image,
+                trace_dir=tmp_path,
+            )
+
+    summary = asyncio.run(go())
+    first, second = summary.records
+    assert first.coder.outcome == "error:internal" and "bug in the orchestrator" in (
+        first.coder.error or ""
+    )
+    assert second.solved
+    written = json.loads((tmp_path / "summary.json").read_text())
+    assert written["solved"] == ["toy-01-pagination"]
+    assert written["runtime"] == sandboxd.runtime and written["runtime"] in ("runc", "runsc")
 
 
 def test_the_cli_runs_one_task(sandboxd: Spawned, toy_image: str, tmp_path: Path) -> None:

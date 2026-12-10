@@ -83,7 +83,7 @@ escape-report:
 # isolation and failure-path end-to-end tests. Free; proves the plumbing, not the model.
 e2e:
 	cargo build -q -p sandboxd
-	$(PY) pytest -q -m e2e
+	ASBX_REQUIRE_DOCKER=1 $(PY) pytest -q -m e2e
 
 # Toy task image (M4), built with no context so hidden tests never reach the daemon.
 # On macOS it's built into Docker Desktop and into the Lima gVisor VM (if it's running).

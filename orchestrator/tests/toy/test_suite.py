@@ -91,3 +91,24 @@ def test_unknown_task_and_bad_meta_are_errors(tmp_path: Path) -> None:
     (d / "meta.toml").write_text('id = "toy-x"\nkind = "k"\ntest_cmd = "t"\ntimeout_s = 0\n')
     with pytest.raises(ToyTaskError, match="timeout_s"):
         ToySuite(tmp_path).grader_task("toy-x")
+
+
+@pytest.mark.parametrize("task_id", SUITE.ids())
+def test_test_cmd_lists_every_graded_file(task_id: str) -> None:
+    """The grader runs only the files test_cmd names (so an agent's stray test file can't
+    abort collection): every graded test id's file must be among them."""
+    g = SUITE.grader_task(task_id)
+    named = set(g.test_cmd.split())
+    files = {t.split("::")[0] for t in g.fail_to_pass + g.pass_to_pass}
+    assert files <= named, files - named
+    assert "--import-mode=importlib" in named and g.test_cmd.startswith("pytest ")
+
+
+def test_a_symlink_in_a_task_is_refused(tmp_path: Path) -> None:
+
+    src = SUITE.root / SUITE.ids()[0]
+    dst = tmp_path / src.name
+    shutil.copytree(src, dst)
+    (dst / "repo" / "peek.py").symlink_to(dst / "gold.diff")
+    with pytest.raises(ToyTaskError, match="symlink"):
+        ToySuite(tmp_path).agent_task(src.name)

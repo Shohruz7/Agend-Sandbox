@@ -4,7 +4,8 @@
     python -m agentsandbox.toy --tasks toy-01-pagination --spawn-sandboxd
     python -m agentsandbox.toy --model deepseek-flash --cassette replay --sandboxd unix:///path
 
-A real model without `--cassette replay` makes paid API calls: only with the human's OK.
+A real model without `--cassette replay` makes paid API calls: only with the human's OK,
+and only with `--max-usd`.
 """
 
 from __future__ import annotations
@@ -40,7 +41,9 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     where.add_argument("--spawn-sandboxd", action="store_true", help="run a private sandboxd")
     p.add_argument("--image", default=os.environ.get("ASBX_TOY_IMAGE", "agentsandbox/toy:1"))
     p.add_argument("--trace-dir", type=Path, help="default: .runs/<run id>/")
-    p.add_argument("--max-usd", type=float, help="hard USD cap for the whole run")
+    p.add_argument(
+        "--max-usd", type=float, help="hard USD cap for the whole run (required for a paid run)"
+    )
     p.add_argument("--max-turns", type=int, default=CoderLimits.max_turns)
     p.add_argument("--max-wall-s", type=float, default=CoderLimits.max_wall_s)
     p.add_argument("--expect-solved", type=int, help="exit 1 if fewer tasks are solved")
@@ -83,7 +86,13 @@ def main(argv: list[str] | None = None) -> int:
     try:
         for t in ids:
             suite.agent_task(t)  # unknown ids fail before anything starts
-        check_model_setup(args.model, args.cassette)
+        check_model_setup(args.model, args.cassette, args.max_usd)
+        if args.model != "fake" and args.cassette != "replay":
+            print(
+                f"paid run: hard cap ${args.max_usd} for the run. The cap is checked after each"
+                " model call, so the last call can go over it by that call's cost.",
+                file=sys.stderr,
+            )
         with sandboxd_socket(args) as socket:
             summary = asyncio.run(_run(args, socket, ids))
     except (RunError, SandboxdUnavailable, ValueError) as e:
