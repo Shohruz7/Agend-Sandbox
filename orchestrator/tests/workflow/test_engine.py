@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harness import RUN, TASK, Harness
+from harness import PRICED, RUN, TASK, Harness
 from memworld import Injector, MemWorld
 
 from agentsandbox.agents.coder import NUDGE
@@ -364,3 +364,123 @@ def test_trace_appends_across_sessions(tmp_path: Path) -> None:
     assert sessions == {"s1", "s2"} and all(validate_line(x) == [] for x in lines)
     assert lines[0]["event"] == "task_start" and lines[-1]["event"] == "task_end"
     assert [x["event"] for x in lines].count("resumed") == 1
+
+
+# --- from the M5a review ---
+
+
+def test_a_lone_surrogate_from_the_model_is_stored_and_hashed(tmp_path: Path) -> None:
+    """Untrusted model output can hold lone surrogates, which UTF-8 refuses. M4 turned
+    them into a tool error; the store and the request hash must cope too."""
+    h = harness(
+        tmp_path,
+        [
+            step(("read_file", {"path": "bad\ud83d.py"})),
+            FakeStep(text="thinking \udcff"),
+            SUBMIT,
+        ],
+        injector=Injector({2}, only="after_record_call"),  # resume through the cache too
+    )
+    r = go(h).result
+    assert r.outcome == "no_patch" and r.turns == 3 and h.crashes == ["after_record_call"]
+    assert len(h.requests) == 3
+
+
+def _billed_failure() -> Any:
+    class Failing:
+        name = "flaky"
+
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def complete(self, messages: Any, *a: Any) -> Response:
+            self.calls += 1
+            if len(messages) <= 2:  # the first turn works
+                return await FakeModel([step(("list_dir", {}))]).complete(messages, *a)
+            att = Attempt(
+                datetime.now(UTC), 0.1, 200, "finish_reason aborted", 0.0, Usage(0, 10, 5), 0.25
+            )
+            raise ModelUnavailableError("5 attempts failed", attempts=[att] * 2)
+
+    return Failing()
+
+
+def test_a_failed_model_call_is_replayed_not_paid_again_after_a_crash(tmp_path: Path) -> None:
+    clean = go(Harness(tmp_path / "clean", model_factory=_billed_failure)).result
+    inj = Injector({2}, only="before_completed:coder")  # turn 2 failed and was billed
+    h = Harness(tmp_path / "crash", model_factory=_billed_failure, injector=inj)
+    r = go(h).result
+    assert h.crashes == ["before_completed:coder"]
+    assert (r.outcome, r.turns, r.cost_usd) == (clean.outcome, clean.turns, clean.cost_usd)
+    assert (r.outcome, r.cost_usd) == ("error:model", 0.5)
+    assert len(h.requests) == 2  # the failed call was not made again
+    assert [c["cached"] for c in h.events("model_call")] == [False, False, True]
+
+
+def test_a_patch_lost_to_infrastructure_is_not_reported_as_no_patch(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT], world=MemWorld(fail_capture=True))
+    out = go(h)
+    r = out.result
+    assert r.outcome == "error:sandbox" and r.patch == "" and r.ended_by == "submit"
+    assert r.error is not None and "capture" in r.error
+    [pred] = h.sync.predictions(RUN)  # the (empty) prediction is still written once
+    assert pred.patch == ""
+
+
+def test_an_agent_that_breaks_its_repo_is_not_restarted_as_a_lost_sandbox(
+    tmp_path: Path,
+) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT], world=MemWorld(broken_git=True))
+    out = go(h)
+    r = out.result
+    assert out.restarts == 0 and h.events("step_restart") == []
+    assert r.outcome == "no_patch" and r.error is not None and "capture" in r.error
+
+
+def test_a_grader_bug_keeps_the_patch_and_the_prediction(tmp_path: Path) -> None:
+    async def broken(patch: str) -> dict[str, Any]:
+        raise KeyError("fail_to_pass")
+
+    h = harness(tmp_path, [FIX, SUBMIT], grader=broken)
+    out = go(h)
+    assert out.result.outcome == "submitted" and "fixed" in out.result.patch
+    assert out.grade is None
+    [pred] = h.sync.predictions(RUN)
+    assert pred.patch == out.result.patch
+
+
+def test_the_run_cap_stops_new_model_calls(tmp_path: Path) -> None:
+    usage = Usage(0, 400, 100)  # $0.60 a call at the PRICED rates
+    script = [step(("list_dir", {"depth": d}), usage=usage) for d in (1, 2, 3)] + [SUBMIT]
+    h = Harness(
+        tmp_path,
+        model_factory=lambda: FakeModel(script, name="priced", prices=PRICED),
+        budgets=Budgets(cost_usd=100.0, run_cost_usd=1.0),
+    )
+    r = go(h).result
+    # Call 2 takes the run to $1.20 (> $1.00): recorded, not acted on; no third call.
+    assert r.outcome == "budget_exceeded:run_cost" and r.turns == 2
+    assert len(h.requests) == 2 and h.sync.run_spent(RUN) == pytest.approx(1.2)
+
+
+def test_active_time_booked_before_a_crash_counts_after_the_resume(tmp_path: Path) -> None:
+    # Every turn changes the file, so neither loop rule ends the task first.
+    writes = [("write_file", {"path": "app.py", "content": f"x = {i}\n"}) for i in range(30)]
+    script = [step(w) for w in writes] + [SUBMIT]
+    ticks = iter(range(0, 10**9, 10))
+
+    def clock() -> float:
+        return float(next(ticks))
+
+    b = Budgets(time_s=2000)
+    clean = go(harness(tmp_path / "clean", script, budgets=b, clock=clock)).result
+    assert clean.outcome == "budget_exceeded:time" and 3 < clean.turns < 25
+    inj = Injector({clean.turns - 1}, only="after_completed:coder")
+    h = harness(tmp_path / "crash", script, budgets=b, clock=clock, injector=inj)
+    out = go(h)
+    assert h.crashes == ["after_completed:coder"]
+    # Had the first session's time been dropped, the resumed one would run about as many
+    # turns again as the clean run did in all.
+    assert out.result.outcome == "budget_exceeded:time"
+    assert out.result.turns <= clean.turns + 1
+    assert out.active_s >= b.time_s

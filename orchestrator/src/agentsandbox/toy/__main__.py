@@ -58,7 +58,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         default=Budgets.time_s,
         help="per-task active-time budget, in seconds (ADR 0007)",
     )
-    p.add_argument("--concurrency", type=int, default=1, help="tasks run at once")
+    p.add_argument(
+        "--concurrency",
+        type=int,
+        default=1,
+        help="tasks run at once; keep it within sandboxd's capacity (waiting it out is M5b)",
+    )
     p.add_argument("--store", type=Path, help="event store file; default: <trace dir>/store.db")
     p.add_argument(
         "--out", type=Path, help="also write the results file into this directory (bench/results)"

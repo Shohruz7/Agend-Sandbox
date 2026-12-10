@@ -19,7 +19,7 @@ from agentsandbox.models.fake import FakeModel
 from agentsandbox.toy.suite import ToySuite
 from agentsandbox.trace import TracedClient, TraceWriter, validate_line
 from agentsandbox.workflow.engine import TaskEngine, TaskOutcome
-from agentsandbox.workflow.ops import DockerOps
+from agentsandbox.workflow.ops import AgentWorkspaceError, DockerOps
 from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
 
 pytestmark = pytest.mark.docker
@@ -152,16 +152,53 @@ def test_the_diff_hash_leaves_nothing_the_agent_can_see(sandboxd: Spawned, toy_i
                 base = await ops.setup(ws, {"a.py": b"x = 1\n"})
                 await c.write_file(ws.id, "a.py", b"x = 2\n")
                 await c.write_file(ws.id, "new.py", b"y = 1\n")
-                look = ["sh", "-c", "git status --porcelain; git diff --stat; ls -a .git"]
+                look = [
+                    "sh",
+                    "-c",
+                    "git status --porcelain; git diff --stat; ls -a .git; git count-objects -v",
+                ]
                 before = (await c.exec(ws.id, look)).stdout
                 h1 = await ws.diff_hash(base)
+                patch = await ws.capture_patch(base)
                 after = (await c.exec(ws.id, look)).stdout
+                # Neither the index nor .git/objects changed, for the hash or the capture.
                 assert after == before, (before, after)
+                assert "new.py" in patch.text and "x = 2" in patch.text
                 assert await ws.diff_hash(base) == h1  # stable
                 await c.write_file(ws.id, "new.py", b"y = 2\n")
                 assert await ws.diff_hash(base) != h1  # untracked files count
                 tmp = (await c.exec(ws.id, ["sh", "-c", "ls /tmp | wc -l"])).stdout.strip()
                 assert tmp == "0"  # the throwaway index is removed
+            finally:
+                await ops.destroy(ws.id)
+
+    asyncio.run(go())
+
+
+def test_git_trouble_the_agent_caused_is_not_a_lost_sandbox(
+    sandboxd: Spawned, toy_image: str
+) -> None:
+    """A stale index.lock doesn't stop the hash or the capture; a deleted .git is the
+    agent's doing (AgentWorkspaceError), not an infrastructure failure to restart."""
+
+    async def go() -> None:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            ops = DockerOps(c, toy_image)
+            ws = await ops.create(from_snapshot=None, key=f"gitbreak-{uuid.uuid4().hex}")
+            try:
+                base = await ops.setup(ws, {"a.py": b"x = 1\n"})
+                before = await ws.diff_hash(base)
+                # Same size, within the same second as the base commit: "racily clean".
+                await c.write_file(ws.id, "a.py", b"x = 2\n")
+                assert await ws.diff_hash(base) != before
+                await c.exec(ws.id, ["touch", ".git/index.lock"])
+                assert await ws.diff_hash(base)
+                assert "x = 2" in (await ws.capture_patch(base)).text
+                await c.exec(ws.id, ["rm", "-rf", ".git"])
+                with pytest.raises(AgentWorkspaceError):
+                    await ws.diff_hash(base)
+                with pytest.raises(AgentWorkspaceError):
+                    await ws.capture_patch(base)
             finally:
                 await ops.destroy(ws.id)
 

@@ -147,10 +147,13 @@ class SQLiteStore:
         conn.execute("BEGIN IMMEDIATE")
         try:
             yield conn
+            conn.execute("COMMIT")
         except BaseException:
-            conn.execute("ROLLBACK")
+            # A failed COMMIT (busy, I/O) leaves the transaction open: roll it back, or
+            # every later BEGIN on this thread's connection fails.
+            if conn.in_transaction:
+                conn.execute("ROLLBACK")
             raise
-        conn.execute("COMMIT")
 
     def _init_schema(self) -> None:
         with self._tx() as c:
@@ -530,6 +533,25 @@ class SQLiteStore:
             payload = {"tokens_in": tokens_in, "tokens_out": tokens_out, "cost_usd": cost_usd}
             self._event(c, lease.run_id, lease.task_id, "uncached_spend", payload, now)
 
+    def add_unowned_spend(
+        self, lease: Lease, tokens_in: int, tokens_out: int, cost_usd: float, now: float
+    ) -> None:
+        """Spend paid by a worker that has lost the task's lease (not fenced): it counts
+        against the run, so the run cap stays honest, and is recorded as wasted. The task's
+        own totals belong to its new owner and are left alone."""
+        with self._tx() as c:
+            c.execute(
+                "UPDATE runs SET spent_usd=spent_usd+? WHERE run_id=?", (cost_usd, lease.run_id)
+            )
+            payload = {
+                "worker": lease.worker,
+                "epoch": lease.epoch,
+                "tokens_in": tokens_in,
+                "tokens_out": tokens_out,
+                "cost_usd": cost_usd,
+            }
+            self._event(c, lease.run_id, lease.task_id, "unowned_spend", payload, now)
+
     def spend(self, run_id: str, task_id: str) -> Spend:
         return self.task(run_id, task_id).spend
 
@@ -686,6 +708,13 @@ class AsyncStore:
         self, lease: Lease, tokens_in: int, tokens_out: int, cost_usd: float, now: float
     ) -> None:
         await asyncio.to_thread(self.sync.add_spend, lease, tokens_in, tokens_out, cost_usd, now)
+
+    async def add_unowned_spend(
+        self, lease: Lease, tokens_in: int, tokens_out: int, cost_usd: float, now: float
+    ) -> None:
+        await asyncio.to_thread(
+            self.sync.add_unowned_spend, lease, tokens_in, tokens_out, cost_usd, now
+        )
 
     async def spend(self, run_id: str, task_id: str) -> Spend:
         return await asyncio.to_thread(self.sync.spend, run_id, task_id)

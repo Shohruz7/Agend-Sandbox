@@ -23,6 +23,8 @@ from __future__ import annotations
 
 import asyncio
 import copy
+import hashlib
+import logging
 import time
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -54,7 +56,13 @@ from agentsandbox.toy.suite import AgentTask
 from agentsandbox.trace import TraceWriter, clip
 from agentsandbox.workflow import budgets as bud
 from agentsandbox.workflow.loops import LoopDetector
-from agentsandbox.workflow.ops import INFRA_ERRORS, Grader, SandboxOps, Workspace
+from agentsandbox.workflow.ops import (
+    INFRA_ERRORS,
+    AgentWorkspaceError,
+    Grader,
+    SandboxOps,
+    Workspace,
+)
 from agentsandbox.workflow.serde import (
     assistant_from_json,
     message_from_json,
@@ -65,9 +73,12 @@ from agentsandbox.workflow.serde import (
     sha256,
 )
 from agentsandbox.workflow.sqlite import AsyncStore
-from agentsandbox.workflow.store import Lease, StepKey, StepRecord
+from agentsandbox.workflow.store import Lease, LeaseLost, StepKey, StepRecord
+
+log = logging.getLogger(__name__)
 
 ATTEMPT = 1
+UNHASHABLE = "unhashable"
 MAX_EXECUTIONS = 5
 POLICY_CASE = "coder_only"
 
@@ -153,6 +164,7 @@ class TaskEngine:
         self._mark = 0.0
         self._in_step = False
         self._current: StepKey | None = None
+        self._fail: dict[str, Any] | None = None
 
         # Coder state, rebuilt from completed steps.
         self.messages: list[Message] = []
@@ -170,6 +182,16 @@ class TaskEngine:
     def sandbox_id(self) -> str | None:
         """The sandbox the task is using right now, if any (for test hooks)."""
         return self._ws.id if self._ws is not None else None
+
+    async def abandon(self) -> None:
+        """Best effort, for a session that ends without finishing (lease lost, a bug):
+        destroy the sandbox it holds. No store writes: they may no longer be ours."""
+        ws, self._ws = self._ws, None
+        if ws is not None:
+            try:
+                await self.ops.destroy(ws.id)
+            except Exception as e:  # noqa: BLE001 - the sandbox lease and reaper are the backstop
+                log.warning("could not destroy sandbox %s: %s", ws.id, e)
 
     # --- the task ---
 
@@ -203,10 +225,15 @@ class TaskEngine:
 
         self.messages = [SystemMessage(self.prompt.text), UserMessage(issue_message(task.issue))]
         end = await self._setup_and_code(task)
-        patch, truncated = await self._capture()
+        captured = await self._capture()
+        patch, truncated = captured["patch"], captured["truncated"]
         grade = await self._grade(patch)
         await self._predict(patch)
-        outcome = _outcome(end, patch)
+        # A patch lost to infrastructure, or a prediction that couldn't be written,
+        # decides the outcome over how the loop ended.
+        fail = captured if "kind" in captured else self._fail
+        outcome = fail["kind"] if fail is not None else _outcome(end, patch)
+        error = (fail or {}).get("error") or end.get("error") or captured.get("error")
         await self._crash("before_release")
         await self.store.release(lease, "done", outcome, self._wall())
 
@@ -224,7 +251,7 @@ class TaskEngine:
             wall_s=self._active(),
             prompt_version=self.prompt.version,
             models_returned=tuple(self.models_returned),
-            error=end.get("error"),
+            error=error,
         )
         self.trace.emit(
             "task_end",
@@ -248,7 +275,9 @@ class TaskEngine:
         done = self._done(CODER_END)
         try:
             setup = self._done(SETUP) or await self._step(
-                SETUP, sha256({"files": sorted(task.files)}), lambda: self._do_setup(task.files)
+                SETUP,
+                sha256({n: hashlib.sha256(b).hexdigest() for n, b in task.files.items()}),
+                lambda: self._do_setup(task.files),
             )
         except StepRetriesExhausted as e:
             if done:
@@ -278,25 +307,36 @@ class TaskEngine:
         async def body() -> dict[str, Any]:
             return stop
 
-        return await self._step(CODER_END, sha256(stop), body)
+        try:
+            return await self._step(CODER_END, sha256(stop), body)
+        except StepRetriesExhausted as e:
+            return _exhausted(e)  # not durable, but every later session would end the same
 
-    async def _capture(self) -> tuple[str, bool]:
+    async def _capture(self) -> dict[str, Any]:
+        """{patch, truncated}, plus `error` if it couldn't be read and `kind` if that
+        failure decides the outcome (the patch was lost to infrastructure)."""
         out = self._done(CAPTURE)
         if out is None:
             try:
                 out = await self._step(CAPTURE, self.last_snapshot or "", self._do_capture)
             except StepRetriesExhausted as e:
-                out = {"patch": "", "truncated": False, "error": str(e)}
+                end = _exhausted(e)
+                out = {"patch": "", "truncated": False, "error": end["error"], "kind": end["kind"]}
         if self._ws is not None:
             await self._destroy(self._ws.id)
-        return out["patch"], out["truncated"]
+        return out
 
     async def _grade(self, patch: str) -> dict[str, Any] | None:
         out = self._done(GRADE)
         if out is None:
 
             async def body() -> dict[str, Any]:
-                return {"grade": await self.grader(patch)}
+                try:
+                    return {"grade": await self.grader(patch)}
+                except INFRA_ERRORS:
+                    raise  # restart the step
+                except Exception as e:  # noqa: BLE001 - a grader bug must not lose the patch
+                    return {"grade": None, "error": f"grader: {type(e).__name__}: {e}"[:500]}
 
             try:
                 out = await self._step(GRADE, sha256(patch), body)
@@ -317,7 +357,10 @@ class TaskEngine:
             await self._crash("after_prediction")
             return {"written": written}
 
-        await self._step(PREDICT, sha256(patch), body)
+        try:
+            await self._step(PREDICT, sha256(patch), body)
+        except StepRetriesExhausted as e:
+            self._fail = _exhausted(e)
 
     # --- step machinery ---
 
@@ -363,8 +406,10 @@ class TaskEngine:
             except INFRA_ERRORS as e:
                 await self._finish_active()
                 last_error, infra = f"{type(e).__name__}: {e}"[:500], True
-                await self._drop_sandbox()
+                # Failed first: a crash before the drop leaves the sandbox on the task row,
+                # and the next session destroys it.
                 await self.store.step_failed(self.lease, key, last_error, self._wall())
+                await self._drop_sandbox()
                 continue
             await self._crash(f"before_completed:{key.stage}")
             tin, tout, cost = spend_of(output)
@@ -447,7 +492,10 @@ class TaskEngine:
         if not self.base_sha:  # setup never completed: there is no workspace to read
             return {"patch": "", "truncated": False}
         ws = await self._sandbox()
-        patch = await ws.capture_patch(self.base_sha)
+        try:
+            patch = await ws.capture_patch(self.base_sha)
+        except AgentWorkspaceError as e:
+            return {"patch": "", "truncated": False, "error": f"capture: {e}"}
         return {"patch": patch.text, "truncated": patch.truncated}
 
     def _used(self, spend_tokens: int, spend_usd: float, run_usd: float, **kw: Any) -> bud.Used:
@@ -592,7 +640,12 @@ class TaskEngine:
         if out["executed"] and ws is not None:
             out["snapshot_id"] = await ws.snapshot()
             await self._crash("after_snapshot")
-            out["diff_hash"] = await ws.diff_hash(self.base_sha)
+            try:
+                out["diff_hash"] = await ws.diff_hash(self.base_sha)
+            except AgentWorkspaceError:
+                # The agent broke its repo; the next turn shows it the damage. A constant
+                # counts as "no change" for loop detection until the repo is readable.
+                out["diff_hash"] = UNHASHABLE
         if stop is None and submitted:
             stop = {"ended_by": "submit"}
         if stop is None:
@@ -606,12 +659,20 @@ class TaskEngine:
         self, turn: int, request: list[Message], h: str, out: dict[str, Any]
     ) -> Response | None:
         """The turn's model response: from the cache when this exact request was answered
-        before (a re-executed turn), else from the model, cached at once."""
+        before (a re-executed turn), else from the model, cached at once. A failed call is
+        cached too, so a resume replays the failure instead of paying for the call again."""
         cached = await self.store.cached_call(self.lease.run_id, self.lease.task_id, h)
         if cached is not None:
+            failed = cached.get("failed")
+            if failed is not None:
+                self._trace_failed_call(turn, failed["error"], (), 0.0, 0.0, cached=True)
+                out["stop"] = failed["stop"]
+                return None
             resp = response_from_json(cached)
             self._trace_call(turn, resp, cached=True)
             return resp
+        # Fenced: a worker that has lost the task must not pay for a call (ADR 0003).
+        await self.book_active()
         t0 = self._clock()
         try:
             async with asyncio.timeout(max(self._remaining_s(), 0.0)):
@@ -619,32 +680,41 @@ class TaskEngine:
         except TimeoutError:
             # The call in flight may still be billed; its usage is unknown.
             self._trace_failed_call(turn, CANCELLED, (), 0.0, self._clock() - t0)
-            out["stop"] = {"ended_by": "budget", "kind": bud.outcome("time")}
+            stop = {"ended_by": "budget", "kind": bud.outcome("time")}
+            await self._record(h, {"failed": {"error": CANCELLED, "stop": stop}}, 0, 0, 0.0)
+            out["stop"] = stop
             return None
         except ModelError as e:
             spent = sum(a.cost_usd for a in e.attempts)
             used = [a.usage for a in e.attempts if a.usage is not None]
             tin, tout = sum(u.input for u in used), sum(u.output for u in used)
-            if spent or tin or tout:
-                await self.store.add_spend(self.lease, tin, tout, spent, self._wall())
+            error = f"{type(e).__name__}: {str(e)[:500]}"
             self._trace_failed_call(
-                turn,
-                f"{type(e).__name__}: {str(e)[:500]}",
-                e.attempts,
-                spent,
-                sum(a.latency_s for a in e.attempts),
+                turn, error, e.attempts, spent, sum(a.latency_s for a in e.attempts)
             )
-            out["stop"] = {"ended_by": "error", "kind": "error:model", "error": f"model: {e}"}
+            stop = {"ended_by": "error", "kind": "error:model", "error": f"model: {e}"}
+            await self._record(h, {"failed": {"error": error, "stop": stop}}, tin, tout, spent)
+            out["tokens_in"], out["tokens_out"], out["cost_usd"] = tin, tout, spent
+            out["stop"] = stop
             return None
         await self._crash("after_model")
         tin, tout = spent_tokens(resp)
-        await self.store.record_call(
-            self.lease, h, response_to_json(resp), tin, tout, resp.cost_usd, self._wall()
-        )
+        await self._record(h, response_to_json(resp), tin, tout, resp.cost_usd)
         out["tokens_in"], out["tokens_out"], out["cost_usd"] = tin, tout, resp.cost_usd
         self._trace_call(turn, resp, cached=False)
         await self._crash("after_record_call")
         return resp
+
+    async def _record(
+        self, h: str, response: dict[str, Any], tin: int, tout: int, cost: float
+    ) -> None:
+        """Cache a call and book its spend. If the lease was lost while the call was in
+        flight, the spend still counts against the run (as wasted) before giving up."""
+        try:
+            await self.store.record_call(self.lease, h, response, tin, tout, cost, self._wall())
+        except LeaseLost:
+            await self.store.add_unowned_spend(self.lease, tin, tout, cost, self._wall())
+            raise
 
     # --- traces ---
 
@@ -670,7 +740,14 @@ class TaskEngine:
         )
 
     def _trace_failed_call(
-        self, turn: int, error: str, attempts: tuple[Any, ...], spent: float, latency: float
+        self,
+        turn: int,
+        error: str,
+        attempts: tuple[Any, ...],
+        spent: float,
+        latency: float,
+        *,
+        cached: bool = False,
     ) -> None:
         self.trace.emit(
             "model_call",
@@ -689,7 +766,7 @@ class TaskEngine:
             attempts=attempts_json(attempts),
             tool_calls=[],
             error=error,
-            cached=False,
+            cached=cached,
         )
 
     def _trace_tool(self, turn: int, call: ToolCall, result: ToolResult, latency: float) -> None:

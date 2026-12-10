@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sqlite3
 import time
 from pathlib import Path
 from typing import Any
@@ -34,6 +35,8 @@ class FakeEngine:
                 raise RuntimeError("bug in the orchestrator")
             if behaviour == "lease_lost":
                 raise LeaseLost("taken over")
+            if behaviour == "store_busy":
+                raise sqlite3.OperationalError("database is locked")
             await self.store.release(self.lease, "done", "submitted", time.time())
             return "ok-" + task.task_id  # type: ignore[return-value]
         finally:
@@ -42,6 +45,11 @@ class FakeEngine:
     async def book_active(self) -> None:
         self.beats += 1
         self.state.setdefault("beats", {})[self.lease.task_id] = self.beats
+        if self.state.get("behaviour", {}).get(self.lease.task_id) == "taken_over":
+            raise LeaseLost("epoch moved on")
+
+    async def abandon(self) -> None:
+        self.state.setdefault("abandoned", []).append(self.lease.task_id)
 
 
 def setup(tmp_path: Path, ids: list[str]) -> AsyncStore:
@@ -72,6 +80,8 @@ def run_worker(
         return Job(engine, AgentTask(lease.task_id, "issue", {}), close)  # type: ignore[arg-type]
 
     async def on_result(lease: Lease, out: TaskOutcome | None, err: BaseException | None) -> None:
+        if state.get("behaviour", {}).get(lease.task_id) == "report_fails":
+            raise RuntimeError("reporting broke")
         results[lease.task_id] = out if err is None else err
 
     w = Worker(store, RUN, "w1", concurrency=concurrency, heartbeat_s=heartbeat_s)
@@ -124,3 +134,38 @@ def test_heartbeats_book_active_time_while_a_task_runs(tmp_path: Path) -> None:
     state: dict[str, Any] = {"running": 0, "peak": 0, "sleep": 0.25}
     run_worker(store, state, concurrency=1, heartbeat_s=0.05)
     assert state["beats"]["a"] >= 3
+
+
+def test_a_heartbeat_that_finds_the_lease_lost_stops_the_engine(tmp_path: Path) -> None:
+    store = setup(tmp_path, ["a", "b"])
+    state: dict[str, Any] = {
+        "running": 0,
+        "peak": 0,
+        "sleep": 5.0,  # would run for 5 s; the heartbeat stops it at the first beat
+        "behaviour": {"a": "taken_over", "b": "taken_over"},
+    }
+    t0 = time.monotonic()
+    results, closed = run_worker(store, state, concurrency=2, heartbeat_s=0.05)
+    assert time.monotonic() - t0 < 2.0
+    assert all(isinstance(results[t], LeaseLost) for t in ("a", "b"))
+    assert sorted(state["abandoned"]) == ["a", "b"] and sorted(closed) == ["a", "b"]
+    # Not released by us: the new owner has it.
+    assert {r.status for r in asyncio.run(store.tasks(RUN))} == {"running"}
+
+
+def test_a_busy_store_leaves_the_task_for_resume_not_failed(tmp_path: Path) -> None:
+    store = setup(tmp_path, ["a"])
+    state: dict[str, Any] = {"running": 0, "peak": 0, "behaviour": {"a": "store_busy"}}
+    results, _ = run_worker(store, state, concurrency=1)
+    assert isinstance(results["a"], sqlite3.OperationalError)
+    row = asyncio.run(store.task(RUN, "a"))
+    assert row.status == "running" and row.final_reason is None
+    assert state["abandoned"] == ["a"]
+
+
+def test_a_report_that_fails_does_not_stop_the_other_tasks(tmp_path: Path) -> None:
+    ids = ["a", "b", "c"]
+    store = setup(tmp_path, ids)
+    state: dict[str, Any] = {"running": 0, "peak": 0, "behaviour": {"a": "report_fails"}}
+    results, closed = run_worker(store, state, concurrency=1)
+    assert results == {"b": "ok-b", "c": "ok-c"} and sorted(closed) == ids

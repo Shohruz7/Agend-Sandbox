@@ -11,9 +11,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import sqlite3
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 from agentsandbox.toy.suite import AgentTask
 from agentsandbox.workflow.engine import TaskEngine, TaskOutcome
@@ -74,7 +76,10 @@ class Worker:
                 return
             done, running = await asyncio.wait(running, return_when=asyncio.FIRST_COMPLETED)
             for t in done:
-                t.result()  # _one handles everything; anything here is a worker bug
+                if not t.cancelled() and (e := t.exception()) is not None:
+                    # _one handles everything it can; this is a worker bug. The other
+                    # tasks keep running; this one's lease expires and it is resumed.
+                    log.error("worker bug on a task", exc_info=e)
 
     async def _one(self, lease: Lease, factory: JobFactory, on_result: OnResult) -> None:
         try:
@@ -82,30 +87,52 @@ class Worker:
         except Exception as e:  # noqa: BLE001 - one task's bug must not stop the worker
             log.exception("task %s could not start", lease.task_id)
             await self._give_up(lease)
-            await on_result(lease, None, e)
+            await self._report(on_result, lease, None, e)
             return
-        beat = asyncio.create_task(self._heartbeat(job.engine, lease))
+        run = asyncio.create_task(job.engine.run(job.task))
+        lost: list[BaseException] = []
+        beat = asyncio.create_task(self._heartbeat(job.engine, lease, run, lost))
         try:
-            out = await job.engine.run(job.task)
+            out = await run
+        except asyncio.CancelledError:
+            if not lost:
+                raise  # the worker itself is being cancelled
+            await job.engine.abandon()
+            log.warning("task %s: lease lost, abandoned (%s)", lease.task_id, lost[0])
+            await self._report(on_result, lease, None, lost[0])
         except LeaseLost as e:
-            log.warning("task %s: lease lost, abandoning it (%s)", lease.task_id, e)
-            await on_result(lease, None, e)
+            await job.engine.abandon()
+            log.warning("task %s: lease lost, abandoned (%s)", lease.task_id, e)
+            await self._report(on_result, lease, None, e)
+        except sqlite3.OperationalError as e:
+            # The store was busy or failing: not the task's fault. Leave it running, not
+            # released, so it is resumed once its lease expires.
+            await job.engine.abandon()
+            log.warning("task %s: store error, left for resume (%s)", lease.task_id, e)
+            await self._report(on_result, lease, None, e)
         except Exception as e:  # noqa: BLE001
             log.exception("task %s failed inside the orchestrator", lease.task_id)
+            await job.engine.abandon()
             await self._give_up(lease)
-            await on_result(lease, None, e)
+            await self._report(on_result, lease, None, e)
         else:
-            await on_result(lease, out, None)
+            await self._report(on_result, lease, out, None)
         finally:
             beat.cancel()
-            try:
-                await beat
-            except asyncio.CancelledError:
-                me = asyncio.current_task()
-                if me is not None and me.cancelling():
-                    raise
+            await asyncio.gather(beat, return_exceptions=True)
             if job.close is not None:
-                await job.close()
+                try:
+                    await job.close()
+                except Exception:  # noqa: BLE001
+                    log.exception("closing task %s failed", lease.task_id)
+
+    async def _report(
+        self, on_result: OnResult, lease: Lease, out: TaskOutcome | None, e: BaseException | None
+    ) -> None:
+        try:
+            await on_result(lease, out, e)
+        except Exception:  # noqa: BLE001 - reporting one task must not stop the others
+            log.exception("reporting task %s failed", lease.task_id)
 
     async def _give_up(self, lease: Lease) -> None:
         """A task the orchestrator failed on ends `error:internal`, so nobody claims it
@@ -114,13 +141,26 @@ class Worker:
             await self.store.release(lease, "done", INTERNAL_ERROR, self._wall())
         except LeaseLost:
             pass
+        except Exception:  # noqa: BLE001 - its lease expires and it is resumed instead
+            log.exception("could not release task %s", lease.task_id)
 
-    async def _heartbeat(self, engine: TaskEngine, lease: Lease) -> None:
+    async def _heartbeat(
+        self, engine: TaskEngine, lease: Lease, run: asyncio.Task[Any], lost: list[BaseException]
+    ) -> None:
+        """Renew the lease; once it is lost, or hasn't been renewed for a whole TTL (it may
+        have expired and been taken), stop the engine so it pays for and writes nothing."""
+        last_ok = self._wall()
         while True:
             await asyncio.sleep(self.heartbeat_s)
             try:
                 await engine.book_active()
-            except LeaseLost:
-                return  # released (done) or taken over: the engine's own writes will tell
-            except Exception:  # noqa: BLE001 - a missed beat is retried at the next one
-                log.exception("heartbeat for task %s failed", lease.task_id)
+                last_ok = self._wall()
+            except LeaseLost as e:
+                lost.append(e)
+            except Exception as e:  # noqa: BLE001 - a missed beat is retried at the next one
+                log.warning("heartbeat for task %s failed: %s", lease.task_id, e)
+                if self._wall() - last_ok >= self.lease_ttl_s:
+                    lost.append(LeaseLost(f"not renewed for {self.lease_ttl_s}s: {e}"))
+            if lost:
+                run.cancel()
+                return

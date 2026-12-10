@@ -21,6 +21,7 @@ from typing import Any
 from agentsandbox.models.types import ToolCall, ToolSpec
 from agentsandbox.tools import SandboxFailure, ToolResult, tool_specs
 from agentsandbox.toy.workspace import Patch
+from agentsandbox.workflow.ops import AgentWorkspaceError
 
 
 class Crash(BaseException):
@@ -54,6 +55,8 @@ class MemWorld:
     fail_tool: str | None = None  # calls to this tool find the sandbox gone
     run_output: str | None = None  # what `run` prints (default: the command and exit 0)
     slow_tool_s: float = 0.0
+    fail_capture: bool = False  # reading the patch finds the sandbox gone, every time
+    broken_git: bool = False  # after the first tool call, diff hash and capture fail
 
     def live(self) -> list[str]:
         return sorted(self.sandboxes)
@@ -146,10 +149,16 @@ class MemWorkspace:
 
     async def diff_hash(self, base: str) -> str:
         self._check()
+        if self.world.broken_git and self.world.tool_calls:
+            raise AgentWorkspaceError("fatal: not a git repository")
         return _digest(self._changed(base))
 
     async def capture_patch(self, base: str) -> Patch:
         self._check()
+        if self.world.fail_capture:
+            raise SandboxFailure(f"sandbox {self.sb.id} is gone")
+        if self.world.broken_git and self.world.tool_calls:
+            raise AgentWorkspaceError("fatal: not a git repository")
         changed = self._changed(base)
         text = "".join(f"--- {p}\n+++ {p}\n{c}\n" for p, c in sorted(changed.items()))
         return Patch(text, truncated=False)

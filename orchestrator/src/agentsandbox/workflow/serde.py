@@ -30,7 +30,9 @@ from agentsandbox.models.types import (
 
 
 def canonical(value: Any) -> str:
-    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+    """Stable JSON. ASCII-only: model output is untrusted and may hold lone surrogates,
+    which UTF-8 (hashlib, SQLite) refuses; escaped, they round-trip unchanged."""
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=True)
 
 
 def sha256(value: Any) -> str:

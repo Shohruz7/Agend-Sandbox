@@ -22,6 +22,7 @@ from agentsandbox.client import AsyncSandboxdClient, NotFound, SandboxdError
 from agentsandbox.client import _common as c
 from agentsandbox.tools import SandboxFailure, ToolBox, Tools
 from agentsandbox.toy.workspace import (
+    STAGE_ASIDE,
     WORKSPACE_ENV,
     Patch,
     WorkspaceError,
@@ -35,6 +36,12 @@ log = logging.getLogger(__name__)
 INFRA_ERRORS: tuple[type[BaseException], ...] = (SandboxFailure, SandboxdError, WorkspaceError)
 
 Grader = Callable[[str], Awaitable[dict[str, Any]]]  # patch -> grade JSON
+
+
+class AgentWorkspaceError(Exception):
+    """Reading the workspace failed in a sandbox that is still alive: the agent broke its
+    repo (deleted `.git`, corrupted the index). Not infrastructure, so no restart: the
+    replayed turn would only break it again."""
 
 
 class Workspace(Protocol):
@@ -63,11 +70,12 @@ class SandboxOps(Protocol):
 
 # The diff hash must leave nothing the agent can see: `git add -A` on the real index
 # would stage its work and change what `git diff` and `git status` show it next turn.
-# So it stages into a throwaway copy of the index.
+# So it stages aside (a throwaway index and object directory). No pipe: a failing
+# `git diff` must fail the hash, not hash as an empty diff.
 _DIFF_HASH = (
-    'set -e; idx=$(mktemp); trap \'rm -f "$idx"\' EXIT; cp .git/index "$idx"; '
-    'GIT_INDEX_FILE="$idx" git add -A; '
-    'GIT_INDEX_FILE="$idx" git diff --cached --binary --no-color --no-ext-diff "$1" | sha256sum'
+    STAGE_ASIDE
+    + 'git diff --cached --binary --no-color --no-ext-diff "$1" > "$t/diff"; '
+    + 'sha256sum < "$t/diff"'
 )
 
 
@@ -92,11 +100,24 @@ class DockerWorkspace:
             self.sandbox_id, ["sh", "-c", _DIFF_HASH, "sh", base], env=WORKSPACE_ENV, timeout_s=60
         )
         if not r.ok:
-            raise WorkspaceError(f"diff hash failed (exit {r.exit_code}): {r.stderr[:300]}")
+            await self._attribute(f"diff hash failed (exit {r.exit_code}): {r.stderr[:300]}")
         return r.stdout.split()[0]
 
     async def capture_patch(self, base: str) -> Patch:
-        return await capture_patch(self.client, self.sandbox_id, base)
+        try:
+            return await capture_patch(self.client, self.sandbox_id, base)
+        except WorkspaceError as e:
+            await self._attribute(str(e))
+            raise  # unreachable: _attribute always raises
+
+    async def _attribute(self, error: str) -> None:
+        """Raise the right error for a failed git command: infrastructure if the sandbox
+        is gone, the agent's doing if it is still alive."""
+        try:
+            await self.client.exec(self.sandbox_id, ["true"], timeout_s=10)
+        except SandboxdError as e:
+            raise SandboxFailure(f"sandbox {self.sandbox_id} is gone: {e}") from e
+        raise AgentWorkspaceError(error)
 
 
 class DockerOps:
@@ -122,7 +143,16 @@ class DockerOps:
             idempotency_key=key,
             from_snapshot=from_snapshot,
         )
-        ttl = (await self.client.lease(info.id, self.ttl_s)).ttl_s
+        try:
+            ttl = (await self.client.lease(info.id, self.ttl_s)).ttl_s
+        except BaseException:
+            # Nobody else knows this sandbox yet: destroy it rather than leave it to the
+            # reaper (the step restarts with a new key and a new sandbox).
+            try:
+                await self.client.destroy(info.id)
+            except SandboxdError:
+                pass
+            raise
         self._beats[info.id] = asyncio.create_task(self._heartbeat(info.id, ttl))
         return DockerWorkspace(self.client, info.id)
 

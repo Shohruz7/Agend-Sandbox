@@ -40,7 +40,7 @@ from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import EngineConfig, TaskEngine, TaskOutcome
 from agentsandbox.workflow.ops import DockerOps
 from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
-from agentsandbox.workflow.store import Lease
+from agentsandbox.workflow.store import Lease, LeaseLost
 from agentsandbox.workflow.worker import Job, Worker
 
 CassetteMode = Literal["off", "record", "replay"]
@@ -222,6 +222,7 @@ async def run_tasks(
     config = {"model": model, "cassette": cassette, "image": image, "budgets": budgets.to_json()}
     await store.create_run(summary.run_id, config, _sh("git", "rev-parse", "HEAD"), time.time())
     await store.add_tasks(summary.run_id, list(task_ids))
+    engine_config = EngineConfig(budgets=budgets, image=image)
     tapes: dict[str, Cassette | None] = {}
     records: dict[str, TaskRecord] = {}
 
@@ -267,14 +268,7 @@ async def run_tasks(
                 await hooks.at_point(point, holder["engine"])
 
         engine = TaskEngine(
-            store,
-            lease,
-            ops,
-            llm,
-            grader,
-            trace,
-            config=EngineConfig(budgets=budgets, image=image),
-            crash=at_point,
+            store, lease, ops, llm, grader, trace, config=engine_config, crash=at_point
         )
         holder["engine"] = engine
 
@@ -287,6 +281,8 @@ async def run_tasks(
 
     async def on_result(lease: Lease, out: TaskOutcome | None, err: BaseException | None) -> None:
         task_id = lease.task_id
+        if isinstance(err, LeaseLost):
+            return  # the task's new owner reports it; this session's view is stale
         if out is None:
             record = TaskRecord(
                 _internal_error(task_id, summary.prompt_version, err or RuntimeError("?")), None
@@ -308,7 +304,13 @@ async def run_tasks(
         summary.records = [records[t] for t in task_ids if t in records]
         _write_summary(trace_dir, summary)
 
-    worker = Worker(store, summary.run_id, f"worker-{os.getpid()}", concurrency=concurrency)
+    worker = Worker(
+        store,
+        summary.run_id,
+        f"worker-{os.getpid()}",
+        concurrency=concurrency,
+        lease_ttl_s=engine_config.lease_ttl_s,
+    )
     try:
         await worker.run(factory, on_result)
     finally:

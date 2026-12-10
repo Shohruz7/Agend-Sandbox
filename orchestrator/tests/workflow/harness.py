@@ -17,6 +17,7 @@ from memworld import Crash, Injector, MemOps, MemWorld, solved_grader
 
 from agentsandbox.models.base import Model
 from agentsandbox.models.fake import FakeModel, FakeStep
+from agentsandbox.models.prices import PriceTable
 from agentsandbox.models.types import Message, Params, Response, ToolSpec
 from agentsandbox.toy.suite import AgentTask
 from agentsandbox.trace import TraceWriter
@@ -45,6 +46,27 @@ class Recording:
     ) -> Response:
         self.requests.append(list(messages))
         return await self.inner.complete(messages, tools, params)
+
+
+# A fake model with real prices: $1,000 per million input tokens and $2,000 per million
+# output tokens, so small scripted usages reach small cost budgets.
+PRICED = PriceTable(
+    {
+        "meta": {"currency": "USD", "unit": "per_million_tokens"},
+        "models": {
+            "priced": {
+                "provider": "fake",
+                "checked": "2026-12-10",
+                "source": "test",
+                "flat": {"input_cache_hit": 1000.0, "input_cache_miss": 1000.0, "output": 2000.0},
+            }
+        },
+    }
+)
+
+
+def priced(steps: Sequence[FakeStep]) -> Callable[[], Model]:
+    return lambda: FakeModel(steps, name="priced", prices=PRICED)
 
 
 @dataclass
@@ -119,4 +141,4 @@ class Harness:
         return [x for x in self.lines() if x["event"] == name]
 
 
-__all__ = ["RUN", "TASK", "Crash", "Harness", "Recording"]
+__all__ = ["PRICED", "RUN", "TASK", "Crash", "Harness", "Recording", "priced"]

@@ -16,8 +16,8 @@ from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from harness import RUN, TASK, Harness
-from hypothesis import HealthCheck, given, settings
+from harness import RUN, TASK, Harness, priced
+from hypothesis import HealthCheck, event, given, settings
 from hypothesis import strategies as st
 from memworld import Injector, MemWorld
 
@@ -70,11 +70,15 @@ budgets = st.builds(
     turns=st.sampled_from([40, 3, 6]),
     tool_calls=st.sampled_from([200, 2, 5]),
     tokens=st.sampled_from([1_500_000, 600, 2000]),
+    # At the PRICED rates a call costs up to $0.80. Mostly out of reach, so the other
+    # outcomes stay well covered.
+    cost_usd=st.sampled_from([100.0] * 4 + [1.0, 3.0]),
+    run_cost_usd=st.sampled_from([None] * 6 + [1.0, 3.0]),
 )
 
 
 def run(tmp: Path, steps: list[FakeStep], b: Budgets, **kw: Any) -> Harness:
-    h = Harness(tmp, script=steps, budgets=b, **kw)
+    h = Harness(tmp, model_factory=priced(steps), budgets=b, **kw)
     asyncio.run(h.run())
     return h
 
@@ -107,9 +111,10 @@ def test_a_crashed_and_resumed_run_ends_like_a_clean_one(
     with tempfile.TemporaryDirectory() as d:
         tmp = Path(d)
         counter = Injector()  # counts the crash points a clean run passes
-        ref_h = Harness(tmp / "ref", script=steps, budgets=b, injector=counter)
+        ref_h = Harness(tmp / "ref", model_factory=priced(steps), budgets=b, injector=counter)
         ref = asyncio.run(ref_h.run())
         visits = counter.visits
+        event(ref.result.outcome)  # --hypothesis-show-statistics shows the outcome mix
 
         crash_at = data.draw(st.sets(st.integers(1, visits), max_size=3), label="crash_at")
         kills = data.draw(
@@ -118,7 +123,9 @@ def test_a_crashed_and_resumed_run_ends_like_a_clean_one(
         )
         world = MemWorld(kill_at_tool_call=set(kills))
         inj = Injector(set(crash_at))
-        h = Harness(tmp / "crash", script=steps, budgets=b, injector=inj, world=world)
+        h = Harness(
+            tmp / "crash", model_factory=priced(steps), budgets=b, injector=inj, world=world
+        )
         out = asyncio.run(h.run())
 
         # Same result as the clean run.

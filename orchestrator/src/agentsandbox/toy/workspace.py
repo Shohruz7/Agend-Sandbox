@@ -33,6 +33,19 @@ _SETUP = (
 )
 
 
+# Stages the working tree into a throwaway index and object directory, so reading the
+# diff changes nothing the agent can see (its index, its `.git/objects`) and works even
+# if the agent left a stale `index.lock`. The repo's objects stay readable as alternates.
+# `cp -p` keeps the index's mtime: git's "racily clean" check compares file mtimes with
+# it, and a fresh mtime would hide a same-size edit made in the second of the commit.
+STAGE_ASIDE = (
+    'set -e; t=$(mktemp -d); trap \'rm -rf "$t"\' EXIT; mkdir "$t/objects"; '
+    '[ ! -f .git/index ] || cp -p .git/index "$t/index"; '
+    'export GIT_INDEX_FILE="$t/index" GIT_OBJECT_DIRECTORY="$t/objects" '
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES="$PWD/.git/objects"; git add -A; '
+)
+
+
 class WorkspaceError(RuntimeError):
     """Setting up the workspace or reading the patch failed (an infrastructure problem)."""
 
@@ -79,7 +92,7 @@ async def capture_patch(client: AsyncSandboxdClient, sandbox_id: str, base: str)
         [
             "sh",
             "-c",
-            'git add -A && git diff --cached --binary --no-color --no-ext-diff "$1"',
+            STAGE_ASIDE + 'git diff --cached --binary --no-color --no-ext-diff "$1"',
             "sh",
             base,
         ],
