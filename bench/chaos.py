@@ -73,6 +73,7 @@ class Config:
     seed: int = 0
     max_runs: int = 100
     capacity_sandboxes: int | None = None  # None: sandboxd's default
+    run_timeout_s: float = 900.0  # a run still going after this has failed (it is stopped)
 
     @property
     def heartbeat_s(self) -> float:
@@ -216,7 +217,7 @@ def failed_tasks(checks: Mapping[str, Sequence[str]]) -> set[str]:
     """The tasks a check named (failures read `<task>: ...` or `<task> <step>: ...`)."""
     out: set[str] = set()
     for name, failures in checks.items():
-        if name == "no_leaks":
+        if name in ("no_leaks", "run_finished"):
             continue
         out |= {f.split(":", 1)[0].split(" ", 1)[0] for f in failures}
     return out
@@ -498,6 +499,7 @@ async def one_run(
     await asyncio.to_thread(daemon.start)
     t0 = time.time()
     summary: RunSummary | None = None
+    run_error: str | None = None
     leaks: dict[str, list[str]] = {}
     injector: Injector | None = None
     try:
@@ -533,7 +535,17 @@ async def one_run(
                 injector.run_id = await asyncio.to_thread(_run_id, store_file)
                 chaos = asyncio.create_task(injector.loop())
             try:
-                summary = await run
+                finished, _ = await asyncio.wait({run}, timeout=cfg.run_timeout_s)
+                if run in finished:
+                    error = run.exception()
+                    if error is not None:
+                        run_error = f"{type(error).__name__}: {error}"[:500]
+                    else:
+                        summary = run.result()
+                else:
+                    run_error = f"timed out after {cfg.run_timeout_s:.0f}s"
+                    run.cancel()  # the scheduler stops its workers on the way out
+                    await asyncio.gather(run, return_exceptions=True)
             finally:
                 if chaos is not None:
                     chaos.cancel()
@@ -555,9 +567,9 @@ async def one_run(
         await asyncio.to_thread(daemon.cleanup)
     duration = time.time() - t0
     store = SQLiteStore(store_file)
-    assert summary is not None
-    run_id = summary.run_id
+    run_id = summary.run_id if summary is not None else _run_id(store_file)
     checks = check_run(store, run_id, reference, leaks)
+    checks["run_finished"] = [] if run_error is None else [f"run: {run_error}"]
     got = outcomes(store, run_id)
     counts = trace_counts(trace_dir)
     calls = {task: n["model_call"] for task, n in counts.items()}
@@ -567,13 +579,13 @@ async def one_run(
         chaos=budget > 0,
         duration_s=duration,
         tasks=len(ids),
-        solved=len(summary.solved),
+        solved=sum(o.solved is True for o in got.values()),
         checks=checks,
         wasted=wasted_work(store, run_id, calls, reference_calls, restarts),
         counters={
             "takeovers": sum(t.lease_epoch - 1 for t in store.tasks(run_id)),
-            "worker_restarts": summary.worker_restarts,
-            "snapshots_left": summary.snapshots_left,
+            "worker_restarts": schedulers[0].restarts if schedulers else 0,
+            "snapshots_left": summary.snapshots_left if summary is not None else None,
             "store_busy_log_lines": store_busy_lines(trace_dir),
         },
     )
@@ -663,6 +675,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--seed", type=int, default=None, help="default: random (recorded)")
     ap.add_argument("--max-runs", type=int, default=100)
     ap.add_argument("--capacity-sandboxes", type=int, default=None)
+    ap.add_argument("--run-timeout-s", type=float, default=900.0)
     ap.add_argument("--host-label", default="dev-mac")
     ap.add_argument("--out-dir", type=Path, default=RESULTS)
     ap.add_argument("--keep-work", action="store_true", help="keep the runs' stores and traces")
@@ -683,6 +696,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         seed=args.seed if args.seed is not None else random.SystemRandom().randrange(2**31),
         max_runs=args.max_runs,
         capacity_sandboxes=args.capacity_sandboxes,
+        run_timeout_s=args.run_timeout_s,
     )
     work = Path(tempfile.mkdtemp(prefix="asbx-chaos-"))
     print(
