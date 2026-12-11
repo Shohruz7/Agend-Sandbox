@@ -1,4 +1,4 @@
-.PHONY: setup build dev fmt lint test test-fast escape escape-report e2e toy-image images eval bench bench-up bench-down \
+.PHONY: setup build dev fmt lint test test-fast escape escape-report chaos e2e toy-image images eval bench bench-up bench-down \
 	vm-up vm-down vm-delete vm-shell
 
 # Runtime for Docker-backed tests: runc (default, not isolated) or runsc (gVisor).
@@ -55,7 +55,7 @@ lint:
 	$(PY) ruff format --check . ../bench
 	$(PY) ruff check . ../bench
 	$(PY) mypy
-	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py
+	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py ../bench/chaos.py
 
 # Full suite. Docker-backed tests skip with a message when Docker is unavailable.
 test:
@@ -67,7 +67,7 @@ test:
 test-fast:
 	cargo test --lib -q
 	$(PY) pytest -q -m "not docker and not e2e"
-	$(PY) pytest -q ../bench/tests
+	$(PY) pytest -q -m "not docker" ../bench/tests
 
 # Escape suite (SPEC §6.2): real attacks, one runtime (RUNTIME=runc|runsc). Prints N/N contained.
 # SOURCE=pool runs every attack in a sandbox claimed from a warm pool.
@@ -78,6 +78,13 @@ escape:
 # Same, and writes bench/results/escape-<runtime>-<date>-<sha>.json. ARGS e.g. --host-label=...
 escape-report:
 	cd bench && uv run python escape_report.py --runtime $(RUNTIME) --source $(SOURCE) $(ARGS)
+
+# E4 chaos (SPEC §12.4): fake model, 32 toy tasks at once, 200 random kills of sandboxes,
+# workers and sandboxd, each run checked against a crash-free reference. Free, but long;
+# writes bench/results/chaos-*.json. Needs the toy image (make toy-image).
+chaos:
+	cargo build -q -p sandboxd
+	cd bench && uv run python chaos.py --runtime $(RUNTIME) $(ARGS)
 
 # All 10 toy tasks through a real sandboxd with the fake model (must solve 10/10), plus the
 # isolation and failure-path end-to-end tests. Free; proves the plumbing, not the model.
