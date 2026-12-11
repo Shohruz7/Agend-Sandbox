@@ -40,4 +40,4 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 - **Cleanup:** an abandoned session destroys its sandbox; a sandbox whose lease call fails right after creation is destroyed.
 - **Worker robustness:** a busy store leaves the task for resume instead of failing it; one task's failed report doesn't stop the others; a stale session doesn't overwrite the new owner's result; one lease TTL for worker and engine.
 - **Tests added:** the run cap; active time across a resume; the property test now prices calls and varies cost and run-cap budgets (outcome mix checked); worker tests for each path above; Docker tests for git trouble the agent caused.
-- **ADR 0008 amendment** (replay by turn) drafted, awaiting acceptance.
+- **ADR 0008 amendment** (replay by turn) accepted 2026-12-10.

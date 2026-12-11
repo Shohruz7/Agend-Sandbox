@@ -122,7 +122,7 @@ The retry list above missed two failures that are transient, not something a per
 
 Both are now retried under the same policy (5 attempts, full-jitter backoff, tokens of the failed attempt counted in the call's cost). Every other 5xx still fails at once with `ModelUnavailableError`, and the 4xx rules are unchanged.
 
-### Amendment 2026-12-10 (M5a: replay by turn, for resume), proposed
+### Amendment 2026-12-10 (M5a: replay by turn, for resume), accepted
 B3 said replay serves a task's steps in order. A durable task (ADR 0003) can crash and resume mid-turn, and then asks again for a turn it was already served, so order of arrival no longer identifies the step. What changes:
 - **The fake model and cassette replay pick a step by turn:** the number of assistant messages in the request. A crash-free run asks for turns in order, so it gets exactly what B3 gave it, and M4's cassettes replay unchanged (checked in `make e2e`).
 - **A recorded retry within one turn** (several steps for the same turn) is still served in order inside that turn.
