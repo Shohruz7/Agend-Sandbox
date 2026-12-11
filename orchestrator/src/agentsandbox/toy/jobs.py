@@ -56,6 +56,9 @@ class RunSpec:
     lease_ttl_s: float = 30.0
     heartbeat_s: float = 10.0
     outage_window_s: float = 120.0  # how long to wait out an unreachable sandboxd (ADR 0007)
+    # Lease TTL the task's sandboxes are created with (None: sandboxd's default, 120 s).
+    # Shorter frees a dead worker's sandboxes sooner; their heartbeat renews at a third of it.
+    sandbox_ttl_s: int | None = None
 
     def engine_config(self) -> EngineConfig:
         return EngineConfig(budgets=self.budgets, image=self.image, lease_ttl_s=self.lease_ttl_s)
@@ -136,10 +139,21 @@ def job_factory(
         coder_client.retry = policy
         grade_client = TracedClient(client, gtrace)
         grade_client.retry = policy
-        ops = DockerOps(coder_client, spec.image, labels={"role": "coder", "task": task_id})
+        ops = DockerOps(
+            coder_client,
+            spec.image,
+            labels={"role": "coder", "task": task_id},
+            ttl_s=spec.sandbox_ttl_s,
+        )
 
         async def grader(patch: str) -> dict[str, Any]:
-            g = await grade(grade_client, spec.image, suite.grader_task(task_id), patch)
+            g = await grade(
+                grade_client,
+                spec.image,
+                suite.grader_task(task_id),
+                patch,
+                ttl_s=spec.sandbox_ttl_s,
+            )
             gtrace.emit(
                 "grade",
                 solved=g.solved,

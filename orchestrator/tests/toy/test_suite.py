@@ -112,3 +112,22 @@ def test_a_symlink_in_a_task_is_refused(tmp_path: Path) -> None:
     (dst / "repo" / "peek.py").symlink_to(dst / "gold.diff")
     with pytest.raises(ToyTaskError, match="symlink"):
         ToySuite(tmp_path).agent_task(src.name)
+
+
+def test_copies_cycle_through_the_suite_and_resolve_to_their_task() -> None:
+    ids = SUITE.copies(23)
+    assert len(ids) == len(set(ids)) == 23
+    assert ids[: len(IDS)] == IDS  # originals first, under their own ids
+    assert ids[len(IDS)] == f"{IDS[0]}~2" and ids[-1] == f"{IDS[2]}~3"
+    copy = ids[len(IDS)]
+    assert SUITE.base_id(copy) == IDS[0] and SUITE.base_id(IDS[0]) == IDS[0]
+    # A copy is the same task: the same issue, repo, grading and fake script.
+    orig, dup = SUITE.agent_task(IDS[0]), SUITE.agent_task(copy)
+    assert (dup.task_id, dup.issue, dup.files) == (copy, orig.issue, orig.files)
+    g = SUITE.grader_task(copy)
+    assert g.task_id == copy and g.fail_to_pass == SUITE.grader_task(IDS[0]).fail_to_pass
+    assert SUITE.fake_script(copy) == SUITE.fake_script(IDS[0])
+    with pytest.raises(ToyTaskError):
+        SUITE.agent_task("toy-99-nope~2")
+    with pytest.raises(ToyTaskError):
+        SUITE.copies(0)

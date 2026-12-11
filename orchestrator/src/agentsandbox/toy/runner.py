@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -166,6 +166,8 @@ class Execution:
     concurrency: int = 1  # tasks at once per worker
     sandboxd: str | None = None  # unix:///socket, for worker processes
     hold_at: dict[str, str] = field(default_factory=dict)  # worker name -> point (tests)
+    max_worker_restarts: int = 10
+    on_scheduler: Callable[[Scheduler], None] | None = None  # sees the live workers (chaos)
 
 
 async def run_tasks(
@@ -190,6 +192,9 @@ async def run_tasks(
     heartbeat_s: float = 10.0,
     outage_window_s: float = 120.0,
     hold_at: dict[str, str] | None = None,
+    sandbox_ttl_s: int | None = None,
+    max_worker_restarts: int = 10,
+    on_scheduler: Callable[[Scheduler], None] | None = None,
 ) -> RunSummary:
     """Start a run of the coder on `task_ids` through the durable engine (ADR 0003): each
     task's steps go to the event store, so a crashed task is resumed from it."""
@@ -215,13 +220,16 @@ async def run_tasks(
         lease_ttl_s=lease_ttl_s,
         heartbeat_s=heartbeat_s,
         outage_window_s=outage_window_s,
+        sandbox_ttl_s=sandbox_ttl_s,
     )
     run_id = run_id or f"toy-{uuid.uuid4().hex[:12]}"
     os.makedirs(trace_dir, exist_ok=True)
     store = AsyncStore(SQLiteStore(store_file))
     await store.create_run(run_id, spec.to_json(), _sh("git", "rev-parse", "HEAD"), time.time())
     await store.add_tasks(run_id, list(task_ids))
-    how = Execution(workers, concurrency, sandboxd, dict(hold_at or {}))
+    how = Execution(
+        workers, concurrency, sandboxd, dict(hold_at or {}), max_worker_restarts, on_scheduler
+    )
     return await _execute(client, store, store_file, run_id, spec, how, suite, hooks)
 
 
@@ -337,8 +345,16 @@ async def _processes(
         return argv
 
     scheduler = Scheduler(
-        store, run_id, how.workers, command, log_dir=Path(spec.trace_dir), env=dict(os.environ)
+        store,
+        run_id,
+        how.workers,
+        command,
+        log_dir=Path(spec.trace_dir),
+        env=dict(os.environ),
+        max_restarts=how.max_worker_restarts,
     )
+    if how.on_scheduler is not None:
+        how.on_scheduler(scheduler)
     await scheduler.run()
     return scheduler.restarts
 

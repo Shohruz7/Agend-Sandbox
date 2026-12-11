@@ -40,11 +40,13 @@ class Scheduler:
     stop_timeout_s: float = 30.0
     restarts: int = 0
     exits: list[tuple[str, int]] = field(default_factory=list)  # (worker, return code)
+    # The worker processes running now, by name (read by the chaos harness).
+    live: dict[str, asyncio.subprocess.Process] = field(default_factory=dict)
 
     async def run(self) -> None:
         if self.workers < 1:
             raise ValueError("workers must be at least 1")
-        procs: dict[str, asyncio.subprocess.Process] = {}
+        procs = self.live
         try:
             for i in range(self.workers):
                 name = f"w{i + 1}"
@@ -119,6 +121,7 @@ class Scheduler:
                 proc.kill()
                 await proc.wait()
             self.exits.append((name, proc.returncode if proc.returncode is not None else -9))
+        procs.clear()
 
 
 __all__ = ["Scheduler", "SchedulerError"]

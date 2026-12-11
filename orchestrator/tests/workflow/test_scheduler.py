@@ -102,3 +102,24 @@ def test_an_already_finished_run_starts_workers_that_exit_at_once(tmp_path: Path
     s = scheduler(tmp_path, store, "work", workers=1)
     asyncio.run(asyncio.wait_for(s.run(), 30))
     assert s.restarts == 0
+
+
+def test_live_shows_the_running_workers_and_the_restart_cap_is_configurable(
+    tmp_path: Path,
+) -> None:
+    store = store_with(tmp_path, ["a"])
+    s = scheduler(tmp_path, store, "die", workers=2)
+    s.max_restarts = 3
+    seen: list[set[str]] = []
+
+    async def go() -> None:
+        run = asyncio.create_task(s.run())
+        while not run.done():
+            seen.append(set(s.live))
+            await asyncio.sleep(0.01)
+        await run
+
+    with pytest.raises(SchedulerError, match="3 worker restarts"):
+        asyncio.run(asyncio.wait_for(go(), 30))
+    assert {"w1", "w2"} in seen or any({"w1", "w2"} <= x for x in seen)
+    assert s.restarts == 3 and s.live == {}  # stopped on the way out

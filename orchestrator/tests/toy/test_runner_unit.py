@@ -81,6 +81,7 @@ def test_the_run_spec_round_trips_through_json() -> None:
         max_usd=2.0,
         lease_ttl_s=3.0,
         outage_window_s=5.0,
+        sandbox_ttl_s=15,
     )
     assert RunSpec.from_json(json.loads(json.dumps(spec.to_json()))) == spec
 

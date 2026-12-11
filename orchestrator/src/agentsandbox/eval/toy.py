@@ -108,11 +108,12 @@ async def grade(
     patch: str,
     *,
     limits: Limits | None = None,
+    ttl_s: int | None = None,
 ) -> GradeResult:
     t0 = time.monotonic()
     suspicious = tuple(sorted(p for p in patch_paths(patch) if _SUSPICIOUS.search(p)))
     async with client.sandbox(
-        image, limits=limits, labels={"role": "grader", "task": task.task_id}
+        image, limits=limits, ttl_s=ttl_s, labels={"role": "grader", "task": task.task_id}
     ) as sb:
         await setup_repo(client, sb.id, task.repo_files)
         if patch.strip():
