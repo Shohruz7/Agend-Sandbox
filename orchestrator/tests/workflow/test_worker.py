@@ -169,3 +169,76 @@ def test_a_report_that_fails_does_not_stop_the_other_tasks(tmp_path: Path) -> No
     state: dict[str, Any] = {"running": 0, "peak": 0, "behaviour": {"a": "report_fails"}}
     results, closed = run_worker(store, state, concurrency=1)
     assert results == {"b": "ok-b", "c": "ok-c"} and sorted(closed) == ids
+
+
+# --- M5b: polling until the run is done ---
+
+
+def _factory(store: AsyncStore, state: dict[str, Any]) -> Any:
+    async def factory(lease: Lease) -> Job:
+        engine = FakeEngine(store, lease, state)
+        return Job(engine, AgentTask(lease.task_id, "issue", {}), None)  # type: ignore[arg-type]
+
+    return factory
+
+
+async def _noop(lease: Lease, out: Any, err: BaseException | None) -> None:
+    return None
+
+
+def test_until_done_takes_over_a_task_whose_worker_died(tmp_path: Path) -> None:
+    """A dead worker's task is running with a lease nobody renews: once it expires, a
+    polling worker claims it (epoch 2) and finishes it."""
+    store = setup(tmp_path, ["a", "b"])
+    dead = store.sync.claim(RUN, "dead", 0.5, time.time(), "a")  # never renewed
+    assert dead is not None
+    state: dict[str, Any] = {"running": 0, "peak": 0}
+    w = Worker(store, RUN, "alive", concurrency=2, lease_ttl_s=5, poll_s=0.05)
+    asyncio.run(asyncio.wait_for(w.run(_factory(store, state), _noop, until_done=True), 10))
+    rows = {t.task_id: t for t in store.sync.tasks(RUN)}
+    assert all(t.status == "done" for t in rows.values())
+    assert rows["a"].lease_epoch == 2 and rows["b"].lease_epoch == 1
+
+
+def test_without_until_done_the_worker_leaves_a_held_task(tmp_path: Path) -> None:
+    store = setup(tmp_path, ["a", "b"])
+    assert store.sync.claim(RUN, "other", 60, time.time(), "a") is not None
+    state: dict[str, Any] = {"running": 0, "peak": 0}
+    w = Worker(store, RUN, "w", poll_s=0.05)
+    asyncio.run(asyncio.wait_for(w.run(_factory(store, state), _noop), 10))
+    rows = {t.task_id: t.status for t in store.sync.tasks(RUN)}
+    assert rows == {"a": "running", "b": "done"}
+
+
+def test_a_task_left_after_a_store_error_is_picked_up_again(tmp_path: Path) -> None:
+    """A busy store makes the worker give the task back unreleased; with until_done the
+    same worker resumes it once its lease expires."""
+    store = setup(tmp_path, ["a"])
+    state: dict[str, Any] = {"running": 0, "peak": 0, "behaviour": {"a": "store_busy"}}
+    calls = {"n": 0}
+    real_run = FakeEngine.run
+
+    async def flaky(self: FakeEngine, task: AgentTask) -> TaskOutcome:
+        calls["n"] += 1
+        if calls["n"] > 1:
+            state["behaviour"] = {}
+        return await real_run(self, task)
+
+    FakeEngine.run = flaky  # type: ignore[method-assign]
+    try:
+        w = Worker(store, RUN, "w", lease_ttl_s=0.3, poll_s=0.05)
+        asyncio.run(asyncio.wait_for(w.run(_factory(store, state), _noop, until_done=True), 10))
+    finally:
+        FakeEngine.run = real_run  # type: ignore[method-assign]
+    row = store.sync.task(RUN, "a")
+    assert row.status == "done" and row.lease_epoch == 2 and calls["n"] == 2
+
+
+def test_giving_up_stores_the_error(tmp_path: Path) -> None:
+    store = setup(tmp_path, ["a"])
+    state: dict[str, Any] = {"running": 0, "peak": 0, "behaviour": {"a": "raise"}}
+    w = Worker(store, RUN, "w")
+    asyncio.run(w.run(_factory(store, state), _noop))
+    row = store.sync.task(RUN, "a")
+    assert row.final_reason == INTERNAL_ERROR
+    assert row.result == {"internal_error": "RuntimeError: bug in the orchestrator"}

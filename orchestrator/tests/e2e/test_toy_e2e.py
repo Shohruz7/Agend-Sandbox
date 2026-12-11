@@ -270,3 +270,13 @@ def test_the_cli_runs_one_task(sandboxd: Spawned, toy_image: str, tmp_path: Path
     )
     assert code == 0
     assert (tmp_path / "toy-01-pagination.jsonl").exists()
+    # It ran in a worker process (the default, --workers 1), not in this one.
+    assert (tmp_path / "worker-w1.log").exists()
+    sessions = {
+        json.loads(x)["session"]
+        for x in (tmp_path / "toy-01-pagination.jsonl").read_text().splitlines()
+    }
+    assert sessions == {"w1@1"}
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["workers"] == 1 and summary["solved"] == ["toy-01-pagination"]
+    assert summary["snapshots_left"] == 0 and summary["unfinished"] == []

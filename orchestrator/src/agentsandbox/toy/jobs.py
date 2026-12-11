@@ -1,0 +1,202 @@
+"""Build a toy task's job (model, traces, sandboxes, grader, engine) from the run's spec.
+
+The spec is stored as the run's config, so a worker process started with only the store
+path and run id builds exactly the jobs the run was started with, and `--resume` cannot
+change them. In-process runs and worker processes share this code.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+from typing import Any, Literal
+
+from agentsandbox.client import AsyncSandboxdClient, RetryPolicy
+from agentsandbox.eval.toy import grade
+from agentsandbox.models.base import Model
+from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
+from agentsandbox.models.fake import FakeModel
+from agentsandbox.models.openai_compat import (
+    DEEPSEEK_FLASH,
+    DEEPSEEK_V4_PRO,
+    OpenAICompatibleModel,
+    ProviderConfig,
+)
+from agentsandbox.models.prices import PriceTable
+from agentsandbox.toy.suite import ToySuite
+from agentsandbox.trace import TracedClient, TraceWriter
+from agentsandbox.workflow.budgets import Budgets
+from agentsandbox.workflow.engine import EngineConfig, TaskEngine
+from agentsandbox.workflow.ops import DockerOps
+from agentsandbox.workflow.sqlite import AsyncStore
+from agentsandbox.workflow.store import Lease
+from agentsandbox.workflow.worker import Job, JobFactory
+
+log = logging.getLogger(__name__)
+
+CassetteMode = Literal["off", "record", "replay"]
+REAL_MODELS: dict[str, ProviderConfig] = {c.model: c for c in (DEEPSEEK_FLASH, DEEPSEEK_V4_PRO)}
+MODELS = ("fake", *REAL_MODELS)
+CASSETTE_ROOT = Path(__file__).resolve().parents[3] / "tests" / "cassettes" / "toy"
+
+
+@dataclass(frozen=True)
+class RunSpec:
+    """Everything a worker needs to run the run's tasks; stored as the run's config."""
+
+    model: str
+    cassette: CassetteMode
+    image: str
+    trace_dir: str
+    cassette_dir: str = ""
+    budgets: Budgets = field(default_factory=Budgets)
+    max_usd: float | None = None
+    lease_ttl_s: float = 30.0
+    heartbeat_s: float = 10.0
+    outage_window_s: float = 120.0  # how long to wait out an unreachable sandboxd (ADR 0007)
+
+    def engine_config(self) -> EngineConfig:
+        return EngineConfig(budgets=self.budgets, image=self.image, lease_ttl_s=self.lease_ttl_s)
+
+    def to_json(self) -> dict[str, Any]:
+        d = asdict(self)
+        d["budgets"] = self.budgets.to_json()
+        return d
+
+    @classmethod
+    def from_json(cls, d: Mapping[str, Any]) -> RunSpec:
+        fields = dict(d)
+        fields["budgets"] = Budgets(**fields["budgets"])
+        return cls(**fields)
+
+
+def make_model(
+    suite: ToySuite,
+    task_id: str,
+    model: str,
+    cassette: CassetteMode,
+    cassette_dir: Path,
+    prices: PriceTable,
+) -> tuple[Model, Cassette | None]:
+    if model == "fake":
+        return FakeModel.from_file(suite.fake_script(task_id)), None
+    config = REAL_MODELS[model]
+    path = cassette_dir / f"{task_id}.json"
+    if cassette == "record":
+        return recording_model(config, prices, path)
+    if cassette == "replay":
+        return replay_model(config, prices, path)
+    return OpenAICompatibleModel(config, prices), None
+
+
+@dataclass(frozen=True)
+class RunHooks:
+    """Test hooks: wrap each task's model; run code at the engine's step points."""
+
+    wrap_model: Callable[[Model], Model] | None = None
+    at_point: Callable[[str, TaskEngine], Awaitable[None]] | None = None
+
+
+def job_factory(
+    spec: RunSpec,
+    run_id: str,
+    client: AsyncSandboxdClient,
+    store: AsyncStore,
+    *,
+    suite: ToySuite | None = None,
+    prices: PriceTable | None = None,
+    hooks: RunHooks | None = None,
+) -> JobFactory:
+    suite = suite or ToySuite()
+    prices = prices or PriceTable.load()
+    hooks = hooks or RunHooks()
+    trace_dir = Path(spec.trace_dir)
+    cassette_dir = Path(spec.cassette_dir) if spec.cassette_dir else CASSETTE_ROOT / spec.model
+    engine_config = spec.engine_config()
+
+    async def factory(lease: Lease) -> Job:
+        task_id = lease.task_id
+        task = suite.agent_task(task_id)
+        llm, tape = make_model(suite, task_id, spec.model, spec.cassette, cassette_dir, prices)
+        if hooks.wrap_model is not None:
+            llm = hooks.wrap_model(llm)
+        session = f"{lease.worker}@{lease.epoch}"
+        trace = TraceWriter(
+            trace_dir / f"{task_id}.jsonl", run_id, task_id, append=True, session=session
+        )
+        gtrace = TraceWriter(
+            trace_dir / f"{task_id}.grade.jsonl", run_id, task_id, append=True, session=session
+        )
+        # One policy for the task's sandboxd calls, coder and grader alike: waiting out an
+        # outage or `capacity` pauses the task's active time (ADR 0007).
+        policy = RetryPolicy(window_s=spec.outage_window_s)
+        coder_client = TracedClient(client, trace)
+        coder_client.retry = policy
+        grade_client = TracedClient(client, gtrace)
+        grade_client.retry = policy
+        ops = DockerOps(coder_client, spec.image, labels={"role": "coder", "task": task_id})
+
+        async def grader(patch: str) -> dict[str, Any]:
+            g = await grade(grade_client, spec.image, suite.grader_task(task_id), patch)
+            gtrace.emit(
+                "grade",
+                solved=g.solved,
+                applied=g.applied,
+                error=g.error,
+                fail_to_pass=dict(g.fail_to_pass),
+                pass_to_pass=dict(g.pass_to_pass),
+                suspicious_paths=list(g.suspicious_paths),
+            )
+            return g.to_record()
+
+        holder: dict[str, TaskEngine] = {}
+
+        async def at_point(point: str) -> None:
+            if hooks.at_point is not None:
+                await hooks.at_point(point, holder["engine"])
+
+        def extra(engine: TaskEngine) -> dict[str, Any]:
+            if tape is None or spec.cassette != "replay":
+                return {}
+            try:
+                tape.assert_complete(engine.turns_requested)
+            except CassetteError as e:
+                return {"cassette_error": str(e)}
+            return {}
+
+        engine = TaskEngine(
+            store,
+            lease,
+            ops,
+            llm,
+            grader,
+            trace,
+            config=engine_config,
+            crash=at_point,
+            result_extra=extra,
+        )
+        holder["engine"] = engine
+        policy.on_wait = engine.on_wait
+
+        async def close() -> None:
+            await ops.close()
+            trace.close()
+            gtrace.close()
+
+        return Job(engine, task, close)
+
+    return factory
+
+
+__all__ = [
+    "CASSETTE_ROOT",
+    "MODELS",
+    "REAL_MODELS",
+    "CassetteMode",
+    "RunHooks",
+    "RunSpec",
+    "job_factory",
+    "make_model",
+]

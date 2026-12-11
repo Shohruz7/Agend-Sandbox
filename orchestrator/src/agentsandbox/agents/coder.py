@@ -49,6 +49,13 @@ class CoderResult:
         d["models_returned"] = list(self.models_returned)
         return d
 
+    @classmethod
+    def from_json(cls, d: dict[str, Any], patch: str) -> CoderResult:
+        """The inverse of `to_json`, with the patch (stored apart, as the prediction)."""
+        fields = {k: v for k, v in d.items() if k != "patch_bytes"}
+        fields["models_returned"] = tuple(fields["models_returned"])
+        return cls(patch=patch, **fields)
+
 
 def attempts_json(attempts: tuple[Attempt, ...]) -> list[dict[str, Any]]:
     return [

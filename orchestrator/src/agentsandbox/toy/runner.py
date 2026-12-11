@@ -4,50 +4,54 @@ The run's event store is `<trace dir>/store.db` unless given. Each task gets two
 `<task>.jsonl` (the coder: every model call, tool call and sandbox operation) and
 `<task>.grade.jsonl` (the grader's sandbox and the grade). They're kept apart so the
 coder's trace never contains anything from the hidden tests.
+
+Tasks run in this process (`workers=0`, which tests with Python hooks use) or in worker
+processes kept alive by the scheduler. Either way the summary is built from the store,
+so it is the same whichever worker finished a task, and `resume_run` finishes a run
+whose orchestrator died.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 import os
 import platform
 import subprocess
+import sys
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any
 
 from agentsandbox.agents.coder import CoderResult
 from agentsandbox.agents.prompt import load_prompt
 from agentsandbox.client import AsyncSandboxdClient
-from agentsandbox.eval.toy import GradeResult, grade
-from agentsandbox.models.base import Model
-from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
-from agentsandbox.models.fake import FakeModel
-from agentsandbox.models.openai_compat import (
-    DEEPSEEK_FLASH,
-    DEEPSEEK_V4_PRO,
-    OpenAICompatibleModel,
-    ProviderConfig,
-)
+from agentsandbox.eval.toy import GradeResult
 from agentsandbox.models.prices import PriceTable
+from agentsandbox.toy.jobs import (
+    CASSETTE_ROOT,
+    MODELS,
+    REAL_MODELS,
+    CassetteMode,
+    RunHooks,
+    RunSpec,
+    job_factory,
+    make_model,
+)
 from agentsandbox.toy.suite import ToySuite
-from agentsandbox.trace import TracedClient, TraceWriter
 from agentsandbox.workflow.budgets import Budgets
-from agentsandbox.workflow.engine import EngineConfig, TaskEngine, TaskOutcome
-from agentsandbox.workflow.ops import DockerOps
+from agentsandbox.workflow.engine import TaskOutcome
+from agentsandbox.workflow.ops import INFRA_ERRORS
+from agentsandbox.workflow.scheduler import Scheduler
 from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
-from agentsandbox.workflow.store import Lease, LeaseLost
-from agentsandbox.workflow.worker import Job, Worker
+from agentsandbox.workflow.store import Lease, StoreError, TaskRow
+from agentsandbox.workflow.worker import INTERNAL_ERROR, Worker
 
-CassetteMode = Literal["off", "record", "replay"]
-REAL_MODELS: dict[str, ProviderConfig] = {c.model: c for c in (DEEPSEEK_FLASH, DEEPSEEK_V4_PRO)}
-MODELS = ("fake", *REAL_MODELS)
 log = logging.getLogger(__name__)
-CASSETTE_ROOT = Path(__file__).resolve().parents[3] / "tests" / "cassettes" / "toy"
 
 
 class RunError(RuntimeError):
@@ -84,10 +88,13 @@ class RunSummary:
     image: str
     trace_dir: str
     records: list[TaskRecord] = field(default_factory=list)
-    skipped: list[str] = field(default_factory=list)  # not started: the run's USD cap
+    unfinished: list[str] = field(default_factory=list)  # not done when the run stopped
     max_usd: float | None = None
     runtime: str = "unknown"  # from sandboxd's health: runsc, or runc (not isolated)
     isolated: bool | None = None
+    workers: int = 0  # worker processes; 0: in this process
+    worker_restarts: int = 0
+    snapshots_left: int = 0  # snapshots the end-of-run sweep could not delete
 
     @property
     def solved(self) -> list[str]:
@@ -108,10 +115,13 @@ class RunSummary:
             "isolated": self.isolated,
             "trace_dir": self.trace_dir,
             "max_usd": self.max_usd,
+            "workers": self.workers,
+            "worker_restarts": self.worker_restarts,
+            "snapshots_left": self.snapshots_left,
             "solved": self.solved,
             "solved_count": len(self.solved),
-            "tasks": len(self.records) + len(self.skipped),
-            "skipped": self.skipped,
+            "tasks": len(self.records) + len(self.unfinished),
+            "unfinished": self.unfinished,
             "cost_usd": self.cost_usd,
             "records": [r.to_json() for r in self.records],
         }
@@ -124,9 +134,9 @@ class RunSummary:
                 f"{c.task_id:22} {c.outcome:16} {'yes' if r.solved else 'no':6} {c.turns:>5} "
                 f"{c.input_tokens + c.output_tokens:>9} {c.cost_usd:>9.4f}"
             )
-        rows += [f"{t:22} skipped (USD cap)" for t in self.skipped]
+        rows += [f"{t:22} unfinished" for t in self.unfinished]
         rows.append(
-            f"solved {len(self.solved)}/{len(self.records) + len(self.skipped)}; "
+            f"solved {len(self.solved)}/{len(self.records) + len(self.unfinished)}; "
             f"cost ${self.cost_usd:.4f}; runtime {self.runtime}"
             f"{'' if self.isolated else ' (NOT ISOLATED)'}; traces in {self.trace_dir}"
         )
@@ -148,31 +158,14 @@ def check_model_setup(model: str, cassette: CassetteMode, max_usd: float | None)
             raise RunError(f"{var} is not set; a real run needs it (replay doesn't)")
 
 
-def make_model(
-    suite: ToySuite,
-    task_id: str,
-    model: str,
-    cassette: CassetteMode,
-    cassette_dir: Path,
-    prices: PriceTable,
-) -> tuple[Model, Cassette | None]:
-    if model == "fake":
-        return FakeModel.from_file(suite.fake_script(task_id)), None
-    config = REAL_MODELS[model]
-    path = cassette_dir / f"{task_id}.json"
-    if cassette == "record":
-        return recording_model(config, prices, path)
-    if cassette == "replay":
-        return replay_model(config, prices, path)
-    return OpenAICompatibleModel(config, prices), None
-
-
 @dataclass(frozen=True)
-class RunHooks:
-    """Test hooks: wrap each task's model; run code at the engine's step points."""
+class Execution:
+    """How to run the tasks: in this process, or in worker processes."""
 
-    wrap_model: Callable[[Model], Model] | None = None
-    at_point: Callable[[str, TaskEngine], Awaitable[None]] | None = None
+    workers: int = 0  # 0: in this process (hooks allowed)
+    concurrency: int = 1  # tasks at once per worker
+    sandboxd: str | None = None  # unix:///socket, for worker processes
+    hold_at: dict[str, str] = field(default_factory=dict)  # worker name -> point (tests)
 
 
 async def run_tasks(
@@ -191,143 +184,213 @@ async def run_tasks(
     concurrency: int = 1,
     store_path: Path | None = None,
     hooks: RunHooks | None = None,
+    workers: int = 0,
+    sandboxd: str | None = None,
+    lease_ttl_s: float = 30.0,
+    heartbeat_s: float = 10.0,
+    outage_window_s: float = 120.0,
+    hold_at: dict[str, str] | None = None,
 ) -> RunSummary:
-    """Run the coder on `task_ids` through the durable engine (ADR 0003): each task's steps
-    go to the event store, so a crashed task can be resumed from it."""
+    """Start a run of the coder on `task_ids` through the durable engine (ADR 0003): each
+    task's steps go to the event store, so a crashed task is resumed from it."""
     check_model_setup(model, cassette, max_usd)
-    suite = suite or ToySuite()
-    hooks = hooks or RunHooks()
     budgets = budgets or Budgets()
     if max_usd is not None:
         budgets = replace(budgets, run_cost_usd=max_usd)
-    prices = PriceTable.load()
-    cassette_dir = cassette_dir or CASSETTE_ROOT / model
-    # Small local file writes; blocking briefly is harmless.
-    os.makedirs(trace_dir, exist_ok=True)
-    summary = RunSummary(
-        run_id=run_id or f"toy-{uuid.uuid4().hex[:12]}",
+    store_file = store_path or trace_dir / "store.db"
+    if await asyncio.to_thread(store_file.exists):
+        raise RunError(f"{store_file} already holds a run; resume it with --resume RUN_ID")
+    spec = RunSpec(
         model=model,
         cassette=cassette,
-        prompt_version=load_prompt("coder").version,
         image=image,
         trace_dir=str(trace_dir),
+        cassette_dir=str(cassette_dir) if cassette_dir else "",
+        budgets=budgets,
         max_usd=max_usd,
+        lease_ttl_s=lease_ttl_s,
+        heartbeat_s=heartbeat_s,
+        outage_window_s=outage_window_s,
+    )
+    run_id = run_id or f"toy-{uuid.uuid4().hex[:12]}"
+    os.makedirs(trace_dir, exist_ok=True)
+    store = AsyncStore(SQLiteStore(store_file))
+    await store.create_run(run_id, spec.to_json(), _sh("git", "rev-parse", "HEAD"), time.time())
+    await store.add_tasks(run_id, list(task_ids))
+    how = Execution(workers, concurrency, sandboxd, dict(hold_at or {}))
+    return await _execute(client, store, store_file, run_id, spec, how, suite, hooks)
+
+
+async def resume_run(
+    client: AsyncSandboxdClient,
+    store_path: Path,
+    run_id: str,
+    *,
+    workers: int = 1,
+    concurrency: int = 1,
+    sandboxd: str | None = None,
+    suite: ToySuite | None = None,
+) -> RunSummary:
+    """Finish a run whose orchestrator stopped: same spec, same tasks, from the store.
+    Tasks a dead worker still holds are taken over once their leases expire."""
+    if not await asyncio.to_thread(store_path.exists):
+        raise RunError(f"no event store at {store_path}")
+    store = AsyncStore(SQLiteStore(store_path))
+    try:
+        spec = RunSpec.from_json(await store.run_config(run_id))
+    except StoreError as e:
+        raise RunError(str(e)) from e
+    check_model_setup(spec.model, spec.cassette, spec.max_usd)
+    how = Execution(workers, concurrency, sandboxd)
+    return await _execute(client, store, store_path, run_id, spec, how, suite, None)
+
+
+async def _execute(
+    client: AsyncSandboxdClient,
+    store: AsyncStore,
+    store_file: Path,
+    run_id: str,
+    spec: RunSpec,
+    how: Execution,
+    suite: ToySuite | None,
+    hooks: RunHooks | None,
+) -> RunSummary:
+    trace_dir = Path(spec.trace_dir)
+    summary = RunSummary(
+        run_id=run_id,
+        model=spec.model,
+        cassette=spec.cassette,
+        prompt_version=load_prompt("coder").version,
+        image=spec.image,
+        trace_dir=str(trace_dir),
+        max_usd=spec.max_usd,
+        workers=how.workers,
     )
     health = await client.health()
     summary.runtime, summary.isolated = health.runtime, health.isolated
     if not health.isolated:
         log.warning("sandboxd runs %s: sandboxes are NOT isolated (dev only)", health.runtime)
+    try:
+        if how.workers == 0:
+            await _in_process(client, store, run_id, spec, how, suite, hooks)
+        else:
+            if hooks is not None:
+                raise RunError("test hooks need workers=0 (they are Python callables)")
+            if how.sandboxd is None:
+                raise RunError("worker processes need the sandboxd socket (unix:///...)")
+            summary.worker_restarts = await _processes(store, store_file, run_id, spec, how)
+        summary.snapshots_left = await _sweep(client, store, run_id)
+        if all(t.status == "done" for t in await store.tasks(run_id)):
+            await store.set_run_status(run_id, "done", time.time())
+    finally:
+        await _summarise(store, run_id, summary)
+        _write_summary(trace_dir, summary)
+    return summary
 
-    store = AsyncStore(SQLiteStore(store_path or trace_dir / "store.db"))
-    config = {"model": model, "cassette": cassette, "image": image, "budgets": budgets.to_json()}
-    await store.create_run(summary.run_id, config, _sh("git", "rev-parse", "HEAD"), time.time())
-    await store.add_tasks(summary.run_id, list(task_ids))
-    engine_config = EngineConfig(budgets=budgets, image=image)
-    tapes: dict[str, Cassette | None] = {}
-    records: dict[str, TaskRecord] = {}
 
-    async def factory(lease: Lease) -> Job:
-        task_id = lease.task_id
-        task = suite.agent_task(task_id)
-        llm, tape = make_model(suite, task_id, model, cassette, cassette_dir, prices)
-        tapes[task_id] = tape
-        if hooks.wrap_model is not None:
-            llm = hooks.wrap_model(llm)
-        session = f"{lease.worker}@{lease.epoch}"
-        trace = TraceWriter(
-            trace_dir / f"{task_id}.jsonl", summary.run_id, task_id, append=True, session=session
-        )
-        gtrace = TraceWriter(
-            trace_dir / f"{task_id}.grade.jsonl",
-            summary.run_id,
-            task_id,
-            append=True,
-            session=session,
-        )
-        ops = DockerOps(
-            TracedClient(client, trace), image, labels={"role": "coder", "task": task_id}
-        )
-
-        async def grader(patch: str) -> dict[str, Any]:
-            g = await grade(TracedClient(client, gtrace), image, suite.grader_task(task_id), patch)
-            gtrace.emit(
-                "grade",
-                solved=g.solved,
-                applied=g.applied,
-                error=g.error,
-                fail_to_pass=dict(g.fail_to_pass),
-                pass_to_pass=dict(g.pass_to_pass),
-                suspicious_paths=list(g.suspicious_paths),
-            )
-            return g.to_record()
-
-        holder: dict[str, TaskEngine] = {}
-
-        async def at_point(point: str) -> None:
-            if hooks.at_point is not None:
-                await hooks.at_point(point, holder["engine"])
-
-        engine = TaskEngine(
-            store, lease, ops, llm, grader, trace, config=engine_config, crash=at_point
-        )
-        holder["engine"] = engine
-
-        async def close() -> None:
-            await ops.close()
-            trace.close()
-            gtrace.close()
-
-        return Job(engine, task, close)
+async def _in_process(
+    client: AsyncSandboxdClient,
+    store: AsyncStore,
+    run_id: str,
+    spec: RunSpec,
+    how: Execution,
+    suite: ToySuite | None,
+    hooks: RunHooks | None,
+) -> None:
+    factory = job_factory(spec, run_id, client, store, suite=suite, hooks=hooks)
 
     async def on_result(lease: Lease, out: TaskOutcome | None, err: BaseException | None) -> None:
-        task_id = lease.task_id
-        if isinstance(err, LeaseLost):
-            return  # the task's new owner reports it; this session's view is stale
         if out is None:
-            record = TaskRecord(
-                _internal_error(task_id, summary.prompt_version, err or RuntimeError("?")), None
-            )
-        else:
-            grade_result = GradeResult.from_record(out.grade) if out.grade is not None else None
-            record = TaskRecord(
-                out.result,
-                grade_result,
-                grade_error=None if grade_result is not None else "grading failed",
-            )
-            tape = tapes.get(task_id)
-            if tape is not None and cassette == "replay":
-                try:
-                    tape.assert_complete()
-                except CassetteError as e:
-                    record.cassette_error = str(e)
-        records[task_id] = record
-        summary.records = [records[t] for t in task_ids if t in records]
-        _write_summary(trace_dir, summary)
+            log.warning("%s: ended in this session without a result: %r", lease.task_id, err)
 
     worker = Worker(
         store,
-        summary.run_id,
+        run_id,
         f"worker-{os.getpid()}",
-        concurrency=concurrency,
-        lease_ttl_s=engine_config.lease_ttl_s,
+        concurrency=how.concurrency,
+        lease_ttl_s=spec.lease_ttl_s,
+        heartbeat_s=spec.heartbeat_s,
+        poll_s=min(1.0, spec.lease_ttl_s / 4),
     )
-    try:
-        await worker.run(factory, on_result)
-    finally:
-        _write_summary(trace_dir, summary)
-    return summary
+    await worker.run(factory, on_result, until_done=True)
+
+
+async def _processes(
+    store: AsyncStore, store_file: Path, run_id: str, spec: RunSpec, how: Execution
+) -> int:
+    assert how.sandboxd is not None
+
+    def command(name: str) -> list[str]:
+        argv = [sys.executable, "-m", "agentsandbox.toy.worker"]
+        argv += ["--store", str(store_file), "--run", run_id, "--sandboxd", how.sandboxd or ""]
+        argv += ["--name", name, "--concurrency", str(how.concurrency)]
+        if name in how.hold_at:
+            argv += ["--hold-at", how.hold_at[name]]
+        return argv
+
+    scheduler = Scheduler(
+        store, run_id, how.workers, command, log_dir=Path(spec.trace_dir), env=dict(os.environ)
+    )
+    await scheduler.run()
+    return scheduler.restarts
+
+
+async def _sweep(client: AsyncSandboxdClient, store: AsyncStore, run_id: str) -> int:
+    """Delete finished tasks' snapshots that their own cleanup step missed (it failed, or
+    the task shared them with one still running then). Returns how many are left."""
+    ids = await store.gc_candidates(run_id)
+    deleted: list[str] = []
+    for sid in ids:
+        try:
+            await client.delete_snapshot(sid)
+        except INFRA_ERRORS as e:
+            log.warning("could not delete snapshot %s: %s", sid, e)
+            continue
+        deleted.append(sid)
+    await store.mark_snapshots_deleted(deleted)
+    return len(ids) - len(deleted)
+
+
+def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord | None:
+    """A finished task's record, rebuilt from its stored result; None if not finished."""
+    if row.status != "done":
+        return None
+    result = row.result or {}
+    if "coder" not in result:
+        error = result.get("internal_error") or row.final_reason or "no result recorded"
+        reason = row.final_reason or INTERNAL_ERROR
+        return TaskRecord(_internal_error(row.task_id, prompt_version, reason, error), None)
+    stored = result.get("grade")
+    grade_result = GradeResult.from_record(stored) if stored is not None else None
+    return TaskRecord(
+        CoderResult.from_json(result["coder"], patch),
+        grade_result,
+        grade_error=None if grade_result is not None else "grading failed",
+        cassette_error=result.get("cassette_error") or result.get("extra_error"),
+    )
+
+
+async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary) -> None:
+    patches = {p.task_id: p.patch for p in await store.predictions(run_id)}
+    summary.records, summary.unfinished = [], []
+    for row in await store.tasks(run_id):
+        record = record_from_row(row, patches.get(row.task_id, ""), summary.prompt_version)
+        if record is None:
+            summary.unfinished.append(row.task_id)
+        else:
+            summary.records.append(record)
 
 
 def _write_summary(trace_dir: Path, summary: RunSummary) -> None:
     (trace_dir / "summary.json").write_text(json.dumps(summary.to_json(), indent=1) + "\n")
 
 
-def _internal_error(task_id: str, prompt_version: str, e: BaseException) -> CoderResult:
+def _internal_error(task_id: str, prompt_version: str, outcome: str, error: str) -> CoderResult:
     """A task the orchestrator itself failed on. Its spend, if any, is unknown here: the
     trace's model_call lines up to the failure hold what was recorded."""
     return CoderResult(
         task_id=task_id,
-        outcome="error:internal",
+        outcome=outcome,
         ended_by="error",
         patch="",
         patch_truncated=False,
@@ -338,7 +401,7 @@ def _internal_error(task_id: str, prompt_version: str, e: BaseException) -> Code
         wall_s=0.0,
         prompt_version=prompt_version,
         models_returned=(),
-        error=f"internal: {type(e).__name__}: {str(e)[:500]}",
+        error=f"internal: {error[:500]}",
     )
 
 
@@ -383,3 +446,22 @@ def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | No
     out_dir.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=1) + "\n")
     return path
+
+
+__all__ = [
+    "CASSETTE_ROOT",
+    "MODELS",
+    "REAL_MODELS",
+    "Execution",
+    "RunError",
+    "RunHooks",
+    "RunSpec",
+    "RunSummary",
+    "TaskRecord",
+    "check_model_setup",
+    "make_model",
+    "record_from_row",
+    "resume_run",
+    "run_tasks",
+    "write_results",
+]

@@ -63,3 +63,95 @@ def test_results_file_records_the_run_and_never_overwrites(tmp_path: Path) -> No
     assert env["workspace"] in ("volume", "tmpfs")
     assert doc["model"] == "fake" and doc["prompt_version"] == "coder-v1"
     assert doc["solved_count"] == 0 and doc["records"] == []
+
+
+# --- M5b: run spec, records from the store, resume flags ---
+
+
+def test_the_run_spec_round_trips_through_json() -> None:
+    from agentsandbox.toy.jobs import RunSpec
+    from agentsandbox.workflow.budgets import Budgets
+
+    spec = RunSpec(
+        model="fake",
+        cassette="off",
+        image="img",
+        trace_dir="/t",
+        budgets=Budgets(turns=7, run_cost_usd=2.0),
+        max_usd=2.0,
+        lease_ttl_s=3.0,
+        outage_window_s=5.0,
+    )
+    assert RunSpec.from_json(json.loads(json.dumps(spec.to_json()))) == spec
+
+
+def test_records_are_rebuilt_from_stored_results(tmp_path: Path) -> None:
+    from agentsandbox.toy.runner import record_from_row
+    from agentsandbox.workflow.sqlite import SQLiteStore
+
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {}, "sha", 1.0)
+    s.add_tasks("r", ["ok", "bug", "open"])
+    coder = {
+        "task_id": "ok",
+        "outcome": "submitted",
+        "ended_by": "submit",
+        "patch_bytes": 5,
+        "patch_truncated": False,
+        "turns": 2,
+        "input_tokens": 10,
+        "output_tokens": 3,
+        "cost_usd": 0.0,
+        "wall_s": 1.5,
+        "prompt_version": "coder-v1",
+        "models_returned": ["fake"],
+        "error": None,
+        "cleanup_error": None,
+    }
+    grade = {
+        "task_id": "ok",
+        "solved": True,
+        "applied": True,
+        "error": None,
+        "fail_to_pass": {},
+        "pass_to_pass": {},
+        "suspicious_paths": [],
+        "duration_s": 0.5,
+    }
+    for task, result in (
+        ("ok", {"coder": coder, "grade": grade, "cassette_error": "1 recorded step unused"}),
+        ("bug", {"internal_error": "RuntimeError: boom"}),
+    ):
+        lease = s.claim("r", "w", 30, 1.0, task)
+        assert lease is not None
+        reason = "submitted" if task == "ok" else "error:internal"
+        s.release(lease, "done", reason, 2.0, result=result)
+    rows = {t.task_id: t for t in s.tasks("r")}
+    ok = record_from_row(rows["ok"], "patch", "coder-v1")
+    assert ok is not None and ok.coder.patch == "patch" and ok.coder.models_returned == ("fake",)
+    assert ok.grade is not None and ok.grade.solved and not ok.solved  # the cassette check
+    bug = record_from_row(rows["bug"], "", "coder-v1")
+    assert bug is not None and bug.coder.outcome == "error:internal"
+    assert bug.coder.error == "internal: RuntimeError: boom"
+    assert record_from_row(rows["open"], "", "coder-v1") is None
+
+
+def test_resume_refuses_flags_that_would_change_the_run() -> None:
+    from agentsandbox.toy.__main__ import main, resume_conflicts
+
+    assert resume_conflicts(["--resume", "r", "--workers", "2"]) == []
+    assert resume_conflicts(["--resume", "r", "--model=fake", "--tasks", "a"]) == [
+        "--tasks",
+        "--model",
+    ]
+    assert main(["--resume", "r", "--sandboxd", "unix:///x", "--max-turns", "3"]) == 2
+
+
+def test_a_new_run_refuses_a_trace_dir_that_holds_a_store(tmp_path: Path) -> None:
+    import asyncio
+
+    from agentsandbox.toy.runner import run_tasks
+
+    (tmp_path / "store.db").write_bytes(b"")
+    with pytest.raises(RunError, match="--resume"):
+        asyncio.run(run_tasks(None, ["t"], image="i", trace_dir=tmp_path))  # type: ignore[arg-type]

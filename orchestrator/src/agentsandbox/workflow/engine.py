@@ -43,6 +43,7 @@ from agentsandbox.agents.wrap import issue_message, tool_result
 from agentsandbox.models.base import Model
 from agentsandbox.models.errors import ModelError
 from agentsandbox.models.types import (
+    AssistantMessage,
     Message,
     Params,
     Response,
@@ -142,6 +143,7 @@ class TaskEngine:
         clock: Callable[[], float] = time.monotonic,
         wallclock: Callable[[], float] = time.time,
         crash: CrashPoint | None = None,
+        result_extra: Callable[[TaskEngine], Mapping[str, Any]] | None = None,
     ) -> None:
         self.store = store
         self.lease = lease
@@ -155,6 +157,7 @@ class TaskEngine:
         self._clock = clock
         self._wall = wallclock
         self._crash = crash or _no_crash
+        self._result_extra = result_extra
 
         self._records: dict[StepKey, StepRecord] = {}
         self._ws: Workspace | None = None
@@ -168,6 +171,7 @@ class TaskEngine:
         self._in_step = False
         self._paused = False  # waiting on sandboxd (outage or capacity): not active time
         self._wait_started = 0.0
+        self._waits = 0
         self._store_id = ""
         self._current: StepKey | None = None
         self._fail: dict[str, Any] | None = None
@@ -183,6 +187,14 @@ class TaskEngine:
         self.last_diff = ""
         self.detector = LoopDetector("")
         self.models_returned: list[str] = []
+
+    @property
+    def turns_requested(self) -> int:
+        """Model turns this task has asked for over all its sessions: turn k's request
+        carries k assistant messages, so this is how many the conversation holds, plus
+        one if the last request got no answer the conversation kept."""
+        answered = sum(isinstance(m, AssistantMessage) for m in self.messages)
+        return answered + (1 if self.turns > answered else 0)
 
     @property
     def sandbox_id(self) -> str | None:
@@ -259,12 +271,18 @@ class TaskEngine:
             models_returned=tuple(self.models_returned),
             error=error,
         )
-        record = {
+        record: dict[str, Any] = {
             "coder": result.to_json(),
             "grade": grade,
             "tool_calls": self.tool_calls,
             "restarts": self._restarts,
         }
+        if self._result_extra is not None:
+            try:
+                record.update(self._result_extra(self))
+            except Exception as e:  # noqa: BLE001 - a reporting bug must not lose the task
+                log.exception("%s: extra result fields failed", lease.task_id)
+                record["extra_error"] = f"{type(e).__name__}: {e}"[:500]
         await self._crash("before_release")
         await self.store.release(lease, "done", outcome, self._wall(), result=record)
         self.trace.emit(
@@ -487,15 +505,21 @@ class TaskEngine:
 
     def on_wait(self, waiting: bool, reason: str) -> None:
         """The sandboxd client's retry policy calls this when it starts and stops waiting
-        out an outage or `capacity`: that time is not active time (ADR 0007)."""
+        out an outage or `capacity`: that time is not active time (ADR 0007). Waits can
+        overlap (a sandbox lease renewal and the step's own call): counted, so time
+        counts again only once the last one ends."""
         if waiting:
-            self._accrue()
-            self._paused, self._wait_started = True, self._clock()
-            self.trace.emit("wait", reason=reason, state="started", waited_s=0.0)
-        elif self._paused:
-            self._paused, self._mark = False, self._clock()
-            waited = self._mark - self._wait_started
-            self.trace.emit("wait", reason=reason, state="ended", waited_s=round(waited, 3))
+            self._waits += 1
+            if self._waits == 1:
+                self._accrue()
+                self._paused, self._wait_started = True, self._clock()
+                self.trace.emit("wait", reason=reason, state="started", waited_s=0.0)
+        elif self._waits > 0:
+            self._waits -= 1
+            if self._waits == 0:
+                self._paused, self._mark = False, self._clock()
+                waited = self._mark - self._wait_started
+                self.trace.emit("wait", reason=reason, state="ended", waited_s=round(waited, 3))
 
     async def _finish_active(self) -> None:
         await self.book_active()

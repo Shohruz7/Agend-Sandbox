@@ -287,7 +287,7 @@ class SQLiteStore:
     def tasks(self, run_id: str) -> list[TaskRow]:
         rows = (
             self._conn()
-            .execute("SELECT * FROM tasks WHERE run_id=? ORDER BY task_id", (run_id,))
+            .execute("SELECT * FROM tasks WHERE run_id=? ORDER BY rowid", (run_id,))
             .fetchall()
         )
         return [self._task_row(r) for r in rows]
@@ -307,7 +307,8 @@ class SQLiteStore:
             if task_id is not None:
                 query += " AND task_id=?"
                 args.append(task_id)
-            row = c.execute(query + " ORDER BY task_id LIMIT 1", args).fetchone()
+            # In the order the run was given its tasks.
+            row = c.execute(query + " ORDER BY rowid LIMIT 1", args).fetchone()
             if row is None:
                 return None
             epoch = row["lease_epoch"] + 1
