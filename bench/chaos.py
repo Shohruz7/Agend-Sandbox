@@ -9,6 +9,10 @@ Checks per run: every task is done; each task's outcome and patch equal the refe
 no step was completed twice; one prediction per task; no sandbox or volume is left (none
 while sandboxd keeps running past the sandboxes' lease, none after it shuts down).
 
+Kill rate: one injection every 3-8 s (uniform) across the run. ADR 0007 gives a step at
+most 5 executions whatever restarted it; at one kill every 1-4 s a turn could be hit 5 times
+before it finished (decided 2026-12-11: slow the rate, keep the ADR).
+
 Recovery time of an injection: from the kill to the first progress afterwards (a step
 completed, or the task's release) by each task it affected; the slowest of them. An
 injection that affected no running task is counted but has no recovery time.
@@ -64,7 +68,7 @@ class Config:
     concurrency: int = 8  # tasks at once per worker: workers x concurrency = tasks at once
     lease_s: float = 5.0  # task lease; a killed worker's tasks are taken over after it
     sandbox_ttl_s: int = 15  # sandbox lease; a dead worker's sandboxes are reaped after it
-    interval_s: tuple[float, float] = (1.0, 4.0)  # between injections
+    interval_s: tuple[float, float] = (3.0, 8.0)  # between injections (see the docstring)
     down_s: tuple[float, float] = (0.5, 3.0)  # how long a killed sandboxd stays down
     seed: int = 0
     max_runs: int = 100
@@ -654,7 +658,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument("--concurrency", type=int, default=8)
     ap.add_argument("--lease-s", type=float, default=5.0)
     ap.add_argument("--sandbox-ttl-s", type=int, default=15)
-    ap.add_argument("--interval-s", type=float, nargs=2, default=(1.0, 4.0), metavar=("MIN", "MAX"))
+    ap.add_argument("--interval-s", type=float, nargs=2, default=(3.0, 8.0), metavar=("MIN", "MAX"))
     ap.add_argument("--down-s", type=float, nargs=2, default=(0.5, 3.0), metavar=("MIN", "MAX"))
     ap.add_argument("--seed", type=int, default=None, help="default: random (recorded)")
     ap.add_argument("--max-runs", type=int, default=100)
