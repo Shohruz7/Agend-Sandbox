@@ -141,6 +141,17 @@ async def grade(
         await setup_repo(client, sb.id, task.repo_files)
         if patch.strip():
             r = await apply_patch(client, sb.id, patch)
+            if r.killed == "oom" and not trust_oom_death:
+                await _alive_or_raise(client, sb.id)
+            if r.killed:  # killed, not refused: say so rather than "does not apply"
+                return GradeResult(
+                    task.task_id,
+                    solved=False,
+                    applied=False,
+                    error=f"patch apply killed: {r.killed}",
+                    suspicious_paths=suspicious,
+                    duration_s=time.monotonic() - t0,
+                )
             if not r.ok:
                 return GradeResult(
                     task.task_id,

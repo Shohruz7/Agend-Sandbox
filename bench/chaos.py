@@ -8,9 +8,11 @@ is one reference run, then chaos runs until the injection target has landed.
 Checks per run: every task is done; each task's outcome, patch, grade and steps (each step
 key and its status) equal the reference run's; no step was completed twice; one prediction
 per task; no sandbox or volume is left (none while sandboxd keeps running past the
-sandboxes' lease, none after it shuts down); the injector and the run ended cleanly. The
-crash-free reference run must also solve every task and leave no sandbox and no snapshot
-behind by itself, without the reaper.
+sandboxes' lease, none after it shuts down); the injector and the run ended cleanly; no
+snapshot the store recorded is left. The crash-free reference run must also solve every task
+and leave no sandbox and no snapshot file behind by itself, without the reaper. A snapshot
+file the store never recorded (taken just before a crash, before its reference was written:
+a known limit) is counted, not failed.
 
 Kill rate: one injection every 3-8 s (uniform) across the run. ADR 0007 gives a step at
 most 5 executions whatever restarted it; at one kill every 1-4 s a turn could be hit 5 times
@@ -405,6 +407,9 @@ def summarize(reference: RunReport, runs: Sequence[RunReport], cfg: Config) -> d
         "sandboxes_left_at_run_end": sum(
             int(r.counters.get("sandboxes_left_at_run_end") or 0) for r in runs
         ),
+        "unrecorded_snapshot_files": sum(
+            int(r.counters.get("unrecorded_snapshot_files") or 0) for r in runs
+        ),
         "tasks_run": sum(r.tasks for r in runs),
         "duration_s": sum(r.duration_s for r in [reference, *runs]),
     }
@@ -451,6 +456,37 @@ def build_report(
         "reference": run_json(reference),
         "runs": [run_json(r) for r in runs],
     }
+
+
+SNAPSHOT_SUFFIX = ".tar.zst"  # sandboxd's snapshot file name: <id><suffix>
+
+
+def recorded_snapshots(store: SQLiteStore, run_id: str) -> set[str]:
+    """Every snapshot id the run's store knows: on a step, or referenced for cleanup."""
+    c = store._conn()
+    ids = {
+        str(r[0])
+        for r in c.execute(
+            "SELECT snapshot_id FROM steps WHERE run_id=? AND snapshot_id IS NOT NULL", (run_id,)
+        )
+    }
+    ids |= {
+        str(r[0])
+        for r in c.execute("SELECT snapshot_id FROM snapshot_refs WHERE run_id=?", (run_id,))
+    }
+    return ids
+
+
+def snapshot_leftovers(files: Sequence[str], recorded: set[str]) -> tuple[list[str], list[str]]:
+    """Snapshot files left after the run, split into those the store recorded (cleanup
+    should have deleted them: a bug) and those it never did (taken just before a crash, before
+    the reference was written: a known limit, M5 followups) or that aren't snapshots."""
+    known: list[str] = []
+    unknown: list[str] = []
+    for name in files:
+        sid = name.removesuffix(SNAPSHOT_SUFFIX)
+        (known if name.endswith(SNAPSHOT_SUFFIX) and sid in recorded else unknown).append(name)
+    return known, unknown
 
 
 def failed_run(index: int, chaos: bool, tasks: int, error: BaseException) -> RunReport:
@@ -758,8 +794,11 @@ async def one_run(
     clean: list[str] = []
     if summary is not None and summary.snapshots_left:
         clean.append(f"run: {summary.snapshots_left} snapshots not deleted")
-    if snapshot_files:
-        clean.append(f"run: {len(snapshot_files)} files left in the snapshot store")
+    known, unknown = snapshot_leftovers(snapshot_files, recorded_snapshots(store, run_id))
+    if known:
+        clean.append(f"run: recorded snapshots left in the store: {', '.join(known[:5])}")
+    if budget == 0 and unknown:
+        clean.append(f"run: snapshot files left after a run without crashes: {unknown[:5]}")
     if budget == 0 and left_at_end:
         clean.append(f"run: sandboxes left for the reaper: {', '.join(left_at_end)}")
     checks["clean_at_end"] = clean
@@ -780,6 +819,7 @@ async def one_run(
             "worker_restarts": schedulers[0].restarts if schedulers else 0,
             "snapshots_left": summary.snapshots_left if summary is not None else None,
             "sandboxes_left_at_run_end": len(left_at_end),
+            "unrecorded_snapshot_files": len(unknown),
             "missed_kills": injector.missed if injector is not None else 0,
             "store_busy_log_lines": store_busy_lines(trace_dir),
         },

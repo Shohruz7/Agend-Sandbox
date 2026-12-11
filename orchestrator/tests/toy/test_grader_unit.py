@@ -86,9 +86,13 @@ def test_patch_paths() -> None:
     assert patch_paths(patch) == {"pkg/mod.py", "conftest.py"}
 
 
-def _sandboxd(test_run: dict[str, object], probe: httpx.Response) -> httpx.MockTransport:
-    """A fake sandboxd: every call succeeds; the test command returns `test_run`, the
-    liveness probe (`true`) returns `probe`."""
+def _sandboxd(
+    test_run: dict[str, object],
+    probe: httpx.Response,
+    apply: dict[str, object] | None = None,
+) -> httpx.MockTransport:
+    """A fake sandboxd: every call succeeds; the test command returns `test_run`, `git
+    apply` returns `apply` (default: success), the liveness probe (`true`) returns `probe`."""
     sb = "asbx-" + "0" * 32
     ok = {
         "exit_code": 0,
@@ -111,6 +115,8 @@ def _sandboxd(test_run: dict[str, object], probe: httpx.Response) -> httpx.MockT
             cmd = json.loads(request.content)["cmd"]
             if cmd == ["true"]:
                 return probe
+            if cmd[:2] == ["git", "apply"] and apply is not None:
+                return httpx.Response(200, json=ok | apply)
             if cmd[:2] == ["sh", "-c"] and "pytest" in cmd[2]:
                 return httpx.Response(200, json=ok | test_run)
             return httpx.Response(200, json=ok)
@@ -122,12 +128,17 @@ def _sandboxd(test_run: dict[str, object], probe: httpx.Response) -> httpx.MockT
 KILLED = {"exit_code": None, "killed": "oom"}
 
 
-def _grade(transport: httpx.MockTransport, *, trust_oom_death: bool = False) -> GradeResult:
+PATCH = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
+
+
+def _grade(
+    transport: httpx.MockTransport, *, trust_oom_death: bool = False, patch: str = ""
+) -> GradeResult:
     task = ToySuite().grader_task("toy-01-pagination")
 
     async def go() -> GradeResult:
         async with AsyncSandboxdClient(transport=transport) as c:
-            return await grade(c, "img", task, "", trust_oom_death=trust_oom_death)
+            return await grade(c, "img", task, patch, trust_oom_death=trust_oom_death)
 
     return asyncio.run(go())
 
@@ -164,3 +175,27 @@ def test_a_grader_sandbox_that_died_again_on_the_retry_is_a_test_result() -> Non
     assert not g.solved and g.error == "tests killed: oom"
     assert died_during_tests("SandboxFailure: grader sandbox died during the tests (x): gone")
     assert not died_during_tests(None) and not died_during_tests("TransportError: down")
+
+
+def test_a_killed_patch_apply_is_never_graded_as_a_patch_that_does_not_apply() -> None:
+    """Found by chaos: under gVisor a `docker kill` during `git apply` returned
+    `killed: oom` with no stderr, and a correct patch was graded "does not apply"."""
+    gone = httpx.Response(404, json={"code": "not_found", "message": "sandbox not found"})
+    with pytest.raises(SandboxFailure, match="died during the tests"):
+        _grade(_sandboxd({}, gone, apply=KILLED), patch=PATCH)
+    alive = httpx.Response(
+        200,
+        json={
+            "exit_code": 0,
+            "stdout": "",
+            "stderr": "",
+            "truncated": False,
+            "duration_ms": 1,
+            "killed": None,
+        },
+    )
+    g = _grade(_sandboxd({}, alive, apply=KILLED), patch=PATCH)
+    assert not g.applied and g.error == "patch apply killed: oom"
+    refused = {"exit_code": 1, "stderr": "error: patch failed: x:1"}
+    g = _grade(_sandboxd({}, alive, apply=refused), patch=PATCH)
+    assert not g.applied and g.error == "patch does not apply: error: patch failed: x:1"

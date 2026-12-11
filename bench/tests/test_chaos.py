@@ -248,6 +248,25 @@ def test_a_kill_that_missed_is_not_an_injection(monkeypatch: pytest.MonkeyPatch)
     assert landed["sandbox"] == 1
 
 
+def test_snapshot_files_left_are_split_into_recorded_and_unrecorded(tmp_path: Path) -> None:
+    """A recorded snapshot left behind is a cleanup bug; one never recorded is the known
+    crash window (taken just before a crash, before its reference was written)."""
+    s = SQLiteStore(tmp_path / "store.db")
+    s.create_run(RUN, {}, "sha", 1.0)
+    s.add_tasks(RUN, ["a"])
+    lease = s.claim(RUN, "w1", 1000, 1.0, "a")
+    assert lease is not None
+    s.step_started(lease, StepKey("setup", 1, 0), "h", 2.0)
+    s.step_completed(lease, StepKey("setup", 1, 0), {}, 3.0, snapshot_id="aa" * 32)
+    recorded = ch.recorded_snapshots(s, RUN)
+    assert recorded == {"aa" * 32}
+    files = [f"{'aa' * 32}.tar.zst", f"{'bb' * 32}.tar.zst", ".tmp-x"]
+    assert ch.snapshot_leftovers(files, recorded) == (
+        [f"{'aa' * 32}.tar.zst"],
+        [f"{'bb' * 32}.tar.zst", ".tmp-x"],
+    )
+
+
 def test_store_busy_lines_are_counted(tmp_path: Path) -> None:
     (tmp_path / "worker-w1.log").write_text("ok\nsqlite3.OperationalError: database is locked\n")
     (tmp_path / "worker-w2.log").write_text("database is locked\n")
