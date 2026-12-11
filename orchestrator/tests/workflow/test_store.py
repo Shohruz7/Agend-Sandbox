@@ -305,3 +305,71 @@ def test_add_spend_counts_toward_task_and_run(store: SQLiteStore) -> None:
     store.add_spend(lease, 3, 4, 0.5, 1.0)
     assert store.spend(RUN, "t1").tokens == 7 and store.run_spent(RUN) == 0.5
     assert store.events(RUN, "t1")[-1].type == "uncached_spend"
+
+
+# --- schema v2 (M5b) ---
+
+
+def test_store_id_is_stable_and_differs_between_stores(tmp_path: Path) -> None:
+    a = SQLiteStore(tmp_path / "a.db")
+    b = SQLiteStore(tmp_path / "b.db")
+    assert a.store_id() == SQLiteStore(tmp_path / "a.db").store_id()
+    assert a.store_id() != b.store_id() and len(a.store_id()) == 16
+
+
+def test_release_stores_the_result_and_run_status_and_config_read_back(tmp_path: Path) -> None:
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {"model": "fake"}, "sha", 1.0)
+    s.add_tasks("r", ["t"])
+    assert s.run_config("r") == {"model": "fake"} and s.run_status("r") == "running"
+    lease = s.claim("r", "w", 30, 1.0)
+    assert lease is not None
+    s.release(lease, "done", "submitted", 2.0, result={"outcome": "submitted", "turns": 3})
+    assert s.task("r", "t").result == {"outcome": "submitted", "turns": 3}
+    s.set_run_status("r", "done", 3.0)
+    assert s.run_status("r") == "done"
+
+
+def test_gc_keeps_snapshots_an_unfinished_task_still_uses(tmp_path: Path) -> None:
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {}, "sha", 1.0)
+    s.add_tasks("r", ["a", "b"])
+    la, lb = s.claim("r", "w", 30, 1.0, "a"), s.claim("r", "w", 30, 1.0, "b")
+    assert la is not None and lb is not None
+    for sid in ("base", "a1", "a2"):
+        s.add_snapshot_ref(la, sid)
+    s.add_snapshot_ref(la, "a1")  # twice: one row
+    for sid in ("base", "b1"):
+        s.add_snapshot_ref(lb, sid)
+    # a collects while b still runs: the shared base stays.
+    assert s.gc_candidates("r", "a") == ["a1", "a2"]
+    s.mark_snapshots_deleted(["a1", "a2"])
+    s.release(la, "done", "submitted", 2.0)
+    assert s.gc_candidates("r", "a") == [] and s.gc_candidates("r") == []
+    s.release(lb, "done", "submitted", 3.0)
+    assert s.gc_candidates("r") == ["b1", "base"]  # the end-of-run sweep
+    s.mark_snapshots_deleted(["b1", "base"])
+    assert s.gc_candidates("r") == []
+    assert ("a", "base", True) in s.snapshot_refs("r")
+
+
+def test_snapshot_refs_are_fenced(tmp_path: Path) -> None:
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {}, "sha", 1.0)
+    s.add_tasks("r", ["t"])
+    old = s.claim("r", "w1", 1, 1.0)
+    assert old is not None
+    assert s.claim("r", "w2", 30, 5.0) is not None  # took over after expiry
+    with pytest.raises(LeaseLost):
+        s.add_snapshot_ref(old, "x")
+
+
+def test_a_v1_store_is_refused(tmp_path: Path) -> None:
+    p = tmp_path / "s.db"
+    SQLiteStore(p)
+    conn = sqlite3.connect(p)
+    conn.execute("UPDATE schema_version SET version=1")
+    conn.commit()
+    conn.close()
+    with pytest.raises(SchemaMismatch, match="expects 2"):
+        SQLiteStore(p)

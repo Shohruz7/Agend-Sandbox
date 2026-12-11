@@ -12,6 +12,7 @@ import asyncio
 import json
 import sqlite3
 import threading
+import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from pathlib import Path
@@ -34,11 +35,12 @@ from agentsandbox.workflow.store import (
     TaskStatus,
 )
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 BUSY_TIMEOUT_MS = 5000
 
 _SCHEMA = """
 CREATE TABLE schema_version (version INTEGER NOT NULL);
+CREATE TABLE meta (store_id TEXT NOT NULL);
 CREATE TABLE runs (
     run_id TEXT PRIMARY KEY,
     config_json TEXT NOT NULL,
@@ -61,6 +63,7 @@ CREATE TABLE tasks (
     spent_usd REAL NOT NULL DEFAULT 0,
     active_s REAL NOT NULL DEFAULT 0,
     final_reason TEXT,
+    result_json TEXT,
     PRIMARY KEY (run_id, task_id)
 );
 CREATE TABLE steps (
@@ -77,6 +80,7 @@ CREATE TABLE steps (
     tokens_in INTEGER NOT NULL DEFAULT 0,
     tokens_out INTEGER NOT NULL DEFAULT 0,
     cost_usd REAL NOT NULL DEFAULT 0,
+    cached INTEGER NOT NULL DEFAULT 0,
     snapshot_id TEXT,
     started_at REAL NOT NULL,
     ended_at REAL,
@@ -103,6 +107,14 @@ CREATE TABLE model_calls (
     ts REAL NOT NULL,
     PRIMARY KEY (run_id, task_id, request_hash)
 );
+CREATE TABLE snapshot_refs (
+    run_id TEXT NOT NULL,
+    task_id TEXT NOT NULL,
+    snapshot_id TEXT NOT NULL,
+    deleted INTEGER NOT NULL DEFAULT 0,
+    PRIMARY KEY (run_id, task_id, snapshot_id)
+);
+CREATE INDEX snapshot_refs_by_id ON snapshot_refs (snapshot_id);
 CREATE TABLE predictions (
     run_id TEXT NOT NULL,
     task_id TEXT NOT NULL,
@@ -165,6 +177,7 @@ class SQLiteStore:
                     if stmt.strip():
                         c.execute(stmt)
                 c.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
+                c.execute("INSERT INTO meta VALUES (?)", (uuid.uuid4().hex[:16],))
                 return
             row = c.execute("SELECT version FROM schema_version").fetchone()
             if row is None or row[0] != SCHEMA_VERSION:
@@ -202,6 +215,12 @@ class SQLiteStore:
             (run_id, task_id, type, canonical(payload), now),
         )
 
+    def store_id(self) -> str:
+        """A random id made with the store: part of every sandbox idempotency key, so two
+        stores that reuse a run id never collide on one sandboxd."""
+        row = self._conn().execute("SELECT store_id FROM meta").fetchone()
+        return str(row[0])
+
     # --- runs and tasks ---
 
     def create_run(self, run_id: str, config: dict[str, Any], git_sha: str, now: float) -> None:
@@ -211,6 +230,27 @@ class SQLiteStore:
                 (run_id, canonical(config), git_sha, now),
             )
             self._event(c, run_id, None, "run_created", {"git_sha": git_sha}, now)
+
+    def run_config(self, run_id: str) -> dict[str, Any]:
+        row = (
+            self._conn()
+            .execute("SELECT config_json FROM runs WHERE run_id=?", (run_id,))
+            .fetchone()
+        )
+        if row is None:
+            raise StoreError(f"no run {run_id}")
+        return dict(json.loads(row[0]))
+
+    def run_status(self, run_id: str) -> str:
+        row = self._conn().execute("SELECT status FROM runs WHERE run_id=?", (run_id,)).fetchone()
+        if row is None:
+            raise StoreError(f"no run {run_id}")
+        return str(row[0])
+
+    def set_run_status(self, run_id: str, status: str, now: float) -> None:
+        with self._tx() as c:
+            c.execute("UPDATE runs SET status=? WHERE run_id=?", (status, run_id))
+            self._event(c, run_id, None, "run_status", {"status": status}, now)
 
     def add_tasks(self, run_id: str, task_ids: Sequence[str]) -> None:
         with self._tx() as c:
@@ -231,6 +271,7 @@ class SQLiteStore:
             sandbox_id=r["sandbox_id"],
             spend=Spend(r["spent_tokens_in"], r["spent_tokens_out"], r["spent_usd"], r["active_s"]),
             final_reason=r["final_reason"],
+            result=json.loads(r["result_json"]) if r["result_json"] is not None else None,
         )
 
     def task(self, run_id: str, task_id: str) -> TaskRow:
@@ -290,14 +331,27 @@ class SQLiteStore:
             )
 
     def release(
-        self, lease: Lease, status: TaskStatus, final_reason: str | None, now: float
+        self,
+        lease: Lease,
+        status: TaskStatus,
+        final_reason: str | None,
+        now: float,
+        result: dict[str, Any] | None = None,
     ) -> None:
+        """Give the task up; `done` with its result, in one transaction, so a summary built
+        from the store is the same whichever worker finished the task."""
         with self._tx() as c:
             self._fence(c, lease)
             c.execute(
-                "UPDATE tasks SET status=?, final_reason=?, lease_owner=NULL, "
+                "UPDATE tasks SET status=?, final_reason=?, result_json=?, lease_owner=NULL, "
                 "lease_expires_at=NULL WHERE run_id=? AND task_id=?",
-                (status, final_reason, lease.run_id, lease.task_id),
+                (
+                    status,
+                    final_reason,
+                    canonical(result) if result is not None else None,
+                    lease.run_id,
+                    lease.task_id,
+                ),
             )
             payload = {
                 "worker": lease.worker,
@@ -329,6 +383,7 @@ class SQLiteStore:
             tokens_in=r["tokens_in"],
             tokens_out=r["tokens_out"],
             cost_usd=r["cost_usd"],
+            cached=bool(r["cached"]),
             started_at=r["started_at"],
             ended_at=r["ended_at"],
         )
@@ -392,13 +447,16 @@ class SQLiteStore:
         tokens_in: int = 0,
         tokens_out: int = 0,
         cost_usd: float = 0.0,
+        cached: bool = False,
     ) -> None:
+        """`cached`: the step's model call was served from the cache (a re-execution), so
+        its tokens and cost are what the call cost once, not new spend."""
         ident = (lease.run_id, lease.task_id, key.stage, key.attempt, key.seq)
         with self._tx() as c:
             # One guarded statement: the step must be `started` and the lease ours.
             cur = c.execute(
                 "UPDATE steps SET status='completed', output_json=?, snapshot_id=?, "
-                "tokens_in=?, tokens_out=?, cost_usd=?, ended_at=? "
+                "tokens_in=?, tokens_out=?, cost_usd=?, cached=?, ended_at=? "
                 "WHERE run_id=? AND task_id=? AND stage=? AND attempt=? AND seq=? "
                 "AND status='started' AND EXISTS (SELECT 1 FROM tasks t WHERE "
                 "t.run_id=steps.run_id AND t.task_id=steps.task_id "
@@ -409,6 +467,7 @@ class SQLiteStore:
                     tokens_in,
                     tokens_out,
                     cost_usd,
+                    int(cached),
                     now,
                     *ident,
                     lease.worker,
@@ -459,6 +518,65 @@ class SQLiteStore:
         if row is not None and row["status"] == "completed":
             raise StepAlreadyCompleted(f"{lease.task_id}: step {key} is already completed")
         raise StepNotStarted(f"{lease.task_id}: step {key} is not started")
+
+    # --- snapshot references (garbage collection, ADR 0003) ---
+
+    def add_snapshot_ref(self, lease: Lease, snapshot_id: str) -> None:
+        """Recorded as soon as a snapshot is taken, so one from a cut-off step is counted."""
+        with self._tx() as c:
+            self._fence(c, lease)
+            c.execute(
+                "INSERT OR IGNORE INTO snapshot_refs (run_id, task_id, snapshot_id) VALUES (?,?,?)",
+                (lease.run_id, lease.task_id, snapshot_id),
+            )
+
+    _GC_TASK = (
+        "SELECT DISTINCT r.snapshot_id FROM snapshot_refs r "
+        "WHERE r.run_id=? AND r.task_id=? AND r.deleted=0 AND r.snapshot_id NOT IN ("
+        "SELECT l.snapshot_id FROM snapshot_refs l JOIN tasks t "
+        "ON t.run_id=l.run_id AND t.task_id=l.task_id WHERE t.status!='done' "
+        "AND NOT (l.run_id=? AND l.task_id=?)) "
+        "ORDER BY r.snapshot_id"
+    )
+    _GC_RUN = (
+        "SELECT DISTINCT r.snapshot_id FROM snapshot_refs r JOIN tasks d "
+        "ON d.run_id=r.run_id AND d.task_id=r.task_id "
+        "WHERE r.run_id=? AND d.status='done' AND r.deleted=0 AND r.snapshot_id NOT IN ("
+        "SELECT l.snapshot_id FROM snapshot_refs l JOIN tasks t "
+        "ON t.run_id=l.run_id AND t.task_id=l.task_id WHERE t.status!='done') "
+        "ORDER BY r.snapshot_id"
+    )
+
+    def gc_candidates(self, run_id: str, task_id: str | None = None) -> list[str]:
+        """Snapshots of `task_id` (or of every finished task of the run) that no unfinished
+        task in this store references and that aren't deleted yet. Content addressing
+        means two tasks can share one id; the live one keeps it."""
+        conn = self._conn()
+        if task_id is not None:
+            # The task itself is still running while it collects: it doesn't count.
+            rows = conn.execute(self._GC_TASK, (run_id, task_id, run_id, task_id)).fetchall()
+        else:
+            rows = conn.execute(self._GC_RUN, (run_id,)).fetchall()
+        return [str(r[0]) for r in rows]
+
+    def mark_snapshots_deleted(self, snapshot_ids: Sequence[str]) -> None:
+        with self._tx() as c:
+            c.executemany(
+                "UPDATE snapshot_refs SET deleted=1 WHERE snapshot_id=?",
+                [(s,) for s in snapshot_ids],
+            )
+
+    def snapshot_refs(self, run_id: str) -> list[tuple[str, str, bool]]:
+        rows = (
+            self._conn()
+            .execute(
+                "SELECT task_id, snapshot_id, deleted FROM snapshot_refs WHERE run_id=? "
+                "ORDER BY task_id, snapshot_id",
+                (run_id,),
+            )
+            .fetchall()
+        )
+        return [(str(r[0]), str(r[1]), bool(r[2])) for r in rows]
 
     # --- model-call cache and spend ---
 
@@ -622,6 +740,27 @@ class AsyncStore:
     async def add_tasks(self, run_id: str, task_ids: Sequence[str]) -> None:
         await asyncio.to_thread(self.sync.add_tasks, run_id, task_ids)
 
+    async def store_id(self) -> str:
+        return await asyncio.to_thread(self.sync.store_id)
+
+    async def run_config(self, run_id: str) -> dict[str, Any]:
+        return await asyncio.to_thread(self.sync.run_config, run_id)
+
+    async def run_status(self, run_id: str) -> str:
+        return await asyncio.to_thread(self.sync.run_status, run_id)
+
+    async def set_run_status(self, run_id: str, status: str, now: float) -> None:
+        await asyncio.to_thread(self.sync.set_run_status, run_id, status, now)
+
+    async def add_snapshot_ref(self, lease: Lease, snapshot_id: str) -> None:
+        await asyncio.to_thread(self.sync.add_snapshot_ref, lease, snapshot_id)
+
+    async def gc_candidates(self, run_id: str, task_id: str | None = None) -> list[str]:
+        return await asyncio.to_thread(self.sync.gc_candidates, run_id, task_id)
+
+    async def mark_snapshots_deleted(self, snapshot_ids: Sequence[str]) -> None:
+        await asyncio.to_thread(self.sync.mark_snapshots_deleted, snapshot_ids)
+
     async def task(self, run_id: str, task_id: str) -> TaskRow:
         return await asyncio.to_thread(self.sync.task, run_id, task_id)
 
@@ -637,9 +776,14 @@ class AsyncStore:
         await asyncio.to_thread(self.sync.renew, lease, ttl_s, now, active_s)
 
     async def release(
-        self, lease: Lease, status: TaskStatus, final_reason: str | None, now: float
+        self,
+        lease: Lease,
+        status: TaskStatus,
+        final_reason: str | None,
+        now: float,
+        result: dict[str, Any] | None = None,
     ) -> None:
-        await asyncio.to_thread(self.sync.release, lease, status, final_reason, now)
+        await asyncio.to_thread(self.sync.release, lease, status, final_reason, now, result)
 
     async def set_sandbox(self, lease: Lease, sandbox_id: str | None) -> None:
         await asyncio.to_thread(self.sync.set_sandbox, lease, sandbox_id)
@@ -661,6 +805,7 @@ class AsyncStore:
         tokens_in: int = 0,
         tokens_out: int = 0,
         cost_usd: float = 0.0,
+        cached: bool = False,
     ) -> None:
         await asyncio.to_thread(
             lambda: self.sync.step_completed(
@@ -672,6 +817,7 @@ class AsyncStore:
                 tokens_in=tokens_in,
                 tokens_out=tokens_out,
                 cost_usd=cost_usd,
+                cached=cached,
             )
         )
 
