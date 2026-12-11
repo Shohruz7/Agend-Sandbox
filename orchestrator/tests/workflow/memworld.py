@@ -229,7 +229,7 @@ class MemOps:
 
 
 def solved_grader(marker: str = "fixed") -> Any:
-    async def grade(patch: str) -> dict[str, Any]:
+    async def grade(patch: str, previous_error: str | None) -> dict[str, Any]:
         return {
             "solved": marker in patch,
             "applied": True,

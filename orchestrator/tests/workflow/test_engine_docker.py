@@ -57,7 +57,9 @@ async def solve(
             traced = TracedClient(client, trace)
             ops = DockerOps(traced, image, labels={"role": "coder", "task": TASK_ID})
 
-            async def grader(patch: str, traced: TracedClient = traced) -> dict[str, Any]:
+            async def grader(
+                patch: str, previous_error: str | None, traced: TracedClient = traced
+            ) -> dict[str, Any]:
                 return (await grade(traced, image, SUITE.grader_task(TASK_ID), patch)).to_json()
 
             engine = TaskEngine(

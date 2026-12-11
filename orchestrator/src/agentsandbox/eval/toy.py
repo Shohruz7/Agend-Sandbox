@@ -102,15 +102,25 @@ def parse_statuses(output: str) -> dict[str, str]:
     return out
 
 
+DIED_DURING_TESTS = "grader sandbox died during the tests"
+
+
+def died_during_tests(error: str | None) -> bool:
+    """Whether a grade step's earlier execution failed because its sandbox died mid-test."""
+    return error is not None and DIED_DURING_TESTS in error
+
+
 async def _alive_or_raise(client: AsyncSandboxdClient, sandbox_id: str) -> None:
     """A test run killed as `oom`: under gVisor any SIGKILL death of the sandbox is
-    reported so (ADR 0002), including `docker kill`. If the sandbox is gone, grading didn't
-    happen: raise so the grade step restarts instead of recording a failed test run. A
-    sandbox still alive (runc) had a real out-of-memory kill: a test result."""
+    reported so (ADR 0002), a real out-of-memory kill and a `docker kill` alike, and the
+    sandbox is gone either way. Gone: raise, so the grade step runs once more instead of
+    recording a failed test run (a one-off kill is infrastructure). The caller passes
+    `trust_oom_death` on that retry: dying again is a real out-of-memory test run (decided
+    2026-12-11). A sandbox still alive (runc) had a real out-of-memory kill: a test result."""
     try:
         await client.exec(sandbox_id, ["true"], timeout_s=10)
     except NotFound as e:
-        raise SandboxFailure(f"grader sandbox {sandbox_id} died during the tests: {e}") from e
+        raise SandboxFailure(f"{DIED_DURING_TESTS} ({sandbox_id}): {e}") from e
 
 
 async def grade(
@@ -121,6 +131,7 @@ async def grade(
     *,
     limits: Limits | None = None,
     ttl_s: int | None = None,
+    trust_oom_death: bool = False,
 ) -> GradeResult:
     t0 = time.monotonic()
     suspicious = tuple(sorted(p for p in patch_paths(patch) if _SUSPICIOUS.search(p)))
@@ -149,7 +160,7 @@ async def grade(
             timeout_s=task.timeout_s,
             max_output_bytes=_OUTPUT_BYTES,
         )
-        if r.killed == "oom":
+        if r.killed == "oom" and not trust_oom_death:
             await _alive_or_raise(client, sb.id)
     statuses = parse_statuses(r.stdout)
     f2p = {t: statuses.get(t, "MISSING") for t in task.fail_to_pass}

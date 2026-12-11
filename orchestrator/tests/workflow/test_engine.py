@@ -24,6 +24,7 @@ from agentsandbox.models.types import (
     Usage,
     UserMessage,
 )
+from agentsandbox.tools import SandboxFailure
 from agentsandbox.trace import validate_line
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import TaskOutcome, _outcome
@@ -467,8 +468,26 @@ def test_an_agent_that_breaks_its_repo_is_not_restarted_as_a_lost_sandbox(
     assert r.outcome == "no_patch" and r.error is not None and "capture" in r.error
 
 
+def test_the_grade_retry_is_told_why_the_previous_grading_failed(tmp_path: Path) -> None:
+    """A grader sandbox that died mid-test restarts the grade step once; the retry gets the
+    error, so a second death can be graded as a real out-of-memory test run."""
+    seen: list[str | None] = []
+
+    async def dies_then_grades(patch: str, previous_error: str | None) -> dict[str, Any]:
+        seen.append(previous_error)
+        if previous_error is None:
+            raise SandboxFailure("grader sandbox died during the tests (asbx-1): gone")
+        return {"solved": False, "applied": True, "error": "tests killed: oom"}
+
+    h = harness(tmp_path, [FIX, SUBMIT], grader=dies_then_grades)
+    out = go(h)
+    assert seen[0] is None and seen[1] is not None and "died during the tests" in seen[1]
+    assert out.restarts == 1 and out.grade is not None
+    assert out.grade["error"] == "tests killed: oom" and out.result.outcome == "submitted"
+
+
 def test_a_grader_bug_keeps_the_patch_and_the_prediction(tmp_path: Path) -> None:
-    async def broken(patch: str) -> dict[str, Any]:
+    async def broken(patch: str, previous_error: str | None) -> dict[str, Any]:
         raise KeyError("fail_to_pass")
 
     h = harness(tmp_path, [FIX, SUBMIT], grader=broken)

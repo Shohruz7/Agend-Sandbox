@@ -163,6 +163,7 @@ class TaskEngine:
         self._creates = 0
         self._executions = 0
         self._restarts = 0
+        self._previous_error: str | None = None  # the running step's last failed execution
         # Active time (ADR 0007): booked to the store at each step end and by heartbeat.
         self._booked = 0.0
         self._unsent = 0.0  # active time accrued locally, not yet booked to the store
@@ -359,7 +360,7 @@ class TaskEngine:
 
             async def body() -> dict[str, Any]:
                 try:
-                    return {"grade": await self.grader(patch)}
+                    return {"grade": await self.grader(patch, self._previous_error)}
                 except INFRA_ERRORS:
                     raise  # restart the step
                 except Exception as e:  # noqa: BLE001 - a grader bug must not lose the patch
@@ -448,6 +449,7 @@ class TaskEngine:
                 )
             self._begin(key)
             await self._crash(f"after_started:{key.stage}")
+            self._previous_error = last_error
             try:
                 output = await body()
             except INFRA_ERRORS as e:

@@ -3,10 +3,14 @@ hand-built event stores (no Docker)."""
 
 from __future__ import annotations
 
+import asyncio
 import json
 import random
 import sys
+from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
 
 import pytest
 
@@ -40,27 +44,48 @@ def finished_store(
     return s
 
 
-REF = {
-    "a": ch.Outcome("submitted", "patch-a", True),
-    "b": ch.Outcome("submitted", "patch-b", True),
-}
 NO_LEAKS: dict[str, list[str]] = {"while_running": [], "after_shutdown": []}
 
 
-def test_a_clean_run_passes_every_check(tmp_path: Path) -> None:
+@pytest.fixture
+def REF(tmp_path_factory: pytest.TempPathFactory) -> dict[str, ch.Outcome]:
+    """The reference: a clean run of tasks a and b."""
+    s = finished_store(tmp_path_factory.mktemp("ref"), {"a": "patch-a", "b": "patch-b"})
+    return ch.outcomes(s, RUN)
+
+
+def test_a_clean_run_passes_every_check(tmp_path: Path, REF: dict[str, ch.Outcome]) -> None:
     s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"})
-    checks = ch.check_run(s, RUN, REF, NO_LEAKS)
+    checks = ch.check_run(s, RUN, REF, NO_LEAKS, expected_tasks=2)
     assert set(checks) == {
+        "task_count",
         "terminal",
         "matches_reference",
+        "same_steps",
         "no_double_completion",
         "one_prediction",
         "no_leaks",
     }
     assert all(not v for v in checks.values())
+    assert REF["a"].steps == ("coder/1/1=completed", "predict/1/0=completed", "setup/1/0=completed")
 
 
-def test_each_check_catches_its_failure(tmp_path: Path) -> None:
+def test_a_different_task_count_or_path_is_caught(
+    tmp_path: Path, REF: dict[str, ch.Outcome]
+) -> None:
+    """Same patch, but a turn more (or fewer) than the reference: the task took another
+    path, so completed steps weren't replayed as they should be."""
+    s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"})
+    conn = s._conn()
+    conn.execute("DELETE FROM steps WHERE task_id='b' AND stage='coder'")
+    conn.commit()
+    checks = ch.check_run(s, RUN, REF, NO_LEAKS, expected_tasks=3)
+    assert checks["task_count"] == ["run: 2 tasks, expected 3"]
+    assert checks["same_steps"] == ["b: extra [], missing ['coder/1/1=completed']"]
+    assert ch.failed_tasks(checks) == {"b"}  # task_count is about the run, not a task
+
+
+def test_each_check_catches_its_failure(tmp_path: Path, REF: dict[str, ch.Outcome]) -> None:
     s = finished_store(tmp_path, {"a": "patch-a", "b": "other"}, outcome="submitted")
     s.add_tasks(RUN, ["c"])  # never ran: not terminal, no prediction
     lease = s.claim(RUN, "w2", 1000, 50.0, "a")
@@ -85,7 +110,7 @@ def test_each_check_catches_its_failure(tmp_path: Path) -> None:
     assert ch.failed_tasks(checks) == {"a", "b", "c"}
 
 
-def test_an_outcome_that_differs_is_caught(tmp_path: Path) -> None:
+def test_an_outcome_that_differs_is_caught(tmp_path: Path, REF: dict[str, ch.Outcome]) -> None:
     s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"}, outcome="error:sandbox")
     checks = ch.check_run(s, RUN, REF, NO_LEAKS)
     assert checks["matches_reference"] == [
@@ -94,7 +119,9 @@ def test_an_outcome_that_differs_is_caught(tmp_path: Path) -> None:
     ]
 
 
-def test_a_grade_that_differs_with_the_same_patch_is_caught(tmp_path: Path) -> None:
+def test_a_grade_that_differs_with_the_same_patch_is_caught(
+    tmp_path: Path, REF: dict[str, ch.Outcome]
+) -> None:
     """The same patch graded unsolved under chaos is a different final output."""
     s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"}, solved=False)
     checks = ch.check_run(s, RUN, REF, NO_LEAKS)
@@ -107,8 +134,11 @@ def test_a_grade_that_differs_with_the_same_patch_is_caught(tmp_path: Path) -> N
 def test_recovery_time_is_the_slowest_affected_task(tmp_path: Path) -> None:
     s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"})
     done = ch.completions(s, RUN)
-    assert done["a"] == [10.0, 20.0, 30.0, 40.0]  # the release counts as progress
+    # (started, completed); the release counts as progress
+    assert done["a"] == [(9.0, 10.0), (19.0, 20.0), (29.0, 30.0), (40.0, 40.0)]
     assert ch.recovery_time(12.0, ["a"], done) == pytest.approx(8.0)
+    # A step in flight at the kill that completes without noticing it doesn't count.
+    assert ch.recovery_time(9.5, ["a"], done) == pytest.approx(10.5)
     assert ch.recovery_time(25.0, ["a", "b"], done) == pytest.approx(5.0)
     assert ch.recovery_time(31.0, ["a"], done) == pytest.approx(9.0)  # only its release left
     assert ch.recovery_time(41.0, ["a"], done) is None  # no progress after it
@@ -150,15 +180,88 @@ def test_model_calls_are_read_from_traces_and_survive_a_cut_off_line(tmp_path: P
     assert ch.trace_counts(tmp_path)["a"]["step_restart"] == 1
 
 
-def test_docker_ps_lines_give_the_container_and_its_task() -> None:
-    out = "e03362244fc5 toy-01-pagination~2\nabc123 \n\n"
-    assert ch.parse_ps(out) == [("e03362244fc5", "toy-01-pagination~2"), ("abc123", "")]
+def test_docker_ps_lines_give_the_container_its_sandbox_role_and_task() -> None:
+    out = "e03362244fc5\tasbx-1\tcoder\ttoy-01-pagination~2\nabc123\tasbx-2\t\t\n\n"
+    assert ch.parse_ps(out) == [
+        ch.Container("e03362244fc5", "asbx-1", "coder", "toy-01-pagination~2"),
+        ch.Container("abc123", "asbx-2", "", ""),
+    ]
+
+
+def test_a_sandbox_kill_affects_its_task_only_if_the_task_uses_it_now() -> None:
+    running = {"a": SimpleNamespace(sandbox_id="asbx-1"), "b": SimpleNamespace(sandbox_id=None)}
+    coder = ch.Container("c1", "asbx-1", "coder", "a")
+    assert ch.sandbox_affects(coder, running, set()) == ["a"]
+    orphan = ch.Container("c2", "asbx-9", "coder", "a")  # a dead worker's, not the current one
+    assert ch.sandbox_affects(orphan, running, set()) == []
+    grader = ch.Container("c3", "asbx-3", "grader", "b")
+    assert ch.sandbox_affects(grader, running, {"b"}) == ["b"]
+    assert ch.sandbox_affects(grader, running, set()) == []  # not grading now: a leftover
+    done = ch.Container("c4", "asbx-4", "coder", "z")  # its task isn't running
+    assert ch.sandbox_affects(done, running, set()) == []
+
+
+def test_settling_drops_finished_tasks_and_fails_injections_of_a_failed_run() -> None:
+    done = {"a": [(11.0, 12.0)], "b": [(11.0, 13.0)]}
+    hit = ch.Injection("sandbox", "c1", 10.0, 1.0, ["a"])
+    late = ch.Injection("worker", "w1", 10.0, 1.0, ["b", "c"])  # c had already finished
+    idle = ch.Injection("worker", "w2", 10.0, 1.0, [])
+    ch.settle_injections([hit, late, idle], {"terminal": []}, done, {"c": 9.0, "b": 14.0})
+    assert hit.recovered is True and hit.recovery_s == pytest.approx(2.0)
+    assert late.affected == ["b"] and late.recovered is True
+    assert idle.recovered is None and idle.recovery_s is None
+    # A leak (a run-level check) leaves no injection of the run recovered.
+    ch.settle_injections([hit], {"no_leaks": ["after_shutdown: x"]}, done, {})
+    assert hit.recovered is False
+
+
+class _FakeStore:
+    def tasks(self, run_id: str) -> list[Any]:
+        return [
+            SimpleNamespace(task_id="a", status="running", sandbox_id="asbx-1", lease_owner="w1")
+        ]
+
+    def steps(self, run_id: str, task_id: str) -> list[Any]:
+        return []
+
+
+def test_a_kill_that_missed_is_not_an_injection(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`docker kill` of a container already gone: counted as missed, not as an injection."""
+    results = iter([False, False, True])
+
+    async def containers(instance: str) -> list[ch.Container]:
+        return [ch.Container("c1", "asbx-1", "coder", "a")]
+
+    async def kill(container: str) -> bool:
+        return next(results)
+
+    monkeypatch.setattr(ch, "_containers", containers)
+    monkeypatch.setattr(ch, "_docker_kill", kill)
+    cfg = ch.Config(runtime="runc", interval_s=(0.0, 0.0))
+    daemon = SimpleNamespace(instance="py-x")
+    landed: Counter[str] = Counter({"worker": 1, "sandboxd": 1})  # so sandbox is picked
+    inj = ch.Injector(cfg, random.Random(1), daemon, _FakeStore(), [], 1, 0.0, landed)  # type: ignore[arg-type]  # noqa: S311
+    inj.run_id = "r"
+    asyncio.run(inj.loop())
+    assert inj.missed == 2 and len(inj.injections) == 1
+    assert inj.injections[0].affected == ["a"] and inj.injections[0].role == "coder"
+    assert landed["sandbox"] == 1
 
 
 def test_store_busy_lines_are_counted(tmp_path: Path) -> None:
     (tmp_path / "worker-w1.log").write_text("ok\nsqlite3.OperationalError: database is locked\n")
     (tmp_path / "worker-w2.log").write_text("database is locked\n")
     assert ch.store_busy_lines(tmp_path) == 2
+
+
+def test_pick_kind_picks_a_kind_not_landed_yet_first() -> None:
+    rng = random.Random(3)  # noqa: S311
+    landed = {"sandbox": 4, "worker": 2}
+    assert {ch.pick_kind(rng, dict.fromkeys(ch.KINDS, True), landed) for _ in range(10)} == {
+        "sandboxd"
+    }
+    no_target = {"sandbox": True, "worker": True, "sandboxd": False}
+    assert ch.pick_kind(rng, no_target, landed) in ("sandbox", "worker")
 
 
 def test_pick_kind_is_seeded_and_skips_kinds_without_a_target() -> None:
@@ -186,29 +289,33 @@ def _inj(kind: str, affected: list[str], recovery: float | None, ok: bool) -> ch
 
 
 def test_summary_counts_kinds_recovery_and_passes_only_when_everything_did() -> None:
-    cfg = ch.Config(runtime="runc", injections=4)
+    cfg = ch.Config(runtime="runc", injections=3, tasks=4)
     ref = ch.RunReport("ref", False, 5.0, 4, 4, checks={"terminal": []})
     runs = [
         _run(True, [_inj("sandbox", ["a"], 1.0, True), _inj("worker", [], None, False)]),
         _run(True, [_inj("sandboxd", ["a", "b"], 3.0, True), _inj("worker", ["b"], 6.0, True)]),
     ]
     s = ch.summarize(ref, runs, cfg)
-    assert s["passed"] and s["injections"] == 4
-    assert s["injections_by_kind"] == {"sandbox": 1, "worker": 2, "sandboxd": 1}
+    assert s["passed"] and s["injections"] == 3  # only the ones that affected a task
+    assert s["injections_by_kind"] == {"sandbox": 1, "worker": 1, "sandboxd": 1}
     assert s["injections_affecting_no_task"] == 1 and s["recovery_rate"] == 1.0
     assert s["recovery_s"] is not None and s["recovery_s"]["mean"] == pytest.approx(10 / 3)
     assert s["recovery_s_by_kind"]["worker"]["n"] == 1
     assert s["wasted"] == {"step_reexecutions": 4, "extra_model_calls": 2}
     # A failed run, too few injections, or a kind that never landed: not passed.
     assert not ch.summarize(ref, [*runs, _run(False, [])], cfg)["passed"]
-    assert not ch.summarize(ref, runs, ch.Config(runtime="runc", injections=5))["passed"]
-    one_kind = [_run(True, [_inj("worker", ["a"], 1.0, True)] * 4)]
+    assert not ch.summarize(ref, runs, ch.Config(runtime="runc", injections=4, tasks=4))["passed"]
+    # A reference that didn't solve every task: nothing to trust a match against.
+    weak = ch.RunReport("ref", False, 5.0, 4, 3, checks={"terminal": []})
+    s0 = ch.summarize(weak, runs, cfg)
+    assert not s0["passed"] and not s0["reference_passed"]
+    one_kind = [_run(True, [_inj("worker", ["a"], 1.0, True)] * 3)]
     s1 = ch.summarize(ref, one_kind, cfg)
     assert not s1["passed"] and s1["kinds_missing"] == ["sandbox", "sandboxd"]
 
 
 def test_report_is_json_and_output_never_overwrites(tmp_path: Path) -> None:
-    cfg = ch.Config(runtime="runsc", injections=1)
+    cfg = ch.Config(runtime="runsc", injections=1, tasks=4)
     ref = ch.RunReport("ref", False, 5.0, 4, 4, checks={"terminal": []})
     runs = [_run(True, [_inj("sandbox", ["a"], 1.0, True)])]
     report = ch.build_report(cfg, {"git_commit": "abc"}, ref, runs)

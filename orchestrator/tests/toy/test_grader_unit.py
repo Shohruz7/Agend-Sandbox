@@ -13,6 +13,7 @@ from agentsandbox.eval.toy import (
     _SUSPICIOUS,
     CONFLICT,
     GradeResult,
+    died_during_tests,
     grade,
     parse_statuses,
     patch_paths,
@@ -121,12 +122,12 @@ def _sandboxd(test_run: dict[str, object], probe: httpx.Response) -> httpx.MockT
 KILLED = {"exit_code": None, "killed": "oom"}
 
 
-def _grade(transport: httpx.MockTransport) -> GradeResult:
+def _grade(transport: httpx.MockTransport, *, trust_oom_death: bool = False) -> GradeResult:
     task = ToySuite().grader_task("toy-01-pagination")
 
     async def go() -> GradeResult:
         async with AsyncSandboxdClient(transport=transport) as c:
-            return await grade(c, "img", task, "")
+            return await grade(c, "img", task, "", trust_oom_death=trust_oom_death)
 
     return asyncio.run(go())
 
@@ -153,3 +154,13 @@ def test_a_real_out_of_memory_kill_in_a_live_sandbox_is_a_test_result() -> None:
     )
     g = _grade(_sandboxd(KILLED, ok))
     assert not g.solved and g.error == "tests killed: oom"
+
+
+def test_a_grader_sandbox_that_died_again_on_the_retry_is_a_test_result() -> None:
+    """A real out-of-memory test run under gVisor kills the sandbox every time: on the
+    retry it is graded like runc grades it, not restarted until grading fails."""
+    gone = httpx.Response(404, json={"code": "not_found", "message": "sandbox not found"})
+    g = _grade(_sandboxd(KILLED, gone), trust_oom_death=True)
+    assert not g.solved and g.error == "tests killed: oom"
+    assert died_during_tests("SandboxFailure: grader sandbox died during the tests (x): gone")
+    assert not died_during_tests(None) and not died_during_tests("TransportError: down")

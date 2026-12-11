@@ -36,3 +36,7 @@
 | 2026-12-11 | Sandbox lease heartbeats run without the retry policy | Their waits would pause the task's clock while its step is working |
 | 2026-12-11 | A worker exits when its scheduler is gone; SIGTERM stops the CLI like Ctrl-C | No unsupervised workers next to a later `--resume` |
 
+| 2026-12-11 | M5c: a grader sandbox that died during the tests (gVisor reports any SIGKILL death as `oom`, ADR 0002) restarts the grade step once; dying again on the retry is graded as a real out-of-memory test run (`tests killed: oom`, unsolved), as under runc | Decided with the human. A one-off kill is infrastructure; a memory bomb repeats, and must grade the same on both runtimes instead of ending "grading failed" after 5 attempts. Found by the chaos harness |
+| 2026-12-11 | M5c: chaos kills every 3-8 s, not 1-4 s | Decided with the human. At 1-4 s a turn could be hit 5 times before finishing, hitting ADR 0007's per-step limit; the ADR stays |
+| 2026-12-11 | M5c: only kills that affected a running task count toward the 200; kills that hit nothing and kills of a container already gone are reported apart | Reviewer: otherwise the headline number rests on fewer real crashes |
+| 2026-12-11 | M5c: recovery time ends at progress made by a step started after the kill | A step already in flight that completes without noticing the kill would show near-zero recovery |

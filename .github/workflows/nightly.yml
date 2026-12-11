@@ -74,7 +74,7 @@ jobs:
           if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi
 
   # E4: 32 toy tasks with the fake model (free), 200 random kills of sandboxes, workers and
-  # sandboxd, every run checked against a crash-free reference. About 40 minutes on a 4-CPU VM.
+  # sandboxd, every run checked against a crash-free reference.
   chaos-gvisor:
     runs-on: ubuntu-latest
     timeout-minutes: 120
@@ -99,7 +99,7 @@ jobs:
         run: make toy-image
 
       - name: Chaos run and report (runsc, 200 injections)
-        run: make chaos RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/chaos"
+        run: make chaos RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/chaos --work-dir=$RUNNER_TEMP/chaos-work --keep-work"
 
       - name: Upload report
         if: always()
@@ -108,6 +108,15 @@ jobs:
           name: chaos-runsc-${{ github.run_id }}
           path: ${{ runner.temp }}/chaos/chaos-*.json
           if-no-files-found: error
+
+      # Stores, traces and worker logs of every run, to debug a failure.
+      - name: Upload run files
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-work-${{ github.run_id }}
+          path: ${{ runner.temp }}/chaos-work
+          if-no-files-found: ignore
 
       - name: No leaked sandboxes
         if: always()

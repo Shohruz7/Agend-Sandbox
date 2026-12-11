@@ -121,5 +121,5 @@ def test_live_shows_the_running_workers_and_the_restart_cap_is_configurable(
 
     with pytest.raises(SchedulerError, match="3 worker restarts"):
         asyncio.run(asyncio.wait_for(go(), 30))
-    assert {"w1", "w2"} in seen or any({"w1", "w2"} <= x for x in seen)
+    assert any({"w1", "w2"} <= x for x in seen)
     assert s.restarts == 3 and s.live == {}  # stopped on the way out
