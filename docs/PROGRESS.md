@@ -14,8 +14,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
 
 ## Next
-1. M5a done (engine, store, budgets, loops, property test; runner on the engine): [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md). Push, then open a draft PR so CI runs
-2. M5b: worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`
+1. M5a done, CI green on draft PR #5: [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
+2. M5b built (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`); review, push, CI on PR #5
 3. M5c: chaos harness (200 injections), nightly
 
 ## Decisions log

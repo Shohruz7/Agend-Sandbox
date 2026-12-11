@@ -2,17 +2,26 @@
 
 ## Known limits (M5a)
 - **A crash between a model call returning and `record_call`** loses that call's accounting: it's asked again on resume, and the first call's cost isn't recorded. The window is a few lines of code.
-- **Sandbox idempotency keys** are `run:task:step:epoch:n`. A run id reused with a fresh store would collide on the same sandboxd. Add a per-store nonce to the key (M5b).
 - **The run USD cap under concurrency** is checked before and after each call, so each task running at once can overshoot it by one call.
-- **The Docker restart test destroys the sandbox through sandboxd's API.** The acceptance criterion says `docker kill`; that path is M5b's.
 
-## From the M5a review (not fixed yet)
-- **Step rows for a re-executed turn served from the cache record 0 tokens**, so step rows don't add up to task spend; M5c's "wasted tokens" report needs the cached usage with a flag.
-- **`skipped` in the runner summary is never filled** now that the run cap ends tasks `budget_exceeded:run_cost`. Remove it or fill it.
-- **Traces append across resumes,** so reusing `--trace-dir` for a new run mixes runs in one `<task>.jsonl`. Refuse a non-empty trace dir for a new run, or key files by run id.
-- **`runs.status` is never updated.**
-- **`capacity` and transport errors restart a step at once, with no backoff** (ADR 0007's backoff is M5b). Until then keep `--concurrency` within sandboxd's capacity (said in the CLI help).
-- **A busy store abandons the task until its lease expires;** the in-process worker doesn't come back for it. M5b's `--resume` and worker processes pick it up.
+## Known limits (M5b)
+- **Snapshot cleanup sees one store.** Snapshots are content-addressed, so two stores running the same toy task at once on one sandboxd could delete each other's shared snapshot; the affected task would end `error:sandbox` after its restarts. Chaos runs use one store.
+- **A snapshot taken just before a crash, before its reference is written,** is never deleted (a window of one store write).
+- **When sandboxd stays down past the window,** the task's snapshots can't be deleted; they stay on disk and the summary's `snapshots_left` counts them.
+- **A sandbox a killed orchestrator hadn't yet recorded** (a create in flight, the grader's own sandbox) is removed by sandboxd's lease reaper, up to 120 s later (the default TTL).
+- **The cassette check across sessions** counts an earlier session's turns as served by turn number; a recorded retry inside such a turn isn't verified.
+- **A resumed run's workers reuse the names `w1`, `w2`, ...** Fencing is by epoch, so it's safe; traces tell sessions apart by `name@epoch`.
 
-## For M5b
-- Worker processes (`SIGKILL` and lease takeover), sandboxd killed and restarted mid-run, `capacity` waited out, snapshot GC, `--resume`, on both runtimes.
+## Resolved in M5b (from M5a)
+- Sandbox idempotency keys now start with a per-store id.
+- Cached-turn step rows record the cached call's usage, flagged `cached`.
+- `skipped` is now `unfinished`: tasks not done when the run stopped.
+- A new run refuses a trace dir that already holds a store (`--resume` instead).
+- `runs.status` is set `done` when every task is.
+- `capacity` and outages are waited out with ADR 0007's backoff, without counting as active time.
+- A task left after a store error is picked up again by a polling worker.
+- The Docker restart path is tested with `docker kill`, as the acceptance criterion says.
+
+## For M5c
+- The chaos harness drives `--workers` runs with this module's kill points: worker `SIGKILL`, sandboxd `SIGKILL` and restart, `docker kill`.
+- Wasted-work report: step rows flagged `cached` plus `step_restart` events.

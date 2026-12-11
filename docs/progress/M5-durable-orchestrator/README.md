@@ -1,9 +1,9 @@
 # M5: Durable orchestrator
 
-**Status:** M5a done 2026-12-10, reviewer findings fixed (below); M5b and M5c not started.
+**Status:** M5a done 2026-12-10; M5b built 2026-12-11 (review pending); M5c not started.
 - **M5a** (event store, durable steps, budgets, loop detection, resume property test, engine-backed runner): done 2026-12-10.
-- **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): next.
-- **M5c** (chaos harness, 200 injections, nightly): after M5b.
+- **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): built 2026-12-11.
+- **M5c** (chaos harness, 200 injections, nightly): next.
 
 Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 0003 (engine), 0004 (event store), 0007 (budgets, retries)
 
@@ -21,11 +21,30 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 - **Toy runner on the engine:** `python -m agentsandbox.toy` runs through the store (`<trace dir>/store.db`) and the worker; new `--concurrency`, `--store`, `--max-active-s`. The old in-memory coder loop is gone; its scenarios are ported to `tests/workflow/test_engine.py`.
 - **Traces:** schema v2; lines carry a `session`; traces append across resumes, with `resumed` and `step_restart` events.
 
+## What changed (M5b)
+- **Worker processes and a scheduler:** `python -m agentsandbox.toy --workers N` (default 1; `0` runs in-process for tests with hooks) starts N `python -m agentsandbox.toy.worker` processes (`workflow/scheduler.py`). A worker that exits while tasks remain is replaced under a new name; too many restarts stop the run. Workers keep polling until every task is done, so a dead worker's task is taken over when its lease expires (epoch bump, its old sandbox destroyed first).
+- **Run spec in the store** (`toy/jobs.py`): model, cassette, image, budgets, trace dir, lease and outage settings are the run's stored config; a worker process needs only the store path and run id. The job factory is shared by in-process runs and workers.
+- **sandboxd outages and capacity** (`client/retry.py`, opt-in per client): connection errors are retried for any call for up to 120 s; errors mid-request only for calls safe to send twice (never an `exec`); `capacity` on create is waited out without limit. Backoff is full jitter from 0.5 s, doubling, capped at 5 s (ADR 0007). Waits pause the task's active time and appear in the trace as `wait` events.
+- **Snapshot cleanup:** every snapshot is recorded (fenced) as soon as it's taken; a durable `gc` step after `predict` deletes the task's snapshots no unfinished task in the store still uses; an end-of-run sweep catches the rest. The summary reports `snapshots_left`.
+- **`--resume RUN_ID`** finishes a run from its store, with the same spec; flags that would change the run are refused, and a new run refuses a trace dir that already holds a store.
+- **Store schema v2:** a per-store id (now in every sandbox idempotency key), the task's result written with its release, snapshot references, run status, and a `cached` flag on step rows. Run summaries are rebuilt from the store, so they're the same whichever worker finished a task. Tasks are claimed and listed in the order the run was given them.
+- **The cassette completeness check** runs in the worker and counts turns an earlier session was served, so a resumed replay isn't flagged.
+
 ## How it's tested
 - **Property test** (`tests/workflow/test_resume_property.py`, no Docker, in `make test-fast`): random scripts and budgets, random crashes at every crash point plus sandbox kills, then a resume. Checks the same outcome, patch, grade, turns, tokens and cost as a clean run; every step completed once; one prediction; no repeated model call for a completed step; no sandbox left. 150 cases per run; 20 seeds (about 3,000 cases) passed after the fixes below. Five deliberately planted resume bugs were each caught.
 - **Engine tests** (in memory): the M4 coder-loop scenarios plus durability cases (cache hit after a crash, restart bound, budgets across a resume, trace continuity).
 - **Docker** (`tests/workflow/test_engine_docker.py`, runc and runsc): crashes at three fixed points on a real toy task resume to the reference patch; a sandbox destroyed mid-turn restarts that turn once; the diff hash leaves the agent's git state untouched.
 - **E2E** through the engine, both runtimes: fake model 10/10, the isolation test, a sandbox destroyed mid-task (now restarts and solves), and the M4 cassette replay (gVisor).
+- **M5b recovery on Docker** (`tests/workflow/test_recovery_docker.py`, runc and runsc, each test with its own sandboxd), every result compared with a clean run's patch, every step completed once, nothing left behind:
+  - a worker process `SIGKILL`ed at a hold point (after `apply_patch`, before the snapshot): a new worker takes over at epoch 2, destroys the dead worker's sandbox and finishes;
+  - sandboxd `SIGKILL`ed mid-turn and started again 3 s later: the task waits it out (`wait` events), restarts the turn from its snapshot and solves;
+  - sandboxd down longer than the retry window (0.5 s in the test): the task ends `error:sandbox`, and the summary reports the snapshots it couldn't delete;
+  - `docker kill` of the task's sandbox: one restart, then solved;
+  - three tasks at once against a sandboxd with room for one sandbox: all solved, at least two waited for capacity.
+
+  Without the retry policy, the restart and capacity tests fail (checked).
+- **`--resume` e2e** (`tests/e2e/test_toy_resume.py`): the CLI's whole process group (scheduler and two workers) is `SIGKILL`ed after 6 steps; `--resume` finishes all four tasks, at least one of them resumed mid-way.
+- **Unit:** the retry policy (fake transport and clock), schema v2, the GC queries, worker polling and takeover, the scheduler (restarts, too many restarts, cancellation), the run spec, records rebuilt from the store, resume flag checks, the cassette check across sessions. The property test now also asserts no snapshot survives a crashed run (20 seeds passed).
 
 ## Bugs found while building
 - **The diff hash staged into the real git index**, so the agent's next `git diff` looked different from the recording. Caught by the M4 cassette replay; it now stages into a throwaway index, with a Docker regression test.

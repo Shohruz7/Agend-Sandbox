@@ -19,3 +19,14 @@
 | 2026-12-10 | Diff hash and capture stage into a throwaway index and object directory, copied with `cp -p` | Nothing the agent sees changes; a stale `index.lock` doesn't break capture; the index mtime keeps git's racy-clean check working |
 | 2026-12-10 | A store error (busy, locked) leaves the task running for resume instead of failing it | A short lock must not end a task permanently |
 | 2026-12-10 | Trace schema v2: a `session` on every line, `resumed` and `step_restart` events, append across resumes | One file per task stays readable across crashes |
+| 2026-12-11 | Retrying sandboxd calls is an opt-in client policy; after an error mid-request only calls safe to send twice are resent, never an `exec` | An `exec` sent twice could run twice; its step restarts instead |
+| 2026-12-11 | `capacity` is waited out only on create | A full snapshot store also answers `capacity`, but waiting won't free it |
+| 2026-12-11 | Waits pause active time; overlapping waits are counted; the heartbeat still renews the lease while paused | ADR 0007: outages and capacity aren't the task's time |
+| 2026-12-11 | Snapshot cleanup is a durable `gc` step after `predict`, with references recorded right after each snapshot and an end-of-run sweep | Snapshots of cut-off steps are counted; a crash mid-cleanup repeats it safely; failures never change the outcome |
+| 2026-12-11 | The run's spec is its stored config; worker processes read it, and `--resume` refuses flags that would change it | A resumed run must be the run that started |
+| 2026-12-11 | Run summaries are rebuilt from the store (result written with the release, patch from the prediction) | The same summary whichever process finished a task |
+| 2026-12-11 | The worker entry point is `python -m agentsandbox.toy.worker` (the plan said `workflow.worker`) | It builds toy jobs; the generic worker and scheduler stay in `workflow/` |
+| 2026-12-11 | CLI `--workers` defaults to 1 (a worker process); `0` runs in-process | `make e2e` and `make dev` exercise the process path; tests with Python hooks use 0 |
+| 2026-12-11 | Tasks are claimed and listed in the order the run was given them | Summaries and runs follow the order asked for |
+| 2026-12-11 | `--hold-at POINT@N` is a hidden, test-only worker flag | Crash tests kill a worker at an exact point instead of racing a timer |
+
