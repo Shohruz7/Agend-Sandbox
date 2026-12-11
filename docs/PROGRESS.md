@@ -15,7 +15,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 
 ## Next
 1. M5a done, CI green on draft PR #5: [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
-2. M5b built (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`); review, push, CI on PR #5
+2. M5b done and reviewed (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`); push, then CI on PR #5
 3. M5c: chaos harness (200 injections), nightly
 
 ## Decisions log
