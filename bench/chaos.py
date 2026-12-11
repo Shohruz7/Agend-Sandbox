@@ -9,9 +9,9 @@ Checks per run: every task is done; each task's outcome and patch equal the refe
 no step was completed twice; one prediction per task; no sandbox or volume is left (none
 while sandboxd keeps running past the sandboxes' lease, none after it shuts down).
 
-Recovery time of an injection: from the kill to the first step completed afterwards by each
-task it affected (the slowest of them). An injection that affected no running task is
-counted but has no recovery time.
+Recovery time of an injection: from the kill to the first progress afterwards (a step
+completed, or the task's release) by each task it affected; the slowest of them. An
+injection that affected no running task is counted but has no recovery time.
 
     make chaos RUNTIME=runsc                        # 200 injections, 32 tasks
     make chaos RUNTIME=runsc ARGS="--injections 6 --tasks 8"
@@ -114,10 +114,11 @@ def pick_kind(rng: random.Random, available: Mapping[str, bool]) -> str | None:
 
 
 def completions(store: SQLiteStore, run_id: str) -> dict[str, list[float]]:
-    """When each task completed a step, in order."""
+    """When each task made progress, in order: a step completed, or the task released
+    (a task killed after its last step has only its release left)."""
     out: dict[str, list[float]] = {}
     for e in store.events(run_id):
-        if e.type == "step_completed" and e.task_id is not None:
+        if e.type in ("step_completed", "released") and e.task_id is not None:
             out.setdefault(e.task_id, []).append(e.ts)
     return out
 
@@ -138,16 +139,32 @@ def recovery_time(
     return worst
 
 
-def outcomes(store: SQLiteStore, run_id: str) -> dict[str, tuple[str | None, str | None]]:
-    """Each task's outcome and its prediction's patch."""
+@dataclass(frozen=True)
+class Outcome:
+    """What a task produced: compared with the reference run's."""
+
+    outcome: str | None
+    patch: str | None
+    solved: bool | None  # the grade (None: not graded)
+    grade_error: str | None = None  # why grading went wrong, if it did (not compared)
+
+
+def outcomes(store: SQLiteStore, run_id: str) -> dict[str, Outcome]:
+    """Each task's outcome, its prediction's patch and its grade."""
     patches = {p.task_id: p.patch for p in store.predictions(run_id)}
-    return {t.task_id: (t.final_reason, patches.get(t.task_id)) for t in store.tasks(run_id)}
+    out: dict[str, Outcome] = {}
+    for t in store.tasks(run_id):
+        grade = (t.result or {}).get("grade")
+        solved = grade.get("solved") if isinstance(grade, dict) else None
+        error = grade.get("error") if isinstance(grade, dict) else None
+        out[t.task_id] = Outcome(t.final_reason, patches.get(t.task_id), solved, error)
+    return out
 
 
 def check_run(
     store: SQLiteStore,
     run_id: str,
-    reference: Mapping[str, tuple[str | None, str | None]] | None,
+    reference: Mapping[str, Outcome] | None,
     leaks: Mapping[str, Sequence[str]],
 ) -> dict[str, list[str]]:
     """SPEC §12.4's assertions for one run; each maps to its failures (empty: passed)."""
@@ -165,10 +182,17 @@ def check_run(
             have = got.get(task)
             if have is None:
                 checks["matches_reference"].append(f"{task}: missing")
-            elif have[0] != want[0]:
-                checks["matches_reference"].append(f"{task}: outcome {have[0]} != {want[0]}")
-            elif have[1] != want[1]:
+            elif have.outcome != want.outcome:
+                checks["matches_reference"].append(
+                    f"{task}: outcome {have.outcome} != {want.outcome}"
+                )
+            elif have.patch != want.patch:
                 checks["matches_reference"].append(f"{task}: patch differs from the reference")
+            elif have.solved != want.solved:
+                checks["matches_reference"].append(
+                    f"{task}: solved {have.solved} != {want.solved} (grade error: "
+                    f"{have.grade_error})"
+                )
     done = Counter(
         (e.task_id, e.payload.get("step"))
         for e in store.events(run_id)
@@ -194,22 +218,29 @@ def failed_tasks(checks: Mapping[str, Sequence[str]]) -> set[str]:
     return out
 
 
-def model_calls(trace_dir: Path) -> dict[str, int]:
-    """Model calls each task made (not served from the cache), from its trace."""
-    out: dict[str, int] = {}
+def trace_counts(trace_dir: Path) -> dict[str, Counter[str]]:
+    """Per task, from its trace: model calls made (not served from the cache) as
+    `model_call`, and `step_restart` lines."""
+    out: dict[str, Counter[str]] = {}
     for path in trace_dir.glob("*.jsonl"):
         if path.name.endswith(".grade.jsonl"):
             continue
-        n = 0
+        n: Counter[str] = Counter()
         for line in path.read_text().splitlines():
             try:
                 x = json.loads(line)
             except json.JSONDecodeError:
                 continue  # a line cut off by a kill
             if x.get("event") == "model_call" and not x.get("cached"):
-                n += 1
+                n["model_call"] += 1
+            elif x.get("event") == "step_restart":
+                n["step_restart"] += 1
         out[path.stem] = n
     return out
+
+
+def model_calls(trace_dir: Path) -> dict[str, int]:
+    return {task: n["model_call"] for task, n in trace_counts(trace_dir).items()}
 
 
 def wasted_work(
@@ -217,6 +248,7 @@ def wasted_work(
     run_id: str,
     calls: Mapping[str, int],
     reference_calls: Mapping[str, int] | None,
+    step_restarts: int = 0,
 ) -> dict[str, Any]:
     reexecuted = cached = cached_tokens = 0
     for t in store.tasks(run_id):
@@ -225,13 +257,12 @@ def wasted_work(
             if r.cached:
                 cached += 1
                 cached_tokens += r.tokens_in + r.tokens_out
-    restarts = sum(1 for e in store.events(run_id) if e.type == "step_restart")
     extra = None
     if reference_calls is not None:
         extra = sum(max(0, n - reference_calls.get(task, 0)) for task, n in calls.items())
     return {
         "step_reexecutions": reexecuted,
-        "step_restart_events": restarts,
+        "step_restart_events": step_restarts,
         "cached_turns": cached,
         "cached_turn_tokens": cached_tokens,
         "extra_model_calls": extra,
@@ -325,11 +356,11 @@ def build_report(
         "config": asdict(cfg) | {"heartbeat_s": cfg.heartbeat_s},
         "environment": dict(env),
         "definitions": {
-            "recovery_s": "kill to the first step each affected task completed afterwards "
-            "(the slowest of them)",
+            "recovery_s": "kill to the first step each affected task completed (or its "
+            "release) afterwards; the slowest of them",
             "recovered": "every task the injection affected passed every check",
-            "affected": "sandbox: its task; worker: the running tasks it held; sandboxd: "
-            "every running task",
+            "affected": "sandbox: its task, if running; worker: the running tasks it held; "
+            "sandboxd: every running task",
         },
         "summary": summarize(reference, runs, cfg),
         "reference": run_json(reference),
@@ -340,12 +371,18 @@ def build_report(
 # --- the driver (needs Docker, the toy image and a built sandboxd) ---
 
 
+def parse_ps(out: str) -> list[tuple[str, str]]:
+    """`docker ps --format '{{.ID}} {{.Label "asbx.user.task"}}'` -> (id, task) pairs."""
+    rows = [line.split(" ", 1) for line in out.splitlines() if line.strip()]
+    return [(r[0], r[1].strip() if len(r) > 1 else "") for r in rows]
+
+
 async def _containers(instance: str) -> list[tuple[str, str]]:
-    """(container id, task) for the instance's sandboxes."""
+    """(container id, task) for the instance's running sandboxes. No `-q`: Docker ignores
+    `--format` when it's given."""
     proc = await asyncio.create_subprocess_exec(
         "docker",
         "ps",
-        "-q",
         "--filter",
         f"label=asbx.instance={instance}",
         "--format",
@@ -354,8 +391,7 @@ async def _containers(instance: str) -> list[tuple[str, str]]:
         stderr=asyncio.subprocess.DEVNULL,
     )
     out, _ = await proc.communicate()
-    rows = [line.split(" ", 1) for line in out.decode().splitlines() if line.strip()]
-    return [(r[0], r[1] if len(r) > 1 else "") for r in rows]
+    return parse_ps(out.decode())
 
 
 async def _docker_kill(container: str) -> None:
@@ -389,7 +425,7 @@ class Injector:
         if self.run_id is None:
             return []
         try:
-            return [t for t in self.store.tasks(self.run_id) if t.status != "done"]
+            return [t for t in self.store.tasks(self.run_id) if t.status == "running"]
         except Exception:  # noqa: BLE001 - a busy store: try again next time
             return []
 
@@ -399,7 +435,7 @@ class Injector:
             await asyncio.sleep(self.rng.uniform(lo, hi))
             running = await asyncio.to_thread(self._running)
             if not running:
-                continue  # not started yet, or between the last task and the end
+                continue  # none claimed yet, or the last ones are done
             containers = await _containers(self.daemon.instance)
             live = (
                 sorted(n for n, p in self.schedulers[0].live.items() if p.returncode is None)
@@ -442,10 +478,10 @@ async def one_run(
     work: Path,
     index: int,
     budget: int,
-    reference: Mapping[str, tuple[str | None, str | None]] | None,
+    reference: Mapping[str, Outcome] | None,
     reference_calls: Mapping[str, int] | None,
     log: Callable[[str], None],
-) -> tuple[RunReport, dict[str, tuple[str | None, str | None]], dict[str, int]]:
+) -> tuple[RunReport, dict[str, Outcome], dict[str, int]]:
     env = {"ASBX_LOG": "error"}
     if cfg.capacity_sandboxes is not None:
         env["ASBX_CAPACITY_SANDBOXES"] = str(cfg.capacity_sandboxes)
@@ -519,7 +555,9 @@ async def one_run(
     run_id = summary.run_id
     checks = check_run(store, run_id, reference, leaks)
     got = outcomes(store, run_id)
-    calls = model_calls(trace_dir)
+    counts = trace_counts(trace_dir)
+    calls = {task: n["model_call"] for task, n in counts.items()}
+    restarts = sum(n["step_restart"] for n in counts.values())
     report = RunReport(
         run_id=run_id,
         chaos=budget > 0,
@@ -527,7 +565,7 @@ async def one_run(
         tasks=len(ids),
         solved=len(summary.solved),
         checks=checks,
-        wasted=wasted_work(store, run_id, calls, reference_calls),
+        wasted=wasted_work(store, run_id, calls, reference_calls, restarts),
         counters={
             "takeovers": sum(t.lease_epoch - 1 for t in store.tasks(run_id)),
             "worker_restarts": summary.worker_restarts,

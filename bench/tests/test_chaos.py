@@ -22,7 +22,7 @@ STEPS = [StepKey("setup", 1, 0), StepKey("coder", 1, 1), StepKey("predict", 1, 0
 
 
 def finished_store(
-    tmp_path: Path, patches: dict[str, str], *, outcome: str = "submitted"
+    tmp_path: Path, patches: dict[str, str], *, outcome: str = "submitted", solved: bool = True
 ) -> SQLiteStore:
     """A run whose tasks each completed STEPS at t = 10, 20, 30 and wrote a prediction."""
     s = SQLiteStore(tmp_path / "store.db")
@@ -35,11 +35,15 @@ def finished_store(
             s.step_started(lease, key, "h", 10.0 * (i + 1) - 1)
             s.step_completed(lease, key, {}, 10.0 * (i + 1))
         s.write_prediction(lease, patch, "coder_only")
-        s.release(lease, "done", outcome, 40.0)
+        grade = {"solved": solved, "error": None if solved else "1 test failed"}
+        s.release(lease, "done", outcome, 40.0, result={"grade": grade})
     return s
 
 
-REF = {"a": ("submitted", "patch-a"), "b": ("submitted", "patch-b")}
+REF = {
+    "a": ch.Outcome("submitted", "patch-a", True),
+    "b": ch.Outcome("submitted", "patch-b", True),
+}
 NO_LEAKS: dict[str, list[str]] = {"while_running": [], "after_shutdown": []}
 
 
@@ -67,7 +71,7 @@ def test_each_check_catches_its_failure(tmp_path: Path) -> None:
         (RUN, "a", "step_completed", json.dumps({"step": "coder/1/1"}), 60.0),
     )
     conn.commit()
-    ref = REF | {"c": ("submitted", "patch-c")}
+    ref = REF | {"c": ch.Outcome("submitted", "patch-c", True)}
     leaks = {"while_running": ["sb-1"], "after_shutdown": []}
     checks = ch.check_run(s, RUN, ref, leaks)
     assert checks["terminal"] == ["c: pending"]
@@ -90,13 +94,24 @@ def test_an_outcome_that_differs_is_caught(tmp_path: Path) -> None:
     ]
 
 
+def test_a_grade_that_differs_with_the_same_patch_is_caught(tmp_path: Path) -> None:
+    """The same patch graded unsolved under chaos is a different final output."""
+    s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"}, solved=False)
+    checks = ch.check_run(s, RUN, REF, NO_LEAKS)
+    assert checks["matches_reference"] == [
+        "a: solved False != True (grade error: 1 test failed)",
+        "b: solved False != True (grade error: 1 test failed)",
+    ]
+
+
 def test_recovery_time_is_the_slowest_affected_task(tmp_path: Path) -> None:
     s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"})
     done = ch.completions(s, RUN)
-    assert done["a"] == [10.0, 20.0, 30.0]
+    assert done["a"] == [10.0, 20.0, 30.0, 40.0]  # the release counts as progress
     assert ch.recovery_time(12.0, ["a"], done) == pytest.approx(8.0)
     assert ch.recovery_time(25.0, ["a", "b"], done) == pytest.approx(5.0)
-    assert ch.recovery_time(31.0, ["a"], done) is None  # never completed a step again
+    assert ch.recovery_time(31.0, ["a"], done) == pytest.approx(9.0)  # only its release left
+    assert ch.recovery_time(41.0, ["a"], done) is None  # no progress after it
     assert ch.recovery_time(12.0, [], done) is None  # affected nothing
 
 
@@ -110,10 +125,10 @@ def test_wasted_work_counts_reexecutions_cached_turns_and_extra_calls(tmp_path: 
     s.step_started(lease, key, "h", 2.0)
     s.step_started(lease, key, "h", 3.0)  # re-executed after a crash
     s.step_completed(lease, key, {}, 4.0, tokens_in=7, tokens_out=3, cached=True)
-    w = ch.wasted_work(s, RUN, {"a": 5}, {"a": 3})
+    w = ch.wasted_work(s, RUN, {"a": 5}, {"a": 3}, step_restarts=1)
     assert w == {
         "step_reexecutions": 1,
-        "step_restart_events": 0,
+        "step_restart_events": 1,
         "cached_turns": 1,
         "cached_turn_tokens": 10,
         "extra_model_calls": 2,
@@ -123,6 +138,7 @@ def test_wasted_work_counts_reexecutions_cached_turns_and_extra_calls(tmp_path: 
 
 def test_model_calls_are_read_from_traces_and_survive_a_cut_off_line(tmp_path: Path) -> None:
     lines = [
+        {"event": "step_restart"},
         {"event": "model_call", "cached": False},
         {"event": "model_call", "cached": True},
         {"event": "tool_call"},
@@ -131,6 +147,12 @@ def test_model_calls_are_read_from_traces_and_survive_a_cut_off_line(tmp_path: P
     (tmp_path / "a.jsonl").write_text("\n".join(json.dumps(x) for x in lines) + '\n{"event": "mo')
     (tmp_path / "a.grade.jsonl").write_text(json.dumps({"event": "model_call"}) + "\n")
     assert ch.model_calls(tmp_path) == {"a": 2}
+    assert ch.trace_counts(tmp_path)["a"]["step_restart"] == 1
+
+
+def test_docker_ps_lines_give_the_container_and_its_task() -> None:
+    out = "e03362244fc5 toy-01-pagination~2\nabc123 \n\n"
+    assert ch.parse_ps(out) == [("e03362244fc5", "toy-01-pagination~2"), ("abc123", "")]
 
 
 def test_store_busy_lines_are_counted(tmp_path: Path) -> None:

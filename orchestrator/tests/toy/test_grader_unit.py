@@ -2,9 +2,23 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+
+import httpx
 import pytest
 
-from agentsandbox.eval.toy import _SUSPICIOUS, CONFLICT, parse_statuses, patch_paths
+from agentsandbox.client import AsyncSandboxdClient
+from agentsandbox.eval.toy import (
+    _SUSPICIOUS,
+    CONFLICT,
+    GradeResult,
+    grade,
+    parse_statuses,
+    patch_paths,
+)
+from agentsandbox.tools import SandboxFailure
+from agentsandbox.toy.suite import ToySuite
 
 OUTPUT = """..F
 =================== short test summary info ===================
@@ -69,3 +83,73 @@ def test_patch_paths() -> None:
         "diff --git a/conftest.py b/conftest.py\nnew file mode 100644\n"
     )
     assert patch_paths(patch) == {"pkg/mod.py", "conftest.py"}
+
+
+def _sandboxd(test_run: dict[str, object], probe: httpx.Response) -> httpx.MockTransport:
+    """A fake sandboxd: every call succeeds; the test command returns `test_run`, the
+    liveness probe (`true`) returns `probe`."""
+    sb = "asbx-" + "0" * 32
+    ok = {
+        "exit_code": 0,
+        "stdout": "",
+        "stderr": "",
+        "truncated": False,
+        "duration_ms": 1,
+        "killed": None,
+    }
+
+    def handle(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST" and path == "/v1/sandboxes":
+            return httpx.Response(
+                201, json={"id": sb, "source": "cold", "start_ms": 1, "runtime": "runsc"}
+            )
+        if path.endswith("/lease"):
+            return httpx.Response(200, json={"id": sb, "ttl_s": 120, "expires_at": 1})
+        if path.endswith("/exec"):
+            cmd = json.loads(request.content)["cmd"]
+            if cmd == ["true"]:
+                return probe
+            if cmd[:2] == ["sh", "-c"] and "pytest" in cmd[2]:
+                return httpx.Response(200, json=ok | test_run)
+            return httpx.Response(200, json=ok)
+        return httpx.Response(204)
+
+    return httpx.MockTransport(handle)
+
+
+KILLED = {"exit_code": None, "killed": "oom"}
+
+
+def _grade(transport: httpx.MockTransport) -> GradeResult:
+    task = ToySuite().grader_task("toy-01-pagination")
+
+    async def go() -> GradeResult:
+        async with AsyncSandboxdClient(transport=transport) as c:
+            return await grade(c, "img", task, "")
+
+    return asyncio.run(go())
+
+
+def test_a_grader_sandbox_that_died_during_the_tests_is_infrastructure() -> None:
+    """Under gVisor a `docker kill` reads as `oom`; the sandbox is gone, so nothing was
+    graded: the grade step must restart, not record the task as unsolved."""
+    gone = httpx.Response(404, json={"code": "not_found", "message": "sandbox not found"})
+    with pytest.raises(SandboxFailure, match="died during the tests"):
+        _grade(_sandboxd(KILLED, gone))
+
+
+def test_a_real_out_of_memory_kill_in_a_live_sandbox_is_a_test_result() -> None:
+    ok = httpx.Response(
+        200,
+        json={
+            "exit_code": 0,
+            "stdout": "",
+            "stderr": "",
+            "truncated": False,
+            "duration_ms": 1,
+            "killed": None,
+        },
+    )
+    g = _grade(_sandboxd(KILLED, ok))
+    assert not g.solved and g.error == "tests killed: oom"

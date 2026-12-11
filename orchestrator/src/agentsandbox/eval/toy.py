@@ -25,7 +25,8 @@ from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
-from agentsandbox.client import AsyncSandboxdClient, Limits
+from agentsandbox.client import AsyncSandboxdClient, Limits, NotFound
+from agentsandbox.tools import SandboxFailure
 from agentsandbox.toy.suite import GraderTask
 from agentsandbox.toy.workspace import WORKSPACE_ENV, apply_patch, setup_repo
 
@@ -101,6 +102,17 @@ def parse_statuses(output: str) -> dict[str, str]:
     return out
 
 
+async def _alive_or_raise(client: AsyncSandboxdClient, sandbox_id: str) -> None:
+    """A test run killed as `oom`: under gVisor any SIGKILL death of the sandbox is
+    reported so (ADR 0002), including `docker kill`. If the sandbox is gone, grading didn't
+    happen: raise so the grade step restarts instead of recording a failed test run. A
+    sandbox still alive (runc) had a real out-of-memory kill: a test result."""
+    try:
+        await client.exec(sandbox_id, ["true"], timeout_s=10)
+    except NotFound as e:
+        raise SandboxFailure(f"grader sandbox {sandbox_id} died during the tests: {e}") from e
+
+
 async def grade(
     client: AsyncSandboxdClient,
     image: str,
@@ -137,6 +149,8 @@ async def grade(
             timeout_s=task.timeout_s,
             max_output_bytes=_OUTPUT_BYTES,
         )
+        if r.killed == "oom":
+            await _alive_or_raise(client, sb.id)
     statuses = parse_statuses(r.stdout)
     f2p = {t: statuses.get(t, "MISSING") for t in task.fail_to_pass}
     p2p = {t: statuses.get(t, "MISSING") for t in task.pass_to_pass}
