@@ -12,7 +12,14 @@ from typing import Any
 import httpx
 
 from agentsandbox.client import _common as c
-from agentsandbox.client.errors import NotFound, SandboxdError, TransportError
+from agentsandbox.client.errors import Capacity, NotFound, SandboxdError, TransportError
+from agentsandbox.client.retry import (
+    RetryPolicy,
+    headers_of,
+    is_create,
+    never_sent,
+    resendable,
+)
 from agentsandbox.client.types import ExecResult, Health, Lease, Limits, SandboxInfo, Snapshot
 
 log = logging.getLogger(__name__)
@@ -32,6 +39,8 @@ class AsyncSandboxdClient:
         transport: httpx.AsyncBaseTransport | None = None,
     ) -> None:
         self._endpoint = c.Endpoint.resolve(socket_path, base_url, token)
+        # Opt-in waiting on outages and capacity (ADR 0007); see `client.retry`.
+        self.retry: RetryPolicy | None = None
         self._timeout = timeout
         self._default_exec_timeout_s = default_exec_timeout_s
         if transport is None and self._endpoint.socket_path is not None:
@@ -59,6 +68,43 @@ class AsyncSandboxdClient:
         await self.aclose()
 
     async def _request(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
+        policy = self.retry
+        if policy is None:
+            return await self._send(method, url, **kwargs)
+        attempt = 0
+        down_since: float | None = None
+        waiting: str | None = None
+        try:
+            while True:
+                try:
+                    return await self._send(method, url, **kwargs)
+                except TransportError as e:
+                    cause = e.__cause__
+                    safe = isinstance(cause, httpx.TransportError) and (
+                        never_sent(cause) or resendable(method, url, headers_of(kwargs))
+                    )
+                    if not safe:
+                        raise
+                    now = policy.clock()
+                    down_since = now if down_since is None else down_since
+                    if now - down_since >= policy.window_s:
+                        raise
+                    reason = "sandboxd unreachable"
+                except Capacity:
+                    if not is_create(method, url):
+                        raise
+                    reason = "capacity"
+                if waiting is None and policy.on_wait is not None:
+                    policy.on_wait(True, reason)
+                waiting = reason
+                log.info("%s %s: %s; retrying (attempt %d)", method, url, reason, attempt + 1)
+                await policy.sleep(policy.delay(attempt))
+                attempt += 1
+        finally:
+            if waiting is not None and policy.on_wait is not None:
+                policy.on_wait(False, waiting)
+
+    async def _send(self, method: str, url: str, **kwargs: Any) -> httpx.Response:
         try:
             resp = await self._http.request(method, url, **kwargs)
         except httpx.TimeoutException as e:

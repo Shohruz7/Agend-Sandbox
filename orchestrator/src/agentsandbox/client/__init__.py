@@ -21,6 +21,7 @@ from agentsandbox.client.errors import (
     TransportError,
     Unauthorized,
 )
+from agentsandbox.client.retry import RetryPolicy
 from agentsandbox.client.sync import SandboxdClient
 from agentsandbox.client.types import (
     ExecResult,
@@ -33,6 +34,7 @@ from agentsandbox.client.types import (
 )
 
 __all__ = [
+    "RetryPolicy",
     "DEFAULT_SOCKET",
     "AsyncSandboxdClient",
     "BackendError",
