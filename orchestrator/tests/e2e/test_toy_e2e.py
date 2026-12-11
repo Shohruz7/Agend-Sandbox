@@ -96,7 +96,10 @@ def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: 
         assert kinds.count("model_call") == len(script)
         assert kinds.count("tool_call") == sum(len(s["tool_calls"]) for s in script)
         ops = [x["op"] for x in coder if x["event"] == "sandbox_op"]
-        assert ops[0] == "create" and ops[-1] == "destroy" and "exec" in ops
+        # The task ends by destroying its sandbox, then deleting its snapshots.
+        tail = ops[ops.index("destroy", len(ops) - ops[::-1].index("exec")) :]
+        assert ops[0] == "create" and "exec" in ops
+        assert tail[0] == "destroy" and set(tail[1:]) == {"delete_snapshot"}
         assert all(x["ok"] for x in coder if x["event"] == "sandbox_op")
         assert graded[-1]["event"] == "grade" and graded[-1]["solved"]
         text = trace_text(tmp_path / f"{task_id}.jsonl")

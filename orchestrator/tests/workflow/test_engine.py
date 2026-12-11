@@ -484,3 +484,93 @@ def test_active_time_booked_before_a_crash_counts_after_the_resume(tmp_path: Pat
     assert out.result.outcome == "budget_exceeded:time"
     assert out.result.turns <= clean.turns + 1
     assert out.active_s >= b.time_s
+
+
+# --- M5b: snapshot cleanup, waits, stored results ---
+
+
+def test_a_finished_task_deletes_its_snapshots(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT])
+    out = go(h)
+    assert out.result.outcome == "submitted"
+    refs = h.sync.snapshot_refs(RUN)
+    assert len(refs) >= 2 and all(deleted for _, _, deleted in refs)  # base + a turn
+    assert h.world.snapshots == {} and h.world.snapshot_deletes == len(refs)
+    gc = h.sync.steps(RUN, TASK.task_id)[-1]
+    assert str(gc.key) == "gc/1/0" and gc.output == {"deleted": len(refs), "failed": []}
+
+
+def test_a_snapshot_another_unfinished_task_uses_is_kept(tmp_path: Path) -> None:
+    """Content addressing: another task in the store with the same base keeps it."""
+    h = harness(tmp_path, [FIX, SUBMIT])
+    h.sync.add_tasks(RUN, ["other"])
+    other = h.sync.claim(RUN, "w-other", 10**6, 0.0, "other")
+    assert other is not None
+    # A task that submits at once snapshots only the base: the same id this task gets.
+    probe_h = harness(tmp_path / "probe", [SUBMIT])
+    go(probe_h)
+    probe = [s for _, s, _ in probe_h.sync.snapshot_refs(RUN)]
+    base = probe[0]  # setup's snapshot: the same files, so the same content address
+    h.sync.add_snapshot_ref(other, base)
+    go(h)
+    assert list(h.world.snapshots) == [base]
+    h.sync.release(other, "done", "submitted", 1.0)
+    assert h.sync.gc_candidates(RUN) == [base]  # the end-of-run sweep gets it
+
+
+def test_snapshot_cleanup_that_fails_does_not_change_the_outcome(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT], world=MemWorld(fail_snapshot_delete=True))
+    out = go(h)
+    assert out.result.outcome == "submitted" and out.grade is not None
+    gc = h.sync.steps(RUN, TASK.task_id)[-1]
+    assert gc.output is not None and gc.output["deleted"] == 0 and gc.output["failed"]
+    assert not any(deleted for _, _, deleted in h.sync.snapshot_refs(RUN))
+    assert len(h.sync.gc_candidates(RUN)) == len(h.world.snapshots)  # left for the sweep
+
+
+def test_waiting_for_capacity_is_not_active_time(tmp_path: Path) -> None:
+    now = [0.0]
+
+    def advance(s: float) -> None:
+        now[0] += s
+
+    script = [FIX, SUBMIT]
+    clean = go(harness(tmp_path / "clean", script, clock=lambda: now[0]))
+    world = MemWorld(wait_on_create_s=500.0, advance=advance)
+    h = harness(tmp_path / "wait", script, clock=lambda: now[0], world=world)
+    out = go(h)
+    assert out.result.outcome == clean.result.outcome == "submitted"
+    waits = h.events("wait")
+    assert [w["state"] for w in waits][:2] == ["started", "ended"]
+    assert waits[1]["waited_s"] == 500.0 and waits[1]["reason"] == "capacity"
+    assert out.active_s < 1.0  # the clock only moved while waiting
+    assert h.sync.task(RUN, TASK.task_id).spend.active_s < 1.0
+    assert all(not validate_line(x) for x in h.lines())
+
+
+def test_a_missing_snapshot_on_restore_ends_the_task_error_sandbox(tmp_path: Path) -> None:
+    """The sandbox dies mid-turn and the snapshot it would restore from is gone: every
+    restore fails, the step gives up after its executions and nothing is left over."""
+    world = MemWorld(kill_at_tool_call={2}, lose_snapshots_on_kill=True)
+    h = harness(tmp_path, [FIX, FIX, SUBMIT], world=world)
+    out = go(h)
+    assert out.result.outcome == "error:sandbox"
+    world.reap()
+    assert world.live() == []
+    assert h.sync.task(RUN, TASK.task_id).sandbox_id is None
+
+
+def test_the_task_result_is_stored_with_its_release(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT])
+    out = go(h)
+    row = h.sync.task(RUN, TASK.task_id)
+    assert row.result is not None
+    assert row.result["coder"] == out.result.to_json()
+    assert row.result["grade"] == out.grade and row.result["tool_calls"] == out.tool_calls
+
+
+def test_sandbox_create_keys_carry_the_store_id(tmp_path: Path) -> None:
+    h = harness(tmp_path, [FIX, SUBMIT])
+    go(h)
+    sid = h.sync.store_id()
+    assert h.world.by_key and all(k.startswith(f"{sid}:{RUN}:") for k in h.world.by_key)

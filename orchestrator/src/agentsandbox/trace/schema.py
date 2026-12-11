@@ -82,6 +82,11 @@ EVENTS: Mapping[str, Mapping[str, tuple[type, ...]]] = {
         "from_step": (str,),
         "completed_steps": (int,),
     },
+    "wait": {
+        "reason": (str,),
+        "state": (str,),
+        "waited_s": _NUM,
+    },
     "step_restart": {
         "step": (str,),
         "execution": (int,),

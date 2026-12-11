@@ -44,6 +44,7 @@ class MemSandbox:
 class MemWorld:
     sandboxes: dict[str, MemSandbox] = field(default_factory=dict)
     snapshots: dict[str, dict[str, str]] = field(default_factory=dict)
+    commits: dict[str, dict[str, str]] = field(default_factory=dict)
     closed_sessions: set[str] = field(default_factory=set)
     by_key: dict[str, str] = field(default_factory=dict)
     creates: int = 0
@@ -52,6 +53,13 @@ class MemWorld:
     # Global tool-call numbers (1-based) at which the sandbox dies first.
     kill_at_tool_call: set[int] = field(default_factory=set)
     fail_destroy: bool = False
+    fail_snapshot_delete: bool = False
+    lose_snapshots_on_kill: bool = False  # a kill also wipes sandboxd's snapshot store
+    # Each create first waits this long for capacity (the retry policy's hook is told),
+    # advancing the test clock through `advance`.
+    wait_on_create_s: float = 0.0
+    advance: Any = None
+    snapshot_deletes: int = 0
     fail_tool: str | None = None  # calls to this tool find the sandbox gone
     run_output: str | None = None  # what `run` prints (default: the command and exit 0)
     slow_tool_s: float = 0.0
@@ -89,6 +97,8 @@ class MemTools:
         w.tool_calls += 1
         if w.tool_calls in w.kill_at_tool_call:
             self.sb.alive = False
+            if w.lose_snapshots_on_kill:
+                w.snapshots.clear()
         if not self.sb.alive or self.sb.id not in w.sandboxes:
             raise SandboxFailure(f"sandbox {self.sb.id} is gone")
         if call.name == w.fail_tool:
@@ -164,7 +174,7 @@ class MemWorkspace:
         return Patch(text, truncated=False)
 
     def _changed(self, base: str) -> dict[str, str]:
-        base_files = self.world.snapshots.get(base, {})
+        base_files = self.world.commits.get(base, {})
         return {p: c for p, c in self.sb.files.items() if base_files.get(p) != c}
 
 
@@ -172,9 +182,14 @@ class MemOps:
     def __init__(self, world: MemWorld, session: str) -> None:
         self.world = world
         self.session = session
+        self.on_wait: Any = None  # the engine's `on_wait`, as the client's policy would
 
     async def create(self, *, from_snapshot: str | None, key: str) -> MemWorkspace:
         w = self.world
+        if w.wait_on_create_s and self.on_wait is not None:
+            self.on_wait(True, "capacity")
+            w.advance(w.wait_on_create_s)
+            self.on_wait(False, "capacity")
         if key in w.by_key and w.by_key[key] in w.sandboxes:  # idempotent create
             return MemWorkspace(w, w.sandboxes[w.by_key[key]])
         if from_snapshot is not None and from_snapshot not in w.snapshots:
@@ -192,7 +207,7 @@ class MemOps:
         ws._check()
         ws.sb.files.update({p: d.decode() for p, d in files.items()})
         base = "base-" + _digest(ws.sb.files)[:16]
-        self.world.snapshots[base] = dict(ws.sb.files)  # the base commit
+        self.world.commits[base] = dict(ws.sb.files)  # the base commit (git, not a snapshot)
         return base
 
     async def destroy(self, sandbox_id: str) -> None:
@@ -200,6 +215,12 @@ class MemOps:
             raise SandboxFailure("docker down")
         if self.world.sandboxes.pop(sandbox_id, None) is not None:
             self.world.destroys += 1
+
+    async def delete_snapshot(self, snapshot_id: str) -> None:
+        if self.world.fail_snapshot_delete:
+            raise SandboxFailure("sandboxd down")
+        if self.world.snapshots.pop(snapshot_id, None) is not None:
+            self.world.snapshot_deletes += 1
 
     async def close(self) -> None:
         self.world.closed_sessions.add(self.session)

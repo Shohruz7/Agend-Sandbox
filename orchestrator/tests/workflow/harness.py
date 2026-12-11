@@ -93,6 +93,7 @@ class Harness:
         self.crashes: list[str] = []
         self.trace_path = self.tmp / "trace.jsonl"
         self.traces: list[TraceWriter] = []
+        self.engines: list[TaskEngine] = []
 
     def _model(self) -> Model:
         if self.model_factory is not None:
@@ -124,6 +125,8 @@ class Harness:
                 wallclock=lambda: self.wall,
                 crash=self.injector,
             )
+            ops.on_wait = engine.on_wait
+            self.engines.append(engine)
             try:
                 return await engine.run(self.task)
             except Crash as c:

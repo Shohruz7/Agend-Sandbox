@@ -151,6 +151,9 @@ def test_a_crashed_and_resumed_run_ends_like_a_clean_one(
         # Nothing left once the reaper has removed what dead sessions left behind.
         h.world.reap()
         assert h.world.live() == []
+        # Every snapshot the task took, cut-off steps' included, was deleted at its end.
+        assert h.world.snapshots == {} and ref_h.world.snapshots == {}
+        assert all(deleted for _, _, deleted in h.sync.snapshot_refs(RUN))
         task = h.sync.task(RUN, TASK.task_id)
         assert (task.status, task.sandbox_id, task.final_reason) == (
             "done",

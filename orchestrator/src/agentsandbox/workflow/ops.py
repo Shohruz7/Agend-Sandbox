@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -65,7 +65,23 @@ class SandboxOps(Protocol):
 
     async def destroy(self, sandbox_id: str) -> None: ...
 
+    async def delete_snapshot(self, snapshot_id: str) -> None: ...  # idempotent
+
     async def close(self) -> None: ...
+
+
+async def delete_snapshots(ops: SandboxOps, ids: Sequence[str]) -> tuple[list[str], list[str]]:
+    """Delete each snapshot; returns (deleted, failed with reasons). Never raises on infra."""
+    deleted: list[str] = []
+    failed: list[str] = []
+    for sid in ids:
+        try:
+            await ops.delete_snapshot(sid)
+        except INFRA_ERRORS as e:
+            failed.append(f"{sid}: {type(e).__name__}: {e}"[:300])
+            continue
+        deleted.append(sid)
+    return deleted, failed
 
 
 # The diff hash must leave nothing the agent can see: `git add -A` on the real index
@@ -162,6 +178,9 @@ class DockerOps:
     async def destroy(self, sandbox_id: str) -> None:
         await self._stop(sandbox_id)
         await self.client.destroy(sandbox_id)
+
+    async def delete_snapshot(self, snapshot_id: str) -> None:
+        await self.client.delete_snapshot(snapshot_id)
 
     async def close(self) -> None:
         for sid in list(self._beats):

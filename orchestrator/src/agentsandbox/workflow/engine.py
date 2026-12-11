@@ -62,6 +62,7 @@ from agentsandbox.workflow.ops import (
     Grader,
     SandboxOps,
     Workspace,
+    delete_snapshots,
 )
 from agentsandbox.workflow.serde import (
     assistant_from_json,
@@ -87,6 +88,7 @@ CODER_END = StepKey("coder_end", ATTEMPT, 0)
 CAPTURE = StepKey("capture", ATTEMPT, 0)
 GRADE = StepKey("grade", ATTEMPT, 0)
 PREDICT = StepKey("predict", ATTEMPT, 0)
+GC = StepKey("gc", ATTEMPT, 0)
 
 CrashPoint = Callable[[str], Awaitable[None]]
 
@@ -161,8 +163,12 @@ class TaskEngine:
         self._restarts = 0
         # Active time (ADR 0007): booked to the store at each step end and by heartbeat.
         self._booked = 0.0
+        self._unsent = 0.0  # active time accrued locally, not yet booked to the store
         self._mark = 0.0
         self._in_step = False
+        self._paused = False  # waiting on sandboxd (outage or capacity): not active time
+        self._wait_started = 0.0
+        self._store_id = ""
         self._current: StepKey | None = None
         self._fail: dict[str, Any] | None = None
 
@@ -197,6 +203,7 @@ class TaskEngine:
 
     async def run(self, task: AgentTask) -> TaskOutcome:
         lease = self.lease
+        self._store_id = await self.store.store_id()
         records = await self.store.steps(lease.run_id, lease.task_id)
         self._records = {r.key: r for r in records}
         row = await self.store.task(lease.run_id, lease.task_id)
@@ -234,8 +241,7 @@ class TaskEngine:
         fail = captured if "kind" in captured else self._fail
         outcome = fail["kind"] if fail is not None else _outcome(end, patch)
         error = (fail or {}).get("error") or end.get("error") or captured.get("error")
-        await self._crash("before_release")
-        await self.store.release(lease, "done", outcome, self._wall())
+        await self._gc()
 
         spend = await self.store.spend(lease.run_id, lease.task_id)
         result = CoderResult(
@@ -253,6 +259,14 @@ class TaskEngine:
             models_returned=tuple(self.models_returned),
             error=error,
         )
+        record = {
+            "coder": result.to_json(),
+            "grade": grade,
+            "tool_calls": self.tool_calls,
+            "restarts": self._restarts,
+        }
+        await self._crash("before_release")
+        await self.store.release(lease, "done", outcome, self._wall(), result=record)
         self.trace.emit(
             "task_end",
             outcome=outcome,
@@ -362,6 +376,25 @@ class TaskEngine:
         except StepRetriesExhausted as e:
             self._fail = _exhausted(e)
 
+    async def _gc(self) -> None:
+        """Delete this task's snapshots that no unfinished task in the store still needs
+        (ADR 0003). Best effort: a snapshot that can't be deleted now is left for the
+        end-of-run sweep, and a failure here never changes the task's outcome."""
+        if self._done(GC) is not None:
+            return
+
+        async def body() -> dict[str, Any]:
+            await self._drop_sandbox()  # nothing after this step needs one
+            ids = await self.store.gc_candidates(self.lease.run_id, self.lease.task_id)
+            deleted, failed = await delete_snapshots(self.ops, ids)
+            await self.store.mark_snapshots_deleted(deleted)
+            return {"deleted": len(deleted), "failed": failed}
+
+        try:
+            await self._step(GC, sha256(""), body)
+        except StepRetriesExhausted as e:
+            log.warning("%s: snapshot cleanup gave up: %s", self.lease.task_id, e.last_error)
+
     # --- step machinery ---
 
     def _done(self, key: StepKey) -> dict[str, Any] | None:
@@ -430,19 +463,39 @@ class TaskEngine:
     def _begin(self, key: StepKey) -> None:
         self._current, self._in_step, self._mark = key, True, self._clock()
 
+    def _counting(self) -> bool:
+        return self._in_step and not self._paused
+
+    def _accrue(self) -> None:
+        if self._counting():
+            now = self._clock()
+            delta, self._mark = now - self._mark, now
+            self._booked += delta
+            self._unsent += delta
+
     def _active(self) -> float:
-        running = self._clock() - self._mark if self._in_step else 0.0
+        running = self._clock() - self._mark if self._counting() else 0.0
         return self._booked + running
 
     async def book_active(self) -> None:
         """Book active time since the last booking and renew the task lease; the worker's
-        heartbeat calls this, so a crash loses at most one heartbeat of active time."""
-        delta = 0.0
-        if self._in_step:
-            now = self._clock()
-            delta, self._mark = now - self._mark, now
-            self._booked += delta
+        heartbeat calls this, so a crash loses at most one heartbeat of active time.
+        While paused it still renews the lease but books nothing."""
+        self._accrue()
+        delta, self._unsent = self._unsent, 0.0
         await self.store.renew(self.lease, self.config.lease_ttl_s, self._wall(), delta)
+
+    def on_wait(self, waiting: bool, reason: str) -> None:
+        """The sandboxd client's retry policy calls this when it starts and stops waiting
+        out an outage or `capacity`: that time is not active time (ADR 0007)."""
+        if waiting:
+            self._accrue()
+            self._paused, self._wait_started = True, self._clock()
+            self.trace.emit("wait", reason=reason, state="started", waited_s=0.0)
+        elif self._paused:
+            self._paused, self._mark = False, self._clock()
+            waited = self._mark - self._wait_started
+            self.trace.emit("wait", reason=reason, state="ended", waited_s=round(waited, 3))
 
     async def _finish_active(self) -> None:
         await self.book_active()
@@ -454,7 +507,7 @@ class TaskEngine:
         if self._ws is None:
             self._creates += 1
             key = (
-                f"{self.lease.run_id}:{self.lease.task_id}:{self._current}:"
+                f"{self._store_id}:{self.lease.run_id}:{self.lease.task_id}:{self._current}:"
                 f"{self.lease.epoch}:{self._creates}"
             )
             ws = await self.ops.create(from_snapshot=self.last_snapshot, key=key)
@@ -483,10 +536,17 @@ class TaskEngine:
         self.last_snapshot = None  # a fresh sandbox, not a restore
         ws = await self._sandbox()
         base = await self.ops.setup(ws, files)
-        snap = await ws.snapshot()
+        snap = await self._snapshot(ws)
         await self._crash("after_snapshot")
         diff = await ws.diff_hash(base)
         return {"base_sha": base, "snapshot_id": snap, "diff_hash": diff}
+
+    async def _snapshot(self, ws: Workspace) -> str:
+        """Snapshot, and count it for cleanup at once, so one taken by a step that is then
+        cut off is still deleted when the task ends."""
+        snap = await ws.snapshot()
+        await self.store.add_snapshot_ref(self.lease, snap)
+        return snap
 
     async def _do_capture(self) -> dict[str, Any]:
         if not self.base_sha:  # setup never completed: there is no workspace to read
@@ -638,7 +698,7 @@ class TaskEngine:
                 break
         out["results"] = results
         if out["executed"] and ws is not None:
-            out["snapshot_id"] = await ws.snapshot()
+            out["snapshot_id"] = await self._snapshot(ws)
             await self._crash("after_snapshot")
             try:
                 out["diff_hash"] = await ws.diff_hash(self.base_sha)
