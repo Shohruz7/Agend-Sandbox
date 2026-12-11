@@ -43,7 +43,6 @@ from agentsandbox.agents.wrap import issue_message, tool_result
 from agentsandbox.models.base import Model
 from agentsandbox.models.errors import ModelError
 from agentsandbox.models.types import (
-    AssistantMessage,
     Message,
     Params,
     Response,
@@ -187,14 +186,7 @@ class TaskEngine:
         self.last_diff = ""
         self.detector = LoopDetector("")
         self.models_returned: list[str] = []
-
-    @property
-    def turns_requested(self) -> int:
-        """Model turns this task has asked for over all its sessions: turn k's request
-        carries k assistant messages, so this is how many the conversation holds, plus
-        one if the last request got no answer the conversation kept."""
-        answered = sum(isinstance(m, AssistantMessage) for m in self.messages)
-        return answered + (1 if self.turns > answered else 0)
+        self.earlier_turns = 0
 
     @property
     def sandbox_id(self) -> str | None:
@@ -218,6 +210,9 @@ class TaskEngine:
         self._store_id = await self.store.store_id()
         records = await self.store.steps(lease.run_id, lease.task_id)
         self._records = {r.key: r for r in records}
+        # Turns earlier sessions asked the model for (a started turn may have been
+        # answered and cached): for the replay check, which can't see their requests.
+        self.earlier_turns = sum(r.key.stage == "coder" for r in records)
         row = await self.store.task(lease.run_id, lease.task_id)
         self._booked = row.spend.active_s
         if records:
@@ -403,10 +398,11 @@ class TaskEngine:
 
         async def body() -> dict[str, Any]:
             await self._drop_sandbox()  # nothing after this step needs one
-            ids = await self.store.gc_candidates(self.lease.run_id, self.lease.task_id)
-            deleted, failed = await delete_snapshots(self.ops, ids)
-            await self.store.mark_snapshots_deleted(deleted)
-            return {"deleted": len(deleted), "failed": failed}
+            gen, ids = await self.store.claim_gc(self.lease.run_id, self.lease.task_id)
+            deleted, left = await delete_snapshots(self.ops, ids)
+            if left:
+                await self.store.unclaim_gc(gen, left)  # for the end-of-run sweep
+            return {"deleted": len(deleted), "left": len(left)}
 
         try:
             await self._step(GC, sha256(""), body)
@@ -474,6 +470,7 @@ class TaskEngine:
                 tokens_in=tin,
                 tokens_out=tout,
                 cost_usd=cost,
+                cached=bool(output.get("cached")),
             )
             await self._crash(f"after_completed:{key.stage}")
             return output
@@ -501,7 +498,11 @@ class TaskEngine:
         While paused it still renews the lease but books nothing."""
         self._accrue()
         delta, self._unsent = self._unsent, 0.0
-        await self.store.renew(self.lease, self.config.lease_ttl_s, self._wall(), delta)
+        try:
+            await self.store.renew(self.lease, self.config.lease_ttl_s, self._wall(), delta)
+        except BaseException:
+            self._unsent += delta  # booked with the next renewal that gets through
+            raise
 
     def on_wait(self, waiting: bool, reason: str) -> None:
         """The sandboxd client's retry policy calls this when it starts and stops waiting
@@ -568,8 +569,9 @@ class TaskEngine:
     async def _snapshot(self, ws: Workspace) -> str:
         """Snapshot, and count it for cleanup at once, so one taken by a step that is then
         cut off is still deleted when the task ends."""
+        gen = await self.store.gc_generation()
         snap = await ws.snapshot()
-        await self.store.add_snapshot_ref(self.lease, snap)
+        await self.store.add_snapshot_ref(self.lease, snap, gen)
         return snap
 
     async def _do_capture(self) -> dict[str, Any]:
@@ -754,6 +756,11 @@ class TaskEngine:
                 return None
             resp = response_from_json(cached)
             self._trace_call(turn, resp, cached=True)
+            # What the call cost when it was made: recorded on the step row, flagged, and
+            # not added to the task's spend again (that happened with the first call).
+            tin, tout = spent_tokens(resp)
+            out["tokens_in"], out["tokens_out"], out["cost_usd"] = tin, tout, resp.cost_usd
+            out["cached"] = True
             return resp
         # Fenced: a worker that has lost the task must not pay for a call (ADR 0003).
         await self.book_active()

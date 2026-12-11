@@ -60,6 +60,7 @@ class MemWorld:
     wait_on_create_s: float = 0.0
     advance: Any = None
     snapshot_deletes: int = 0
+    snapshot_delete_attempts: int = 0
     fail_tool: str | None = None  # calls to this tool find the sandbox gone
     run_output: str | None = None  # what `run` prints (default: the command and exit 0)
     slow_tool_s: float = 0.0
@@ -217,6 +218,7 @@ class MemOps:
             self.world.destroys += 1
 
     async def delete_snapshot(self, snapshot_id: str) -> None:
+        self.world.snapshot_delete_attempts += 1
         if self.world.fail_snapshot_delete:
             raise SandboxFailure("sandboxd down")
         if self.world.snapshots.pop(snapshot_id, None) is not None:

@@ -197,7 +197,11 @@ async def run_tasks(
     budgets = budgets or Budgets()
     if max_usd is not None:
         budgets = replace(budgets, run_cost_usd=max_usd)
-    store_file = store_path or trace_dir / "store.db"
+    # Absolute: worker processes and a later --resume may run from another directory.
+    trace_dir = Path(await asyncio.to_thread(os.path.abspath, trace_dir))
+    store_file = Path(
+        await asyncio.to_thread(os.path.abspath, store_path or trace_dir / "store.db")
+    )
     if await asyncio.to_thread(store_file.exists):
         raise RunError(f"{store_file} already holds a run; resume it with --resume RUN_ID")
     spec = RunSpec(
@@ -240,6 +244,10 @@ async def resume_run(
         spec = RunSpec.from_json(await store.run_config(run_id))
     except StoreError as e:
         raise RunError(str(e)) from e
+    if spec.cassette == "record":
+        # A recording can't be continued: a new session would start a new cassette over
+        # the old one. Resuming a recording run is out of scope (docs/tasks/M5.md).
+        raise RunError("a recording run can't be resumed; record it again from the start")
     check_model_setup(spec.model, spec.cassette, spec.max_usd)
     how = Execution(workers, concurrency, sandboxd)
     return await _execute(client, store, store_path, run_id, spec, how, suite, None)
@@ -338,17 +346,17 @@ async def _processes(
 async def _sweep(client: AsyncSandboxdClient, store: AsyncStore, run_id: str) -> int:
     """Delete finished tasks' snapshots that their own cleanup step missed (it failed, or
     the task shared them with one still running then). Returns how many are left."""
-    ids = await store.gc_candidates(run_id)
-    deleted: list[str] = []
+    gen, ids = await store.claim_gc(run_id)
+    left: list[str] = []
     for sid in ids:
         try:
             await client.delete_snapshot(sid)
         except INFRA_ERRORS as e:
             log.warning("could not delete snapshot %s: %s", sid, e)
-            continue
-        deleted.append(sid)
-    await store.mark_snapshots_deleted(deleted)
-    return len(ids) - len(deleted)
+            left.append(sid)
+    if left:
+        await store.unclaim_gc(gen, left)
+    return len(left)
 
 
 def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord | None:

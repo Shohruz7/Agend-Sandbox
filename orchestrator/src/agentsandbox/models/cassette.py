@@ -259,14 +259,13 @@ class Cassette:
         self._served.add(n)
         return n, self.steps[n]
 
-    def assert_complete(self, turns_requested: int | None = None) -> None:
+    def assert_complete(self, earlier_turns: int = 0) -> None:
         """Every recorded step was served at least once. A task resumed after a crash was
-        served its earlier turns by an earlier session: pass `turns_requested` (how many
-        turns the task asked for over all its sessions) and steps of those turns count
-        as served too."""
+        served its first turns by an earlier session: `earlier_turns` of them count as
+        served. A run without a crash passes 0, so every step must be served here."""
         served = set(self._served)
-        if turns_requested is not None:
-            served |= {i for i in range(len(self.steps)) if self._turn(i) < turns_requested}
+        if earlier_turns:
+            served |= {i for i in range(len(self.steps)) if self._turn(i) < earlier_turns}
         unused = len(self.steps) - len(served)
         if unused:
             raise CassetteMismatch(

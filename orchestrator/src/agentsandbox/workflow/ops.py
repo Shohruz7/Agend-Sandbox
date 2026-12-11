@@ -13,6 +13,7 @@ backstop for it.
 from __future__ import annotations
 
 import asyncio
+import copy
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
@@ -29,11 +30,17 @@ from agentsandbox.toy.workspace import (
     capture_patch,
     setup_repo,
 )
+from agentsandbox.workflow.store import SnapshotRaced
 
 log = logging.getLogger(__name__)
 
 # Failures of the sandbox or sandboxd, not of the agent: the step restarts (ADR 0007).
-INFRA_ERRORS: tuple[type[BaseException], ...] = (SandboxFailure, SandboxdError, WorkspaceError)
+INFRA_ERRORS: tuple[type[BaseException], ...] = (
+    SandboxFailure,
+    SandboxdError,
+    WorkspaceError,
+    SnapshotRaced,
+)
 
 Grader = Callable[[str], Awaitable[dict[str, Any]]]  # patch -> grade JSON
 
@@ -71,17 +78,18 @@ class SandboxOps(Protocol):
 
 
 async def delete_snapshots(ops: SandboxOps, ids: Sequence[str]) -> tuple[list[str], list[str]]:
-    """Delete each snapshot; returns (deleted, failed with reasons). Never raises on infra."""
+    """Delete the snapshots in order; returns (deleted, not deleted). Never raises on
+    infra. Stops at the first failure: with sandboxd down each delete would wait out a
+    whole outage window, so the rest are left for the end-of-run sweep."""
     deleted: list[str] = []
-    failed: list[str] = []
-    for sid in ids:
+    for i, sid in enumerate(ids):
         try:
             await ops.delete_snapshot(sid)
         except INFRA_ERRORS as e:
-            failed.append(f"{sid}: {type(e).__name__}: {e}"[:300])
-            continue
+            log.warning("snapshot %s not deleted (%s); %d left for the sweep", sid, e, len(ids) - i)
+            return deleted, list(ids[i:])
         deleted.append(sid)
-    return deleted, failed
+    return deleted, []
 
 
 # The diff hash must leave nothing the agent can see: `git add -A` on the real index
@@ -201,11 +209,16 @@ class DockerOps:
             log.exception("heartbeat for sandbox %s failed", sandbox_id)
 
     async def _heartbeat(self, sandbox_id: str, ttl_s: int) -> None:
+        # Without the task's retry policy: a renewal that fails is tried again next
+        # interval anyway, and its waits must not pause the task's clock while the step
+        # it belongs to is still working.
+        client = copy.copy(self.client)
+        client.retry = None
         interval = c.heartbeat_interval(ttl_s)
         while True:
             await asyncio.sleep(interval)
             try:
-                await self.client.lease(sandbox_id, ttl_s)
+                await client.lease(sandbox_id, ttl_s)
             except NotFound:
                 log.warning("sandbox %s is gone; heartbeat stopped", sandbox_id)
                 return

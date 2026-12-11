@@ -98,6 +98,8 @@ class Worker:
 
     async def _claim(self) -> Lease | None:
         try:
+            if not await self.store.claimable(self.run_id, self._wall()):
+                return None
             return await self.store.claim(self.run_id, self.name, self.lease_ttl_s, self._wall())
         except sqlite3.OperationalError as e:  # busy: try again at the next poll
             log.warning("claim failed: %s", e)

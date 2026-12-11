@@ -161,7 +161,7 @@ def job_factory(
             if tape is None or spec.cassette != "replay":
                 return {}
             try:
-                tape.assert_complete(engine.turns_requested)
+                tape.assert_complete(earlier_turns=engine.earlier_turns)
             except CassetteError as e:
                 return {"cassette_error": str(e)}
             return {}

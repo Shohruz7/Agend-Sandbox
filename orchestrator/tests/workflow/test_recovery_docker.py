@@ -228,7 +228,9 @@ def test_tasks_wait_out_a_full_sandboxd(tmp_path: Path, reference: dict[str, str
     """Room for one sandbox, three tasks at once: they take turns instead of failing."""
     d = _daemon(ASBX_CAPACITY_SANDBOXES="1")
     try:
+        t0 = time.monotonic()
         summary = asyncio.run(_run(d, THREE, tmp_path, concurrency=3))
+        wall = time.monotonic() - t0
         assert sorted(summary.solved) == sorted(THREE)
         assert {r.coder.task_id: r.coder.patch for r in summary.records} == reference
         waited = [
@@ -238,6 +240,16 @@ def test_tasks_wait_out_a_full_sandboxd(tmp_path: Path, reference: dict[str, str
         store = SQLiteStore(tmp_path / "store.db")
         for t in THREE:
             _completed_once(store, summary.run_id, t)
+        # Waits aren't the task's time (ADR 0007): what a task was charged plus what it
+        # waited fits in the run's wall time. Counting the waits would overshoot it.
+        waited_s = {
+            t: sum(w["waited_s"] for w in _events(tmp_path, t, "wait") if w["state"] == "ended")
+            for t in THREE
+        }
+        assert max(waited_s.values()) > 1.0, waited_s
+        for t in THREE:
+            active = store.task(summary.run_id, t).spend.active_s
+            assert active + waited_s[t] <= wall + 1.0, (t, active, waited_s[t], wall)
         assert summary.snapshots_left == 0 and _snapshot_files(d) == []
     finally:
         _finish(d)

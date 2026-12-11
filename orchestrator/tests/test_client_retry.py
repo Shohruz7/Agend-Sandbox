@@ -146,3 +146,26 @@ def test_backoff_is_full_jitter_doubling_to_a_cap() -> None:
         bound = min(5.0, 0.5 * 2**attempt)
         assert all(0 <= pol.delay(attempt) <= bound for _ in range(50))
     assert max(pol.delay(10) for _ in range(200)) > 4.0  # reaches near the cap
+
+
+def test_a_create_gets_one_outage_window_not_two() -> None:
+    """`create` resends once on its own when there's no policy; with one, the policy's
+    window is the whole budget (ADR 0007: 120 s, not twice that)."""
+    clock, waits = Clock(), []  # type: ignore[var-annotated]
+    fake = Fake(10**6, refused, httpx.Response(201, json=CREATED))
+    with pytest.raises(TransportError):
+        run(fake, lambda c: c.create("img"), policy(clock, waits, window_s=10.0))
+    assert 10.0 <= clock.now < 15.0
+    assert [w for w, _ in waits] == [True, False]  # one wait, not two
+
+
+def test_capacity_restarts_the_outage_window() -> None:
+    """sandboxd answering `capacity` is up: an outage after a long capacity wait gets a
+    full window of its own."""
+    clock, waits = Clock(), []  # type: ignore[var-annotated]
+    answers = [refused] * 2 + [lambda r: err(503, "capacity")] * 20 + [refused] * 3
+    fake = Fake(len(answers), lambda r: answers[len(fake.requests) - 1](r), None)
+    fake.ok = httpx.Response(201, json=CREATED)
+    pol = policy(clock, waits, window_s=10.0)
+    info = run(fake, lambda c: c.create("img", idempotency_key="k"), pol)
+    assert info.id == CREATED["id"] and clock.now > 10.0

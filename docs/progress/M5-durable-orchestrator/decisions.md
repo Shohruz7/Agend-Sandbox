@@ -29,4 +29,10 @@
 | 2026-12-11 | CLI `--workers` defaults to 1 (a worker process); `0` runs in-process | `make e2e` and `make dev` exercise the process path; tests with Python hooks use 0 |
 | 2026-12-11 | Tasks are claimed and listed in the order the run was given them | Summaries and runs follow the order asked for |
 | 2026-12-11 | `--hold-at POINT@N` is a hidden, test-only worker flag | Crash tests kill a worker at an exact point instead of racing a timer |
+| 2026-12-11 | `--resume` needs the run's own sandboxd (`--sandboxd`), never a spawned one | A new sandboxd has none of the run's snapshots; resuming would end every started task `error:sandbox` |
+| 2026-12-11 | Recording runs can't be resumed | A new session would start the cassette over; out of scope in the task file |
+| 2026-12-11 | Snapshot cleanup claims its candidates (generation) before deleting; a reference to an id claimed after its snapshot started is refused | Content-addressed ids: a live task's snapshot can match one being deleted |
+| 2026-12-11 | Cleanup stops at the first failed delete; the rest go to the end-of-run sweep | Each delete would otherwise wait out a whole outage window |
+| 2026-12-11 | Sandbox lease heartbeats run without the retry policy | Their waits would pause the task's clock while its step is working |
+| 2026-12-11 | A worker exits when its scheduler is gone; SIGTERM stops the CLI like Ctrl-C | No unsupervised workers next to a later `--resume` |
 

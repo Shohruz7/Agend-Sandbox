@@ -155,3 +155,44 @@ def test_a_new_run_refuses_a_trace_dir_that_holds_a_store(tmp_path: Path) -> Non
     (tmp_path / "store.db").write_bytes(b"")
     with pytest.raises(RunError, match="--resume"):
         asyncio.run(run_tasks(None, ["t"], image="i", trace_dir=tmp_path))  # type: ignore[arg-type]
+
+
+def test_resume_refuses_a_spawned_sandboxd_and_abbreviated_flags() -> None:
+    from agentsandbox.toy.__main__ import main
+
+    # A new sandboxd has none of the run's snapshots: every started task would fail.
+    assert main(["--resume", "r", "--spawn-sandboxd"]) == 2
+    # Abbreviations would slip past the check for flags that change the run.
+    with pytest.raises(SystemExit):
+        main(["--resume", "r", "--sandboxd", "unix:///x", "--max-t", "3"])
+
+
+def test_resume_refuses_a_recording_run(tmp_path: Path) -> None:
+    import asyncio
+
+    from agentsandbox.toy.jobs import RunSpec
+    from agentsandbox.toy.runner import resume_run
+    from agentsandbox.workflow.sqlite import SQLiteStore
+
+    spec = RunSpec(model="deepseek-flash", cassette="record", image="i", trace_dir=str(tmp_path))
+    SQLiteStore(tmp_path / "store.db").create_run("r", spec.to_json(), "sha", 1.0)
+    with pytest.raises(RunError, match="recording run can't be resumed"):
+        asyncio.run(resume_run(None, tmp_path / "store.db", "r"))  # type: ignore[arg-type]
+
+
+def test_a_worker_whose_scheduler_died_stops() -> None:
+    import asyncio
+
+    from agentsandbox.toy.worker import watch_parent
+
+    parents = iter([100, 100, 100, 1])  # re-parented to init: the scheduler is gone
+    called: list[bool] = []
+
+    async def go() -> None:
+        await asyncio.wait_for(
+            watch_parent(lambda: called.append(True), getppid=lambda: next(parents), interval_s=0),
+            5,
+        )
+
+    asyncio.run(go())
+    assert called == [True]

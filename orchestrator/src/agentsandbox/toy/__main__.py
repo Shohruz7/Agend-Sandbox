@@ -15,6 +15,7 @@ import argparse
 import asyncio
 import contextlib
 import os
+import signal
 import sys
 import time
 from collections.abc import Iterator
@@ -39,7 +40,9 @@ REPO_ROOT = Path(__file__).resolve().parents[4]
 
 def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     p = argparse.ArgumentParser(
-        prog="python -m agentsandbox.toy", description=__doc__.split("\n")[0]
+        prog="python -m agentsandbox.toy",
+        description=__doc__.split("\n")[0],
+        allow_abbrev=False,  # `--resume` checks flags by their full names
     )
     p.add_argument("--tasks", default="all", help="'all' or comma-separated task ids")
     p.add_argument("--model", default="fake", choices=MODELS)
@@ -115,6 +118,11 @@ def resume_conflicts(argv: list[str]) -> list[str]:
 
 
 async def _run(args: argparse.Namespace, socket: str, ids: list[str]) -> RunSummary:
+    # SIGTERM cancels the run like Ctrl-C, so the scheduler stops its workers on the way
+    # out instead of leaving them running unsupervised.
+    me = asyncio.current_task()
+    assert me is not None
+    asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, me.cancel)
     async with AsyncSandboxdClient(socket, default_exec_timeout_s=120) as client:
         if args.resume:
             store = args.store or REPO_ROOT / ".runs" / args.resume / "store.db"
@@ -155,6 +163,11 @@ def main(argv: list[str] | None = None) -> int:
     try:
         if args.resume and (conflicts := resume_conflicts(raw)):
             raise RunError(f"--resume keeps the run as it started; drop {', '.join(conflicts)}")
+        if args.resume and args.spawn_sandboxd:
+            raise RunError(
+                "--resume needs the sandboxd the run used (--sandboxd unix:///...): a new one"
+                " has none of the run's snapshots, so every started task would fail"
+            )
         if args.workers < 0 or args.concurrency < 1:
             raise RunError("--workers must be 0 or more, --concurrency at least 1")
         for t in ids:
@@ -168,7 +181,11 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
         with sandboxd_socket(args) as socket:
-            summary = asyncio.run(_run(args, socket, ids))
+            try:
+                summary = asyncio.run(_run(args, socket, ids))
+            except (KeyboardInterrupt, asyncio.CancelledError):
+                print("interrupted: finish the run with --resume RUN_ID", file=sys.stderr)
+                return 130
     except (RunError, SandboxdUnavailable, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 2

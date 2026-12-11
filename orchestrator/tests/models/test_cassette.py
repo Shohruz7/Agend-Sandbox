@@ -343,13 +343,13 @@ def test_replay_follows_the_turn_so_a_resumed_task_is_served_its_turn(tmp_path: 
     assert run(fresh.complete(convo("c", 2), [], Params())).message.text == "t2"
     with pytest.raises(CassetteMismatch, match="2 recorded step"):
         tape.assert_complete()
-    # Told the task asked for 3 turns over its sessions, the earlier ones count as served.
-    tape.assert_complete(turns_requested=3)
-    # A task that ended a turn short of the recording is still caught.
+    # Told an earlier session asked for turns 0 and 1, those count as served.
+    tape.assert_complete(earlier_turns=2)
+    # A resumed task that ended a turn short of the recording is still caught.
     short, tape2 = replay_model(DEEPSEEK_FLASH, PriceTable.load(), path)
     run(short.complete(convo("b", 1), [], Params()))
     with pytest.raises(CassetteMismatch, match="1 recorded step"):
-        tape2.assert_complete(turns_requested=2)
+        tape2.assert_complete(earlier_turns=1)
 
 
 def test_a_recorded_retry_within_a_turn_is_served_in_order(tmp_path: Path) -> None:

@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from harness import PRICED, RUN, TASK, Harness
+from harness import PRICED, RUN, TASK, Harness, priced
 from memworld import Injector, MemWorld
 
 from agentsandbox.agents.coder import NUDGE
@@ -27,6 +27,7 @@ from agentsandbox.models.types import (
 from agentsandbox.trace import validate_line
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import TaskOutcome, _outcome
+from agentsandbox.workflow.store import LeaseLost
 
 
 def step(*calls: tuple[str, dict[str, Any]], **kw: Any) -> FakeStep:
@@ -345,6 +346,35 @@ def test_a_crash_after_the_response_is_cached_does_not_ask_the_model_again(
     assert [x["step"] for x in restart] == ["coder/1/2"]
 
 
+def test_a_turn_served_from_the_cache_records_its_usage_flagged_cached(tmp_path: Path) -> None:
+    """For the wasted-work report: the re-executed turn's row carries what the call cost
+    when it was made, flagged, while the task's spend counts it once."""
+    u = Usage(100, 20, 0)
+    script = [step(("list_dir", {}), usage=u), step(("run", {"command": "ls"}), usage=u), SUBMIT]
+    (tmp_path / "clean").mkdir()
+    clean = Harness(tmp_path / "clean", model_factory=priced(script))
+    go(clean)
+    inj = Injector({2}, only="after_record_call")
+    h = Harness(tmp_path, model_factory=priced(script), injector=inj)
+    go(h)
+    rows = {str(r.key): r for r in h.sync.steps(RUN, TASK.task_id)}
+    turn2 = rows["coder/1/2"]
+    assert turn2.cached and turn2.tokens_in + turn2.tokens_out > 0
+    assert not rows["coder/1/1"].cached and not rows["coder/1/3"].cached
+    got, want = h.sync.spend(RUN, TASK.task_id), clean.sync.spend(RUN, TASK.task_id)
+    assert (got.tokens, got.usd) == (want.tokens, want.usd) and want.tokens > 0
+
+
+def test_active_time_a_failed_renewal_did_not_book_is_kept(tmp_path: Path) -> None:
+    h = harness(tmp_path, [SUBMIT])
+    go(h)
+    engine = h.engines[-1]  # its task is released: a renewal is refused
+    engine._unsent = 5.0
+    with pytest.raises(LeaseLost):
+        asyncio.run(engine.book_active())
+    assert engine._unsent >= 5.0
+
+
 def test_a_sandbox_killed_mid_turn_restarts_the_turn_from_the_snapshot(tmp_path: Path) -> None:
     world = MemWorld(kill_at_tool_call={2})
     h = harness(tmp_path, [FIX, step(("run", {"command": "pytest"})), SUBMIT], world=world)
@@ -497,7 +527,7 @@ def test_a_finished_task_deletes_its_snapshots(tmp_path: Path) -> None:
     assert len(refs) >= 2 and all(deleted for _, _, deleted in refs)  # base + a turn
     assert h.world.snapshots == {} and h.world.snapshot_deletes == len(refs)
     gc = h.sync.steps(RUN, TASK.task_id)[-1]
-    assert str(gc.key) == "gc/1/0" and gc.output == {"deleted": len(refs), "failed": []}
+    assert str(gc.key) == "gc/1/0" and gc.output == {"deleted": len(refs), "left": 0}
 
 
 def test_a_snapshot_another_unfinished_task_uses_is_kept(tmp_path: Path) -> None:
@@ -511,11 +541,11 @@ def test_a_snapshot_another_unfinished_task_uses_is_kept(tmp_path: Path) -> None
     go(probe_h)
     probe = [s for _, s, _ in probe_h.sync.snapshot_refs(RUN)]
     base = probe[0]  # setup's snapshot: the same files, so the same content address
-    h.sync.add_snapshot_ref(other, base)
+    h.sync.add_snapshot_ref(other, base, h.sync.gc_generation())
     go(h)
     assert list(h.world.snapshots) == [base]
     h.sync.release(other, "done", "submitted", 1.0)
-    assert h.sync.gc_candidates(RUN) == [base]  # the end-of-run sweep gets it
+    assert base in h.sync.claim_gc(RUN)[1]  # the end-of-run sweep gets it
 
 
 def test_snapshot_cleanup_that_fails_does_not_change_the_outcome(tmp_path: Path) -> None:
@@ -523,8 +553,11 @@ def test_snapshot_cleanup_that_fails_does_not_change_the_outcome(tmp_path: Path)
     out = go(h)
     assert out.result.outcome == "submitted" and out.grade is not None
     gc = h.sync.steps(RUN, TASK.task_id)[-1]
-    assert gc.output is not None and gc.output["deleted"] == 0 and gc.output["failed"]
-    assert not any(deleted for _, _, deleted in h.sync.snapshot_refs(RUN))
+    refs = h.sync.snapshot_refs(RUN)
+    assert gc.output == {"deleted": 0, "left": len(refs)}
+    # Stopped at the first failure (with sandboxd down each would wait out a window).
+    assert h.world.snapshot_delete_attempts == 1
+    assert not any(deleted for _, _, deleted in refs)
     assert len(h.sync.gc_candidates(RUN)) == len(h.world.snapshots)  # left for the sweep
 
 

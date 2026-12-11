@@ -25,6 +25,7 @@ from agentsandbox.workflow.store import (
     LeaseLost,
     Prediction,
     SchemaMismatch,
+    SnapshotRaced,
     Spend,
     StepAlreadyCompleted,
     StepKey,
@@ -40,7 +41,7 @@ BUSY_TIMEOUT_MS = 5000
 
 _SCHEMA = """
 CREATE TABLE schema_version (version INTEGER NOT NULL);
-CREATE TABLE meta (store_id TEXT NOT NULL);
+CREATE TABLE meta (store_id TEXT NOT NULL, gc_gen INTEGER NOT NULL DEFAULT 0);
 CREATE TABLE runs (
     run_id TEXT PRIMARY KEY,
     config_json TEXT NOT NULL,
@@ -112,6 +113,7 @@ CREATE TABLE snapshot_refs (
     task_id TEXT NOT NULL,
     snapshot_id TEXT NOT NULL,
     deleted INTEGER NOT NULL DEFAULT 0,
+    gc_gen INTEGER NOT NULL DEFAULT 0,
     PRIMARY KEY (run_id, task_id, snapshot_id)
 );
 CREATE INDEX snapshot_refs_by_id ON snapshot_refs (snapshot_id);
@@ -177,7 +179,7 @@ class SQLiteStore:
                     if stmt.strip():
                         c.execute(stmt)
                 c.execute("INSERT INTO schema_version VALUES (?)", (SCHEMA_VERSION,))
-                c.execute("INSERT INTO meta VALUES (?)", (uuid.uuid4().hex[:16],))
+                c.execute("INSERT INTO meta (store_id) VALUES (?)", (uuid.uuid4().hex[:16],))
                 return
             row = c.execute("SELECT version FROM schema_version").fetchone()
             if row is None or row[0] != SCHEMA_VERSION:
@@ -293,6 +295,20 @@ class SQLiteStore:
         return [self._task_row(r) for r in rows]
 
     # --- leases ---
+
+    def claimable(self, run_id: str, now: float) -> bool:
+        """Read only: is there a task `claim` would take? Polling workers ask this first,
+        so an idle poll doesn't take the write lock."""
+        row = (
+            self._conn()
+            .execute(
+                "SELECT 1 FROM tasks WHERE run_id=? AND (status='pending' OR (status='running' "
+                "AND (lease_expires_at IS NULL OR lease_expires_at < ?))) LIMIT 1",
+                (run_id, now),
+            )
+            .fetchone()
+        )
+        return row is not None
 
     def claim(
         self, run_id: str, worker: str, ttl_s: float, now: float, task_id: str | None = None
@@ -521,50 +537,85 @@ class SQLiteStore:
         raise StepNotStarted(f"{lease.task_id}: step {key} is not started")
 
     # --- snapshot references (garbage collection, ADR 0003) ---
+    #
+    # Snapshot ids are content addresses, so a live task can take a snapshot with the id
+    # a finishing task is about to delete. Cleanup therefore *claims* its candidates in
+    # one transaction (marked deleted, stamped with a new generation) before deleting
+    # them. A task notes the generation before it snapshots; recording the reference is
+    # refused if a cleanup claimed that id since, because the file the snapshot call
+    # found may be deleted under it. The step restarts and snapshots again, which
+    # writes the file anew.
 
-    def add_snapshot_ref(self, lease: Lease, snapshot_id: str) -> None:
-        """Recorded as soon as a snapshot is taken, so one from a cut-off step is counted."""
+    def gc_generation(self) -> int:
+        return int(self._conn().execute("SELECT gc_gen FROM meta").fetchone()[0])
+
+    def add_snapshot_ref(self, lease: Lease, snapshot_id: str, since_gen: int) -> None:
+        """Recorded as soon as a snapshot is taken, so one from a cut-off step is counted.
+        Raises `SnapshotRaced` if a cleanup claimed this id after `since_gen`."""
         with self._tx() as c:
             self._fence(c, lease)
+            raced = c.execute(
+                "SELECT 1 FROM snapshot_refs WHERE snapshot_id=? AND gc_gen>? LIMIT 1",
+                (snapshot_id, since_gen),
+            ).fetchone()
+            if raced is not None:
+                raise SnapshotRaced(f"snapshot {snapshot_id} was claimed for deletion")
             c.execute(
                 "INSERT OR IGNORE INTO snapshot_refs (run_id, task_id, snapshot_id) VALUES (?,?,?)",
                 (lease.run_id, lease.task_id, snapshot_id),
             )
 
+    # Kept: anything referenced by a task that isn't done (other than the collector).
     _GC_TASK = (
         "SELECT DISTINCT r.snapshot_id FROM snapshot_refs r "
         "WHERE r.run_id=? AND r.task_id=? AND r.deleted=0 AND r.snapshot_id NOT IN ("
         "SELECT l.snapshot_id FROM snapshot_refs l JOIN tasks t "
         "ON t.run_id=l.run_id AND t.task_id=l.task_id WHERE t.status!='done' "
-        "AND NOT (l.run_id=? AND l.task_id=?)) "
-        "ORDER BY r.snapshot_id"
+        "AND NOT (l.run_id=? AND l.task_id=?)) ORDER BY r.snapshot_id"
     )
+    # The end-of-run sweep ignores `deleted`: a cleanup that crashed after its claim left
+    # files behind, and deleting a missing snapshot is harmless.
     _GC_RUN = (
         "SELECT DISTINCT r.snapshot_id FROM snapshot_refs r JOIN tasks d "
-        "ON d.run_id=r.run_id AND d.task_id=r.task_id "
-        "WHERE r.run_id=? AND d.status='done' AND r.deleted=0 AND r.snapshot_id NOT IN ("
+        "ON d.run_id=r.run_id AND d.task_id=r.task_id WHERE r.run_id=? AND d.status='done' "
+        "AND r.snapshot_id NOT IN ("
         "SELECT l.snapshot_id FROM snapshot_refs l JOIN tasks t "
-        "ON t.run_id=l.run_id AND t.task_id=l.task_id WHERE t.status!='done') "
-        "ORDER BY r.snapshot_id"
+        "ON t.run_id=l.run_id AND t.task_id=l.task_id WHERE t.status!='done' "
+        "AND NOT (l.run_id=? AND l.task_id=?)) ORDER BY r.snapshot_id"
     )
 
-    def gc_candidates(self, run_id: str, task_id: str | None = None) -> list[str]:
-        """Snapshots of `task_id` (or of every finished task of the run) that no unfinished
-        task in this store references and that aren't deleted yet. Content addressing
-        means two tasks can share one id; the live one keeps it."""
-        conn = self._conn()
+    def _gc_query(self, run_id: str, task_id: str | None) -> tuple[str, tuple[str, ...]]:
         if task_id is not None:
-            # The task itself is still running while it collects: it doesn't count.
-            rows = conn.execute(self._GC_TASK, (run_id, task_id, run_id, task_id)).fetchall()
-        else:
-            rows = conn.execute(self._GC_RUN, (run_id,)).fetchall()
-        return [str(r[0]) for r in rows]
+            # The collecting task is still running: it doesn't count as live.
+            return self._GC_TASK, (run_id, task_id, run_id, task_id)
+        return self._GC_RUN, (run_id, "", "")
 
-    def mark_snapshots_deleted(self, snapshot_ids: Sequence[str]) -> None:
+    def gc_candidates(self, run_id: str, task_id: str | None = None) -> list[str]:
+        """What `claim_gc` would claim now (read only)."""
+        query, args = self._gc_query(run_id, task_id)
+        return [str(r[0]) for r in self._conn().execute(query, args).fetchall()]
+
+    def claim_gc(self, run_id: str, task_id: str | None = None) -> tuple[int, list[str]]:
+        """Claim `task_id`'s snapshots (or, for the sweep, every finished task's) that no
+        unfinished task references: marked deleted under a new generation. Returns the
+        generation and the ids to delete."""
+        query, args = self._gc_query(run_id, task_id)
+        with self._tx() as c:
+            ids = [str(r[0]) for r in c.execute(query, args).fetchall()]
+            c.execute("UPDATE meta SET gc_gen=gc_gen+1")
+            gen = int(c.execute("SELECT gc_gen FROM meta").fetchone()[0])
+            c.executemany(
+                "UPDATE snapshot_refs SET deleted=1, gc_gen=? WHERE snapshot_id=?",
+                [(gen, sid) for sid in ids],
+            )
+        return gen, ids
+
+    def unclaim_gc(self, gen: int, snapshot_ids: Sequence[str]) -> None:
+        """Snapshots a claim couldn't delete: counted as present again for the sweep."""
         with self._tx() as c:
             c.executemany(
-                "UPDATE snapshot_refs SET deleted=1 WHERE snapshot_id=?",
-                [(s,) for s in snapshot_ids],
+                "UPDATE snapshot_refs SET deleted=0 WHERE gc_gen=? AND snapshot_id=?",
+                [(gen, sid) for sid in snapshot_ids],
             )
 
     def snapshot_refs(self, run_id: str) -> list[tuple[str, str, bool]]:
@@ -741,6 +792,9 @@ class AsyncStore:
     async def add_tasks(self, run_id: str, task_ids: Sequence[str]) -> None:
         await asyncio.to_thread(self.sync.add_tasks, run_id, task_ids)
 
+    async def claimable(self, run_id: str, now: float) -> bool:
+        return await asyncio.to_thread(self.sync.claimable, run_id, now)
+
     async def store_id(self) -> str:
         return await asyncio.to_thread(self.sync.store_id)
 
@@ -753,14 +807,20 @@ class AsyncStore:
     async def set_run_status(self, run_id: str, status: str, now: float) -> None:
         await asyncio.to_thread(self.sync.set_run_status, run_id, status, now)
 
-    async def add_snapshot_ref(self, lease: Lease, snapshot_id: str) -> None:
-        await asyncio.to_thread(self.sync.add_snapshot_ref, lease, snapshot_id)
+    async def gc_generation(self) -> int:
+        return await asyncio.to_thread(self.sync.gc_generation)
+
+    async def add_snapshot_ref(self, lease: Lease, snapshot_id: str, since_gen: int) -> None:
+        await asyncio.to_thread(self.sync.add_snapshot_ref, lease, snapshot_id, since_gen)
 
     async def gc_candidates(self, run_id: str, task_id: str | None = None) -> list[str]:
         return await asyncio.to_thread(self.sync.gc_candidates, run_id, task_id)
 
-    async def mark_snapshots_deleted(self, snapshot_ids: Sequence[str]) -> None:
-        await asyncio.to_thread(self.sync.mark_snapshots_deleted, snapshot_ids)
+    async def claim_gc(self, run_id: str, task_id: str | None = None) -> tuple[int, list[str]]:
+        return await asyncio.to_thread(self.sync.claim_gc, run_id, task_id)
+
+    async def unclaim_gc(self, gen: int, snapshot_ids: Sequence[str]) -> None:
+        await asyncio.to_thread(self.sync.unclaim_gc, gen, snapshot_ids)
 
     async def task(self, run_id: str, task_id: str) -> TaskRow:
         return await asyncio.to_thread(self.sync.task, run_id, task_id)

@@ -93,6 +93,7 @@ class AsyncSandboxdClient:
                 except Capacity:
                     if not is_create(method, url):
                         raise
+                    down_since = None  # sandboxd answered: an outage window starts over
                     reason = "capacity"
                 if waiting is None and policy.on_wait is not None:
                     policy.on_wait(True, reason)
@@ -145,6 +146,8 @@ class AsyncSandboxdClient:
                 "POST", "/v1/sandboxes", json=body, headers=headers, timeout=timeout
             )
         except TransportError:
+            if self.retry is not None:
+                raise  # the policy already resent it for its whole window
             resp = await self._request(
                 "POST", "/v1/sandboxes", json=body, headers=headers, timeout=timeout
             )

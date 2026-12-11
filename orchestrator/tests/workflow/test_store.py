@@ -16,6 +16,7 @@ from agentsandbox.workflow.store import (
     Lease,
     LeaseLost,
     SchemaMismatch,
+    SnapshotRaced,
     StepAlreadyCompleted,
     StepKey,
     StepNotStarted,
@@ -336,21 +337,76 @@ def test_gc_keeps_snapshots_an_unfinished_task_still_uses(tmp_path: Path) -> Non
     s.add_tasks("r", ["a", "b"])
     la, lb = s.claim("r", "w", 30, 1.0, "a"), s.claim("r", "w", 30, 1.0, "b")
     assert la is not None and lb is not None
+    g = s.gc_generation()
     for sid in ("base", "a1", "a2"):
-        s.add_snapshot_ref(la, sid)
-    s.add_snapshot_ref(la, "a1")  # twice: one row
+        s.add_snapshot_ref(la, sid, g)
+    s.add_snapshot_ref(la, "a1", g)  # twice: one row
     for sid in ("base", "b1"):
-        s.add_snapshot_ref(lb, sid)
+        s.add_snapshot_ref(lb, sid, g)
     # a collects while b still runs: the shared base stays.
     assert s.gc_candidates("r", "a") == ["a1", "a2"]
-    s.mark_snapshots_deleted(["a1", "a2"])
+    _, ids = s.claim_gc("r", "a")
+    assert ids == ["a1", "a2"]
     s.release(la, "done", "submitted", 2.0)
-    assert s.gc_candidates("r", "a") == [] and s.gc_candidates("r") == []
+    assert s.gc_candidates("r", "a") == []
     s.release(lb, "done", "submitted", 3.0)
-    assert s.gc_candidates("r") == ["b1", "base"]  # the end-of-run sweep
-    s.mark_snapshots_deleted(["b1", "base"])
-    assert s.gc_candidates("r") == []
-    assert ("a", "base", True) in s.snapshot_refs("r")
+    # The sweep takes every finished task's snapshots (claimed ones too: a crash after
+    # a claim leaves files behind, and deleting a missing one is harmless).
+    _, swept = s.claim_gc("r")
+    assert swept == ["a1", "a2", "b1", "base"]
+    assert all(deleted for _, _, deleted in s.snapshot_refs("r"))
+
+
+def test_a_cleanup_claim_refuses_a_concurrent_snapshot_of_the_same_content(
+    tmp_path: Path,
+) -> None:
+    """Content addressing: a live task's new snapshot can have the id a finishing task
+    is deleting. The reference is refused (the step re-snapshots); after the claim, a
+    fresh snapshot of the same content is recorded and survives."""
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {}, "sha", 1.0)
+    s.add_tasks("r", ["a", "b"])
+    la, lb = s.claim("r", "w", 30, 1.0, "a"), s.claim("r", "w", 30, 1.0, "b")
+    assert la is not None and lb is not None
+    s.add_snapshot_ref(la, "x", s.gc_generation())
+    before = s.gc_generation()  # b starts its snapshot...
+    gen, ids = s.claim_gc("r", "a")  # ...a claims x for deletion...
+    assert ids == ["x"] and gen > before
+    with pytest.raises(SnapshotRaced):  # ...and b's snapshot came back as x
+        s.add_snapshot_ref(lb, "x", before)
+    assert ("b", "x", False) not in s.snapshot_refs("r")
+    s.add_snapshot_ref(lb, "x", s.gc_generation())  # b's retry, after the delete
+    assert ("b", "x", False) in s.snapshot_refs("r")
+    # a's sweep entry stays deleted; b's reference keeps x from every later cleanup.
+    s.release(la, "done", "submitted", 2.0)
+    assert s.claim_gc("r")[1] == []
+
+
+def test_snapshots_a_claim_could_not_delete_are_unclaimed(tmp_path: Path) -> None:
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {}, "sha", 1.0)
+    s.add_tasks("r", ["a"])
+    la = s.claim("r", "w", 30, 1.0)
+    assert la is not None
+    for sid in ("x", "y"):
+        s.add_snapshot_ref(la, sid, 0)
+    gen, ids = s.claim_gc("r", "a")
+    s.unclaim_gc(gen, ["y"])
+    assert sorted(s.snapshot_refs("r")) == [("a", "x", True), ("a", "y", False)]
+    assert s.gc_candidates("r", "a") == ["y"]
+
+
+def test_claimable_is_true_only_for_pending_or_expired_tasks(tmp_path: Path) -> None:
+    s = SQLiteStore(tmp_path / "s.db")
+    s.create_run("r", {}, "sha", 1.0)
+    s.add_tasks("r", ["a"])
+    assert s.claimable("r", 1.0)
+    lease = s.claim("r", "w", 10, 1.0)
+    assert lease is not None
+    assert not s.claimable("r", 5.0)  # held
+    assert s.claimable("r", 20.0)  # expired: a takeover
+    s.release(lease, "done", "submitted", 6.0)
+    assert not s.claimable("r", 20.0)
 
 
 def test_snapshot_refs_are_fenced(tmp_path: Path) -> None:
@@ -361,7 +417,7 @@ def test_snapshot_refs_are_fenced(tmp_path: Path) -> None:
     assert old is not None
     assert s.claim("r", "w2", 30, 5.0) is not None  # took over after expiry
     with pytest.raises(LeaseLost):
-        s.add_snapshot_ref(old, "x")
+        s.add_snapshot_ref(old, "x", 0)
 
 
 def test_a_v1_store_is_refused(tmp_path: Path) -> None:

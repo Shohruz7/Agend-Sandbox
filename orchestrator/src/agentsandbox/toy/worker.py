@@ -43,6 +43,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+async def watch_parent(
+    on_orphaned: Callable[[], None],
+    *,
+    getppid: Callable[[], int] = os.getppid,
+    interval_s: float = 1.0,
+) -> None:
+    """Call `on_orphaned` once the process that started this worker is gone (it was
+    killed without stopping its workers): nobody would supervise or summarise the run."""
+    parent = getppid()
+    while True:
+        await asyncio.sleep(interval_s)
+        if getppid() != parent:
+            on_orphaned()
+            return
+
+
 def hold_hook(spec: str, path: Path) -> Callable[[str, TaskEngine], Awaitable[None]]:
     point, _, n = spec.rpartition("@") if "@" in spec else (spec, "", "1")
     want, seen = int(n), 0
@@ -97,7 +113,22 @@ async def amain(args: argparse.Namespace) -> int:
             poll_s=min(1.0, spec.lease_ttl_s / 4),
         )
         factory = job_factory(spec, args.run, client, store, hooks=hooks)
-        await worker.run(factory, on_result, until_done=True)
+        me = asyncio.current_task()
+        assert me is not None
+
+        def orphaned() -> None:
+            log.warning("the scheduler is gone; stopping (resume the run with --resume)")
+            me.cancel()
+
+        watch = asyncio.create_task(watch_parent(orphaned))
+        try:
+            await worker.run(factory, on_result, until_done=True)
+        except asyncio.CancelledError:
+            if not watch.done():
+                raise
+            return 3  # its tasks' leases expire and a resumed run takes them over
+        finally:
+            watch.cancel()
     return 0
 
 

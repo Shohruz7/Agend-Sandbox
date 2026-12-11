@@ -1,8 +1,8 @@
 # M5: Durable orchestrator
 
-**Status:** M5a done 2026-12-10; M5b built 2026-12-11 (review pending); M5c not started.
+**Status:** M5a done 2026-12-10; M5b built and reviewed 2026-12-11 (findings fixed, below); M5c not started.
 - **M5a** (event store, durable steps, budgets, loop detection, resume property test, engine-backed runner): done 2026-12-10.
-- **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): built 2026-12-11.
+- **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): done 2026-12-11.
 - **M5c** (chaos harness, 200 injections, nightly): next.
 
 Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 0003 (engine), 0004 (event store), 0007 (budgets, retries)
@@ -60,3 +60,25 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 - **Worker robustness:** a busy store leaves the task for resume instead of failing it; one task's failed report doesn't stop the others; a stale session doesn't overwrite the new owner's result; one lease TTL for worker and engine.
 - **Tests added:** the run cap; active time across a resume; the property test now prices calls and varies cost and run-cap budgets (outcome mix checked); worker tests for each path above; Docker tests for git trouble the agent caused.
 - **ADR 0008 amendment** (replay by turn) accepted 2026-12-10.
+
+## M5b reviewer findings (fixed)
+- **Blocking: `--resume` with `--spawn-sandboxd`** started a new sandboxd without the run's snapshots, so every started task used up its restarts and ended `error:sandbox` for good. `--resume` now requires `--sandboxd unix:///…`.
+- **Recording runs can't be resumed** (a new session would start the cassette over); `--resume` refuses them.
+- **Step rows of a turn served from the cache** now carry the call's usage and the `cached` flag, without counting it as new spend (M5c's wasted-work report reads them).
+- **Outage waits:**
+  - a `create` got two outage windows (240 s), now one;
+  - snapshot cleanup stops at the first failed delete instead of waiting a window per snapshot, and leaves the rest to the sweep;
+  - a sandbox lease heartbeat no longer pauses the task's clock (it runs without the retry policy);
+  - a `capacity` answer starts the outage window over.
+- **Active time a failed lease renewal didn't book** is kept for the next renewal instead of dropped.
+- **Snapshot cleanup claims before it deletes.** Content addressing let a live task snapshot the id a finishing task was deleting. Cleanup now marks its candidates under a new generation in one transaction; a reference to an id claimed after the snapshot started is refused, and the step takes the snapshot again.
+- **Orphaned workers stop:** a worker exits when its scheduler is gone, and `SIGTERM` to the CLI stops the workers like Ctrl-C.
+- **Smaller fixes:**
+  - idle polls check for claimable tasks read-only before taking the write lock;
+  - CLI flags can't be abbreviated, so the `--resume` check can't be dodged;
+  - trace and store paths are stored absolute;
+  - the cassette check counts only turns earlier sessions were served, so a crash-free replay checks every recorded step again.
+- **Tests added:**
+  - for each fix above;
+  - the Docker capacity test now checks each task's charged time plus its waits fits in the run's wall time, which fails if waits count as active time (checked by mutation).
+
