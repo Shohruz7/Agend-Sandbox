@@ -17,6 +17,7 @@ import argparse
 import asyncio
 import json
 import logging
+import os
 import sys
 from collections.abc import Awaitable, Callable
 from pathlib import Path
@@ -53,7 +54,12 @@ def hold_hook(spec: str, path: Path) -> Callable[[str, TaskEngine], Awaitable[No
         seen += 1
         if seen != want:
             return
-        info = {"task": engine.lease.task_id, "sandbox": engine.sandbox_id, "point": at}
+        info = {
+            "task": engine.lease.task_id,
+            "sandbox": engine.sandbox_id,
+            "point": at,
+            "pid": os.getpid(),
+        }
         tmp = path.with_suffix(".tmp")
         tmp.write_text(json.dumps(info))
         tmp.replace(path)  # appears whole, never half-written

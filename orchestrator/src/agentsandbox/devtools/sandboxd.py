@@ -80,6 +80,84 @@ def _env(extra: Mapping[str, str]) -> dict[str, str]:
     return env
 
 
+class SandboxdProcess:
+    """A private sandboxd that can be killed and started again under the same instance,
+    socket and snapshot directory, as after a crash and a restart (M5 crash tests)."""
+
+    def __init__(
+        self,
+        *,
+        binary: Path | None = None,
+        runtime: str | None = None,
+        extra_env: Mapping[str, str] | None = None,
+        start_timeout_s: float = 30.0,
+    ) -> None:
+        self.binary = binary or DEFAULT_BINARY
+        if not self.binary.exists():
+            raise SandboxdUnavailable(f"{self.binary} not built (run `cargo build -p sandboxd`)")
+        if not docker_ok():
+            raise SandboxdUnavailable("Docker is unavailable")
+        self.runtime = runtime or default_runtime()
+        self.instance = f"py-{uuid.uuid4().hex[:12]}"
+        # Short path: unix socket paths are limited to ~104 bytes on macOS.
+        self.tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108
+        self.socket = os.path.join(self.tmp, "sd.sock")
+        self.snapshot_dir = Path(self.tmp) / "snapshots"
+        self.start_timeout_s = start_timeout_s
+        self.env = _env(
+            {
+                "ASBX_LISTEN": f"unix://{self.socket}",
+                "ASBX_LOG": os.environ.get("ASBX_LOG", "warn"),
+                "ASBX_RUNTIME": self.runtime,
+                "ASBX_INSTANCE": self.instance,
+                "ASBX_SNAPSHOT_DIR": str(self.snapshot_dir),
+                **(extra_env or {}),
+            }
+        )
+        self.proc: subprocess.Popen[bytes] | None = None
+
+    @property
+    def spawned(self) -> Spawned:
+        return Spawned(self.socket, self.instance, self.runtime)
+
+    def start(self) -> None:
+        """Start the daemon and wait until it answers (its startup reconciliation has run)."""
+        if self.proc is not None and self.proc.poll() is None:
+            raise RuntimeError("sandboxd is already running")
+        self.proc = subprocess.Popen([str(self.binary)], env=self.env)  # noqa: S603
+        deadline = time.monotonic() + self.start_timeout_s
+        while True:
+            try:
+                with SandboxdClient(self.socket, timeout=2) as c:
+                    c.health()
+                return
+            except TransportError as e:
+                if self.proc.poll() is not None:
+                    raise SandboxdUnavailable(f"sandboxd exited with {self.proc.returncode}") from e
+                if time.monotonic() > deadline:
+                    raise SandboxdUnavailable("sandboxd did not answer in time") from e
+                time.sleep(0.05)
+
+    def kill(self) -> None:
+        """SIGKILL: no graceful shutdown, so its sandboxes are left for the next start."""
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.kill()
+            self.proc.wait()
+
+    def stop(self) -> None:
+        if self.proc is not None and self.proc.poll() is None:
+            self.proc.terminate()
+            try:
+                self.proc.wait(timeout=30)
+            except subprocess.TimeoutExpired:
+                self.proc.kill()
+                self.proc.wait()
+
+    def cleanup(self) -> None:
+        self.stop()
+        shutil.rmtree(self.tmp, ignore_errors=True)
+
+
 @contextmanager
 def spawn_sandboxd(
     *,
@@ -89,46 +167,11 @@ def spawn_sandboxd(
     start_timeout_s: float = 30.0,
 ) -> Iterator[Spawned]:
     """Run sandboxd until the block exits. Raises `SandboxdUnavailable` if it can't run."""
-    binary = binary or DEFAULT_BINARY
-    if not binary.exists():
-        raise SandboxdUnavailable(f"{binary} not built (run `cargo build -p sandboxd`)")
-    if not docker_ok():
-        raise SandboxdUnavailable("Docker is unavailable")
-    runtime = runtime or default_runtime()
-    instance = f"py-{uuid.uuid4().hex[:12]}"
-    # Short path: unix socket paths are limited to ~104 bytes on macOS.
-    tmp = tempfile.mkdtemp(prefix="asbx-", dir="/tmp")  # noqa: S108
-    sock = os.path.join(tmp, "sd.sock")
-    env = _env(
-        {
-            "ASBX_LISTEN": f"unix://{sock}",
-            "ASBX_LOG": os.environ.get("ASBX_LOG", "warn"),
-            "ASBX_RUNTIME": runtime,
-            "ASBX_INSTANCE": instance,
-            "ASBX_SNAPSHOT_DIR": os.path.join(tmp, "snapshots"),
-            **(extra_env or {}),
-        }
+    daemon = SandboxdProcess(
+        binary=binary, runtime=runtime, extra_env=extra_env, start_timeout_s=start_timeout_s
     )
-    proc = subprocess.Popen([str(binary)], env=env)  # noqa: S603
     try:
-        deadline = time.monotonic() + start_timeout_s
-        while True:
-            try:
-                with SandboxdClient(sock, timeout=2) as c:
-                    c.health()
-                break
-            except TransportError as e:
-                if proc.poll() is not None:
-                    raise SandboxdUnavailable(f"sandboxd exited with {proc.returncode}") from e
-                if time.monotonic() > deadline:
-                    raise SandboxdUnavailable("sandboxd did not answer in time") from e
-                time.sleep(0.05)
-        yield Spawned(sock, instance, runtime)
+        daemon.start()
+        yield daemon.spawned
     finally:
-        proc.terminate()
-        try:
-            proc.wait(timeout=30)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait()
-        shutil.rmtree(tmp, ignore_errors=True)
+        daemon.cleanup()
