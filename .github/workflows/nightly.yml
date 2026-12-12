@@ -74,10 +74,13 @@ jobs:
           if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi
 
   # E4: 32 toy tasks with the fake model (free), 200 random kills of sandboxes, workers and
-  # sandboxd, every run checked against a crash-free reference.
+  # sandboxd, every run checked against a crash-free reference. One kill every 6-16 s: this
+  # runner is about 2x slower than the dev Mac (reference run 58 s against 28 s, nightly
+  # 48937406129), so at the Mac's 3-8 s some steps took more kills than ADR 0007's 5 attempts
+  # (decided 2026-12-12).
   chaos-gvisor:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v7
 
@@ -99,7 +102,7 @@ jobs:
         run: make toy-image
 
       - name: Chaos run and report (runsc, 200 injections)
-        run: make chaos RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/chaos --work-dir=$RUNNER_TEMP/chaos-work --keep-work"
+        run: make chaos RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/chaos --work-dir=$RUNNER_TEMP/chaos-work --keep-work --interval-s 6 16"
 
       - name: Upload report
         if: always()
