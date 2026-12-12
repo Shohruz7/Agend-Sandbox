@@ -1,0 +1,6721 @@
+{
+  "schema_version": 2,
+  "benchmark": "E4 chaos (SPEC \u00a712.4)",
+  "created_at": "2026-12-12T00:23:11.461833+00:00",
+  "config": {
+    "runtime": "runsc",
+    "image": "agentsandbox/toy:1",
+    "injections": 200,
+    "tasks": 32,
+    "workers": 4,
+    "concurrency": 8,
+    "lease_s": 5.0,
+    "sandbox_ttl_s": 15,
+    "interval_s": [
+      3.0,
+      8.0
+    ],
+    "down_s": [
+      0.5,
+      3.0
+    ],
+    "seed": 1422090687,
+    "max_runs": 100,
+    "capacity_sandboxes": null,
+    "run_timeout_s": 900.0,
+    "heartbeat_s": 1.6666666666666667
+  },
+  "environment": {
+    "git_commit": "9a6077f4641c03c56653572b31ef91125c424a03",
+    "git_dirty": false,
+    "host_label": "dev-mac",
+    "os": "Darwin",
+    "os_release": "25.6.0",
+    "arch": "arm64",
+    "cpu_model": "Apple M5",
+    "cpu_count": 10,
+    "python": "3.12.13",
+    "rustc": "rustc 1.96.1 (31fca3adb 2026-06-26)",
+    "docker": {
+      "server_version": "29.10.1",
+      "operating_system": "Ubuntu 26.04.1 LTS",
+      "kernel": "7.0.0-48-generic",
+      "cgroup_version": "2",
+      "storage_driver": "overlayfs",
+      "default_runtime": "runc",
+      "ncpu": 4,
+      "mem_total_bytes": 6188003328
+    },
+    "image": "agentsandbox/toy:1",
+    "workspace": "volume",
+    "image_id": "sha256:618b02f3339fb005a626594f2b308d3150615a11c51629bb38b3b24117c5cb85",
+    "runtime": "runsc",
+    "sandboxd_binary": "/Users/shohruz/dev/Agend-Sandbox/target/debug/sandboxd",
+    "sandboxd_build": "debug"
+  },
+  "definitions": {
+    "injections": "kills that affected a running task; kills that hit nothing are counted apart (injections_affecting_no_task), and kills of a container already gone are not injections (missed_kills)",
+    "affected": "sandbox: its task, if running and it is the task's current coder sandbox or its grader's during the grade step; worker: the running tasks it held; sandboxd: every running task; tasks already released when the kill landed are dropped",
+    "recovery_s": "kill to the first progress (a step completed, or the release) made by a step started after the kill, for each affected task; the slowest",
+    "recovered": "every task the injection affected passed every check, the run as a whole passed its run-level checks, and each made progress after the kill"
+  },
+  "summary": {
+    "passed": false,
+    "reference_passed": true,
+    "reference_solved": 32,
+    "runs": 49,
+    "runs_passed": 48,
+    "injections": 200,
+    "injections_target": 200,
+    "injections_by_kind": {
+      "sandbox": 67,
+      "worker": 61,
+      "sandboxd": 72
+    },
+    "kinds_missing": [],
+    "injections_affecting_no_task": 5,
+    "missed_kills": 15,
+    "recovery_rate": 0.985,
+    "recovery_s": {
+      "n": 200,
+      "mean": 12.686224547624589,
+      "p50": 11.7859445810318,
+      "p95": 26.995403456687935,
+      "max": 41.786978006362915
+    },
+    "recovery_s_by_kind": {
+      "sandbox": {
+        "n": 67,
+        "mean": 7.752593560005302,
+        "p50": 7.294811010360718,
+        "p95": 18.92985122203827,
+        "max": 24.708046913146973
+      },
+      "worker": {
+        "n": 61,
+        "mean": 14.50327386230719,
+        "p50": 12.767758846282959,
+        "p95": 27.985078811645508,
+        "max": 41.786978006362915
+      },
+      "sandboxd": {
+        "n": 72,
+        "mean": 15.737797713941998,
+        "p50": 15.986271619796753,
+        "p95": 29.048361599445343,
+        "max": 31.814264059066772
+      }
+    },
+    "wasted": {
+      "step_reexecutions": 1634,
+      "step_restart_events": 1634,
+      "cached_turns": 848,
+      "cached_turn_tokens": 0,
+      "extra_model_calls": 0
+    },
+    "wasted_tokens_note": "the fake model reports no token usage, so wasted tokens are measured but 0",
+    "leak_failures": 0,
+    "sandboxes_left_at_run_end": 130,
+    "unrecorded_snapshot_files": 31,
+    "tasks_run": 1568,
+    "duration_s": 2447.9303748607635
+  },
+  "reference": {
+    "run_id": "toy-171044fc8daa",
+    "chaos": false,
+    "duration_s": 44.473936796188354,
+    "tasks": 32,
+    "solved": 32,
+    "injections": [],
+    "checks": {
+      "task_count": [],
+      "terminal": [],
+      "matches_reference": [],
+      "same_steps": [],
+      "no_double_completion": [],
+      "one_prediction": [],
+      "no_leaks": [],
+      "run_finished": [],
+      "injector": [],
+      "clean_at_end": []
+    },
+    "wasted": {
+      "step_reexecutions": 0,
+      "step_restart_events": 0,
+      "cached_turns": 0,
+      "cached_turn_tokens": 0,
+      "extra_model_calls": null
+    },
+    "counters": {
+      "takeovers": 0,
+      "worker_restarts": 0,
+      "snapshots_left": 0,
+      "sandboxes_left_at_run_end": 0,
+      "unrecorded_snapshot_files": 0,
+      "missed_kills": 0,
+      "store_busy_log_lines": 0
+    },
+    "passed": true
+  },
+  "runs": [
+    {
+      "run_id": "toy-5c2c3f4ce253",
+      "chaos": true,
+      "duration_s": 64.65007901191711,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797032589.200017,
+          "at_s": 8.714025020599365,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-03-tags",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-07-memo",
+            "toy-08-config~3",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 23.47814393043518,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5bcfd5622a0a",
+          "at": 1797032600.3158789,
+          "at_s": 19.82988691329956,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.903199292416374,
+          "role": null,
+          "recovery_s": 18.47875213623047,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "5544adee73c0",
+          "at": 1797032611.49982,
+          "at_s": 31.01382803916931,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 7.294811010360718,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5bcfd5622a0a",
+          "at": 1797032620.4611259,
+          "at_s": 39.97513389587402,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.681668805403732,
+          "role": null,
+          "recovery_s": 23.663527250289917,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5bcfd5622a0a",
+          "at": 1797032632.788478,
+          "at_s": 52.302485942840576,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~3",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.8469833203110742,
+          "role": null,
+          "recovery_s": 11.336175203323364,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5bcfd5622a0a",
+          "at": 1797032638.506913,
+          "at_s": 58.02092099189758,
+          "affected": [
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~3",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.8796618111434924,
+          "role": null,
+          "recovery_s": 5.617740154266357,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 73,
+        "step_restart_events": 73,
+        "cached_turns": 34,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-79e2eac78a8a",
+      "chaos": true,
+      "duration_s": 38.626296043395996,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "5c846d75afb4",
+          "at": 1797032655.6179478,
+          "at_s": 10.355967998504639,
+          "affected": [
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.766913175582886,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "edcb452e4d53",
+          "at": 1797032667.6236029,
+          "at_s": 22.36162304878235,
+          "affected": [
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 5.425767183303833,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "c399e551e9ec",
+          "at": 1797032679.9266958,
+          "at_s": 34.66471600532532,
+          "affected": [
+            "toy-03-tags~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 2.999373197555542,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 3,
+        "step_restart_events": 3,
+        "cached_turns": 2,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-888ba46855d7",
+      "chaos": true,
+      "duration_s": 42.70437502861023,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "756ce00c0a70",
+          "at": 1797032696.203985,
+          "at_s": 12.183300018310547,
+          "affected": [
+            "toy-09-textwrap"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 24.708046913146973,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-32c81d088be0",
+          "at": 1797032709.179551,
+          "at_s": 25.158865928649902,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.3132434245541194,
+          "role": null,
+          "recovery_s": 16.017327308654785,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 8,
+        "step_restart_events": 8,
+        "cached_turns": 1,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-c578da0b38a0",
+      "chaos": true,
+      "duration_s": 53.96423625946045,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797032738.232406,
+          "at_s": 11.379342079162598,
+          "affected": [
+            "toy-01-pagination",
+            "toy-02-kvparse~3",
+            "toy-03-tags~2",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 17.802396059036255,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-87206cc98868",
+          "at": 1797032746.534708,
+          "at_s": 19.681644201278687,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.5273195435952513,
+          "role": null,
+          "recovery_s": 14.860612154006958,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "f2de3bfe6ef4",
+          "at": 1797032758.701579,
+          "at_s": 31.848515272140503,
+          "affected": [
+            "toy-01-pagination"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 15.130379915237427,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-87206cc98868",
+          "at": 1797032765.775557,
+          "at_s": 38.92249321937561,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.9793258901273056,
+          "role": null,
+          "recovery_s": 14.517492055892944,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-87206cc98868",
+          "at": 1797032774.589015,
+          "at_s": 47.73595118522644,
+          "affected": [
+            "toy-03-tags~3",
+            "toy-06-ranking",
+            "toy-09-textwrap"
+          ],
+          "down_s": 2.9158661646475013,
+          "role": null,
+          "recovery_s": 5.704034090042114,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 42,
+        "step_restart_events": 42,
+        "cached_turns": 26,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-9a588eb47906",
+      "chaos": true,
+      "duration_s": 63.11094808578491,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-fa87a90030ba",
+          "at": 1797032790.1075351,
+          "at_s": 9.15841817855835,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.09670576973373,
+          "role": null,
+          "recovery_s": 17.84665298461914,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "fd12f24235d0",
+          "at": 1797032803.516167,
+          "at_s": 22.567049980163574,
+          "affected": [
+            "toy-07-memo~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 17.55448603630066,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-fa87a90030ba",
+          "at": 1797032813.942921,
+          "at_s": 32.99380397796631,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.2426095663721886,
+          "role": null,
+          "recovery_s": 22.368242979049683,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797032824.721498,
+          "at_s": 43.772381067276,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-07-memo~3",
+            "toy-09-textwrap~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 11.58966588973999,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 61,
+        "step_restart_events": 61,
+        "cached_turns": 42,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 8,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-ce91efff091a",
+      "chaos": true,
+      "duration_s": 54.40742588043213,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-25b2c9ef8841",
+          "at": 1797032856.510101,
+          "at_s": 12.30949091911316,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.3336733958647535,
+          "role": null,
+          "recovery_s": 16.486291885375977,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "cb1bca38f2ab",
+          "at": 1797032869.791716,
+          "at_s": 25.591105937957764,
+          "affected": [
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 8.195917844772339,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797032879.750012,
+          "at_s": 35.54940176010132,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-02-kvparse",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-05-timestamps",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-08-config~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 13.44723105430603,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "3524d5408afd",
+          "at": 1797032886.304451,
+          "at_s": 42.103840827941895,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 7.163114070892334,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "e289e4e71a1d",
+          "at": 1797032890.874443,
+          "at_s": 46.67383289337158,
+          "affected": [
+            "toy-05-timestamps"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 2.2131898403167725,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 42,
+        "step_restart_events": 42,
+        "cached_turns": 34,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 6,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-a1b3f578595f",
+      "chaos": true,
+      "duration_s": 63.05681109428406,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-3f201dc4ee72",
+          "at": 1797032908.4433,
+          "at_s": 9.175218105316162,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.426978558445584,
+          "role": null,
+          "recovery_s": 16.456204175949097,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "f3cfae54831c",
+          "at": 1797032922.768832,
+          "at_s": 23.500750064849854,
+          "affected": [
+            "toy-09-textwrap"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.644204139709473,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-3f201dc4ee72",
+          "at": 1797032934.96828,
+          "at_s": 35.70019817352295,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.8285691542420963,
+          "role": null,
+          "recovery_s": 18.90236186981201,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797032947.738993,
+          "at_s": 48.47091102600098,
+          "affected": [
+            "toy-02-kvparse~4",
+            "toy-03-tags~2",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.131649017333984,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 53,
+        "step_restart_events": 53,
+        "cached_turns": 32,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 5,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 10,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-359aa5cf0cbf",
+      "chaos": true,
+      "duration_s": 42.10756301879883,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "d991454654f4",
+          "at": 1797032973.56165,
+          "at_s": 10.746997117996216,
+          "affected": [
+            "toy-06-ranking"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 14.38424801826477,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 1,
+        "step_restart_events": 1,
+        "cached_turns": 1,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 2,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-6cd22a776e20",
+      "chaos": true,
+      "duration_s": 49.41198205947876,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033015.4696262,
+          "at_s": 10.411630153656006,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-05-timestamps~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 27.985078811645508,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r1",
+          "at": 1797033025.513504,
+          "at_s": 20.45550799369812,
+          "affected": [],
+          "down_s": null,
+          "role": null,
+          "recovery_s": null,
+          "recovered": null
+        },
+        {
+          "kind": "sandbox",
+          "target": "a1f69c16a3bb",
+          "at": 1797033031.230274,
+          "at_s": 26.17227792739868,
+          "affected": [
+            "toy-01-pagination"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 11.030983924865723,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "2c690ceca604",
+          "at": 1797033039.399408,
+          "at_s": 34.34141206741333,
+          "affected": [
+            "toy-05-timestamps~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 6.418231725692749,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-9bcd10d698a9",
+          "at": 1797033047.852597,
+          "at_s": 42.79460096359253,
+          "affected": [
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-05-timestamps~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-08-config~2"
+          ],
+          "down_s": 0.9775459006508531,
+          "role": null,
+          "recovery_s": 5.498840093612671,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 25,
+        "step_restart_events": 25,
+        "cached_turns": 8,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 1,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-7641ae21e7b2",
+      "chaos": true,
+      "duration_s": 63.90081310272217,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-d25abdea7dd6",
+          "at": 1797033066.547868,
+          "at_s": 11.935986995697021,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.3823839726200444,
+          "role": null,
+          "recovery_s": 27.580798864364624,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-d25abdea7dd6",
+          "at": 1797033081.007772,
+          "at_s": 26.395890951156616,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.7432634889620742,
+          "role": null,
+          "recovery_s": 21.331083059310913,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "686b2a065119",
+          "at": 1797033097.1906428,
+          "at_s": 42.57876181602478,
+          "affected": [
+            "toy-05-timestamps"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 18.996151208877563,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-d25abdea7dd6",
+          "at": 1797033107.7444491,
+          "at_s": 53.13256812095642,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~3",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.7067618623630563,
+          "role": null,
+          "recovery_s": 10.097299814224243,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "0231c355b13b",
+          "at": 1797033114.928617,
+          "at_s": 60.3167359828949,
+          "affected": [
+            "toy-02-kvparse~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 2.9131319522857666,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 75,
+        "step_restart_events": 75,
+        "cached_turns": 52,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-64c0cb66af9c",
+      "chaos": true,
+      "duration_s": 49.36955690383911,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033129.710361,
+          "at_s": 11.063614845275879,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-03-tags",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-09-textwrap",
+            "toy-09-textwrap~3",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 28.424909830093384,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r1",
+          "at": 1797033141.157807,
+          "at_s": 22.51106095314026,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-03-tags",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-09-textwrap",
+            "toy-09-textwrap~3",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 16.977463722229004,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "6f70f1e3e0bc",
+          "at": 1797033150.965972,
+          "at_s": 32.319225788116455,
+          "affected": [
+            "toy-02-kvparse~4"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 7.875447034835815,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797033159.9029791,
+          "at_s": 41.25623297691345,
+          "affected": [],
+          "down_s": null,
+          "role": null,
+          "recovery_s": null,
+          "recovered": null
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-99afac9f74f1",
+          "at": 1797033164.141259,
+          "at_s": 45.49451279640198,
+          "affected": [
+            "toy-03-tags",
+            "toy-04-units~3",
+            "toy-06-ranking~2"
+          ],
+          "down_s": 1.537688116093884,
+          "role": null,
+          "recovery_s": 2.9090070724487305,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 18,
+        "step_restart_events": 18,
+        "cached_turns": 8,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-bbd99f2cbed9",
+      "chaos": true,
+      "duration_s": 61.31842088699341,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797033178.998239,
+          "at_s": 10.83743691444397,
+          "affected": [
+            "toy-01-pagination",
+            "toy-02-kvparse~3",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-04-units~2",
+            "toy-05-timestamps",
+            "toy-06-ranking~3",
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 14.985777854919434,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033189.539495,
+          "at_s": 21.378692865371704,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~4",
+            "toy-05-timestamps~3",
+            "toy-07-memo~2",
+            "toy-08-config~3",
+            "toy-09-textwrap"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 26.359645128250122,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-8871a4023f5d",
+          "at": 1797033199.1433752,
+          "at_s": 30.98257303237915,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.9525457545930898,
+          "role": null,
+          "recovery_s": 24.45815086364746,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033214.2759051,
+          "at_s": 46.115103006362915,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-04-units~3",
+            "toy-06-ranking~2",
+            "toy-08-config",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 9.325620889663696,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "3f9328ec1b76",
+          "at": 1797033218.1343539,
+          "at_s": 49.973551750183105,
+          "affected": [
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 5.401318073272705,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-8871a4023f5d",
+          "at": 1797033223.611866,
+          "at_s": 55.45106387138367,
+          "affected": [],
+          "down_s": 2.381894377050113,
+          "role": null,
+          "recovery_s": null,
+          "recovered": null
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 43,
+        "step_restart_events": 43,
+        "cached_turns": 24,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 21,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 1,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-699a783e96e7",
+      "chaos": true,
+      "duration_s": 62.07009792327881,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033243.292928,
+          "at_s": 13.647382020950317,
+          "affected": [
+            "toy-02-kvparse~4",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-06-ranking~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 41.786978006362915,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5ac893aee962",
+          "at": 1797033253.265642,
+          "at_s": 23.62009596824646,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.4506689391903147,
+          "role": null,
+          "recovery_s": 31.814264059066772,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r1",
+          "at": 1797033260.216206,
+          "at_s": 30.57066011428833,
+          "affected": [
+            "toy-02-kvparse~4",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-06-ranking~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 24.863699913024902,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5ac893aee962",
+          "at": 1797033269.8926232,
+          "at_s": 40.247077226638794,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.2017840837168414,
+          "role": null,
+          "recovery_s": 16.762874841690063,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5ac893aee962",
+          "at": 1797033280.151296,
+          "at_s": 50.50574994087219,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-02-kvparse~4",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.3962727071413106,
+          "role": null,
+          "recovery_s": 7.0298011302948,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-5ac893aee962",
+          "at": 1797033287.726621,
+          "at_s": 58.081074953079224,
+          "affected": [
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-08-config"
+          ],
+          "down_s": 0.7716986907676411,
+          "role": null,
+          "recovery_s": 3.131981134414673,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 57,
+        "step_restart_events": 57,
+        "cached_turns": 22,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 2,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-f4a81ae6b446",
+      "chaos": true,
+      "duration_s": 61.071372985839844,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "3d0346d196ab",
+          "at": 1797033304.556971,
+          "at_s": 12.69249415397644,
+          "affected": [
+            "toy-04-units~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 12.115631818771362,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "7cb4cb3046d8",
+          "at": 1797033316.720017,
+          "at_s": 24.85554003715515,
+          "affected": [
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 0.30845093727111816,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-a4212bc144b5",
+          "at": 1797033323.401141,
+          "at_s": 31.53666400909424,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.8875703638009942,
+          "role": null,
+          "recovery_s": 19.62106204032898,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033336.07461,
+          "at_s": 44.21013307571411,
+          "affected": [
+            "toy-02-kvparse~2",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.9475929737091064,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3-r1",
+          "at": 1797033339.800361,
+          "at_s": 47.93588399887085,
+          "affected": [],
+          "down_s": null,
+          "role": null,
+          "recovery_s": null,
+          "recovered": null
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 37,
+        "step_restart_events": 37,
+        "cached_turns": 2,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 5,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 10,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-356adfec2196",
+      "chaos": true,
+      "duration_s": 57.21705079078674,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033360.2687612,
+          "at_s": 7.200014114379883,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 26.5583438873291,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-2b4fc344d1d0",
+          "at": 1797033369.9884548,
+          "at_s": 16.919707775115967,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.82172508611234,
+          "role": null,
+          "recovery_s": 18.807825326919556,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "f8d8f2645c52",
+          "at": 1797033380.387535,
+          "at_s": 27.318788051605225,
+          "affected": [
+            "toy-04-units~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 0.09145283699035645,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-2b4fc344d1d0",
+          "at": 1797033391.240785,
+          "at_s": 38.172037839889526,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.734460088490026,
+          "role": null,
+          "recovery_s": 16.482086181640625,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "069933e499f2",
+          "at": 1797033404.8666198,
+          "at_s": 51.79787278175354,
+          "affected": [
+            "toy-07-memo~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 0.21681714057922363,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 56,
+        "step_restart_events": 56,
+        "cached_turns": 32,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 4,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-2f3ec2537795",
+      "chaos": true,
+      "duration_s": 49.94149208068848,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797033421.7641659,
+          "at_s": 11.066226959228516,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~4",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 26.964593172073364,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-2c4bcfd27950",
+          "at": 1797033431.0466151,
+          "at_s": 20.348676204681396,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.5063201888624858,
+          "role": null,
+          "recovery_s": 17.715779066085815,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2-r1",
+          "at": 1797033443.5742989,
+          "at_s": 32.876359939575195,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~4",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.764378070831299,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "3146098595eb",
+          "at": 1797033450.106899,
+          "at_s": 39.40896010398865,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 1.9762852191925049,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 25,
+        "step_restart_events": 25,
+        "cached_turns": 11,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 6,
+        "unrecorded_snapshot_files": 1,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-54b0c7901d6a",
+      "chaos": true,
+      "duration_s": 46.94743609428406,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "57bc42c2151f",
+          "at": 1797033471.6478531,
+          "at_s": 10.89321231842041,
+          "affected": [
+            "toy-01-pagination~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.46370792388916,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797033492.122972,
+          "at_s": 31.36833119392395,
+          "affected": [
+            "toy-03-tags",
+            "toy-04-units~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-08-config~2",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.1977598667144775,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 7,
+        "step_restart_events": 7,
+        "cached_turns": 1,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 6,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 10,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-83b4c77e8932",
+      "chaos": true,
+      "duration_s": 38.270484924316406,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797033517.7054238,
+          "at_s": 9.896883964538574,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~4",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-06-ranking~2",
+            "toy-07-memo",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.813653945922852,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033526.602816,
+          "at_s": 18.794276237487793,
+          "affected": [
+            "toy-02-kvparse",
+            "toy-02-kvparse~3",
+            "toy-03-tags~2",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 13.951672077178955,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1-r1",
+          "at": 1797033533.415881,
+          "at_s": 25.607341051101685,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~4",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-06-ranking~2",
+            "toy-07-memo",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 9.573064088821411,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "1fa45a22c470",
+          "at": 1797033538.5884101,
+          "at_s": 30.77987027168274,
+          "affected": [
+            "toy-03-tags~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 4.9354119300842285,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 21,
+        "step_restart_events": 21,
+        "cached_turns": 18,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 24,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 2,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-a0bbaba0cbfd",
+      "chaos": true,
+      "duration_s": 45.650315046310425,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033557.99557,
+          "at_s": 11.810150861740112,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-03-tags",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 11.32279896736145,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797033566.2199209,
+          "at_s": 20.034501791000366,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-07-memo~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 18.912845134735107,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033573.7704508,
+          "at_s": 27.585031747817993,
+          "affected": [
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags~2",
+            "toy-06-ranking~2",
+            "toy-07-memo",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 16.938127279281616,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-cf7f5c19762d",
+          "at": 1797033580.400105,
+          "at_s": 34.214685916900635,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.1302054042484393,
+          "role": null,
+          "recovery_s": 10.309077978134155,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "fdd4807e591f",
+          "at": 1797033589.937658,
+          "at_s": 43.75223898887634,
+          "affected": [
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 0.22502684593200684,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 31,
+        "step_restart_events": 31,
+        "cached_turns": 10,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 24,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 4,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-3509ea32c30d",
+      "chaos": true,
+      "duration_s": 35.69055891036987,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "2779dc06a65a",
+          "at": 1797033603.616512,
+          "at_s": 11.670428991317749,
+          "affected": [
+            "toy-07-memo~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 10.739859819412231,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "59fad764548f",
+          "at": 1797033623.9591281,
+          "at_s": 32.01304507255554,
+          "affected": [
+            "toy-06-ranking"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 2.6550190448760986,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 2,
+        "step_restart_events": 2,
+        "cached_turns": 1,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-ccdceb823d57",
+      "chaos": true,
+      "duration_s": 57.05234694480896,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033636.758336,
+          "at_s": 9.018923997879028,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-06-ranking~3",
+            "toy-07-memo~3",
+            "toy-08-config~3",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 28.65902304649353,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-a326622ba898",
+          "at": 1797033646.358081,
+          "at_s": 18.618669033050537,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.51394865661607,
+          "role": null,
+          "recovery_s": 22.550713062286377,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-a326622ba898",
+          "at": 1797033654.50703,
+          "at_s": 26.76761794090271,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.1064848635361266,
+          "role": null,
+          "recovery_s": 14.913338899612427,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "7be29552215d",
+          "at": 1797033664.064161,
+          "at_s": 36.32474899291992,
+          "affected": [
+            "toy-05-timestamps"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 7.298583030700684,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797033670.737161,
+          "at_s": 42.99774885177612,
+          "affected": [
+            "toy-07-memo",
+            "toy-09-textwrap"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 4.857151985168457,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 37,
+        "step_restart_events": 37,
+        "cached_turns": 20,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 10,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 4,
+        "unrecorded_snapshot_files": 1,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-9234cb4d9269",
+      "chaos": true,
+      "duration_s": 47.06489896774292,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "205056d89a73",
+          "at": 1797033694.684326,
+          "at_s": 9.78199291229248,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.302447080612183,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033706.194392,
+          "at_s": 21.29205894470215,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-02-kvparse",
+            "toy-02-kvparse~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-07-memo~2",
+            "toy-09-textwrap",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.114315032958984,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033714.991332,
+          "at_s": 30.088999032974243,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-06-ranking~3",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.732479095458984,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r2",
+          "at": 1797033718.98276,
+          "at_s": 34.080426931381226,
+          "affected": [],
+          "down_s": null,
+          "role": null,
+          "recovery_s": null,
+          "recovered": null
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 12,
+        "step_restart_events": 12,
+        "cached_turns": 5,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 13,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 10,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-075f174342f4",
+      "chaos": true,
+      "duration_s": 38.03594517707825,
+      "tasks": 32,
+      "solved": 31,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "2eb177381840",
+          "at": 1797033742.435659,
+          "at_s": 10.361967086791992,
+          "affected": [
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.01524305343628,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-1b7de8e1264e",
+          "at": 1797033753.955106,
+          "at_s": 21.88141417503357,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.9679146178251712,
+          "role": null,
+          "recovery_s": 15.008590936660767,
+          "recovered": false
+        },
+        {
+          "kind": "sandbox",
+          "target": "809d7719f4d1",
+          "at": 1797033762.457886,
+          "at_s": 30.384194135665894,
+          "affected": [
+            "toy-08-config~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 6.505810976028442,
+          "recovered": false
+        },
+        {
+          "kind": "sandbox",
+          "target": "dce9d00b8a26",
+          "at": 1797033768.802926,
+          "at_s": 36.72923421859741,
+          "affected": [
+            "toy-08-config~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 0.16162490844726562,
+          "recovered": false
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [
+          "toy-08-config~3: solved False != True (grade error: tests killed: oom)"
+        ],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 14,
+        "step_restart_events": 14,
+        "cached_turns": 6,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": false
+    },
+    {
+      "run_id": "toy-cfeda7909572",
+      "chaos": true,
+      "duration_s": 51.65526223182678,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "4397f46d15f7",
+          "at": 1797033779.438724,
+          "at_s": 9.220254182815552,
+          "affected": [
+            "toy-07-memo~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 23.27330493927002,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-dd8608fb33d9",
+          "at": 1797033791.0984058,
+          "at_s": 20.87993597984314,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.4535527828330763,
+          "role": null,
+          "recovery_s": 29.36895728111267,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-dd8608fb33d9",
+          "at": 1797033803.754287,
+          "at_s": 33.53581714630127,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": 0.8975362564723386,
+          "role": null,
+          "recovery_s": 16.71307611465454,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-dd8608fb33d9",
+          "at": 1797033810.885441,
+          "at_s": 40.66697120666504,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": 2.181626590424223,
+          "role": null,
+          "recovery_s": 9.581922054290771,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "649c5046ef76",
+          "at": 1797033820.203296,
+          "at_s": 49.98482608795166,
+          "affected": [
+            "toy-04-units~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 0.111328125,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 53,
+        "step_restart_events": 53,
+        "cached_turns": 22,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-dd2a3f9cd28b",
+      "chaos": true,
+      "duration_s": 63.272873878479004,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797033831.0430698,
+          "at_s": 9.059532880783081,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-04-units~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.622229099273682,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-be0425893d37",
+          "at": 1797033851.940195,
+          "at_s": 29.956658124923706,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.4057117035535824,
+          "role": null,
+          "recovery_s": 21.98654079437256,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-be0425893d37",
+          "at": 1797033861.8876941,
+          "at_s": 39.90415716171265,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-03-tags",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-09-textwrap"
+          ],
+          "down_s": 2.4937007792584356,
+          "role": null,
+          "recovery_s": 12.039041757583618,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797033868.2543008,
+          "at_s": 46.270763874053955,
+          "affected": [
+            "toy-08-config"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 5.67243504524231,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "71e34017cc80",
+          "at": 1797033873.209535,
+          "at_s": 51.22599792480469,
+          "affected": [
+            "toy-08-config"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 0.7172009944915771,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 38,
+        "step_restart_events": 38,
+        "cached_turns": 12,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 9,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 2,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-60ba7c7c7ce4",
+      "chaos": true,
+      "duration_s": 56.86131286621094,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-9989fc4f20e7",
+          "at": 1797033895.088681,
+          "at_s": 9.718786001205444,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.5624493977930157,
+          "role": null,
+          "recovery_s": 12.689863920211792,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "22183d8d873d",
+          "at": 1797033902.5482528,
+          "at_s": 17.17835783958435,
+          "affected": [
+            "toy-07-memo~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 18.775151252746582,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-9989fc4f20e7",
+          "at": 1797033910.8986611,
+          "at_s": 25.52876615524292,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.6757961199179034,
+          "role": null,
+          "recovery_s": 21.418466806411743,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "4e3e175aa797",
+          "at": 1797033919.236455,
+          "at_s": 33.866559982299805,
+          "affected": [
+            "toy-02-kvparse~4"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 4.875372886657715,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797033926.520896,
+          "at_s": 41.1510009765625,
+          "affected": [
+            "toy-04-units~3",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.4984800815582275,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "792191a1f1bd",
+          "at": 1797033931.903271,
+          "at_s": 46.53337597846985,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 1.116105079650879,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 59,
+        "step_restart_events": 59,
+        "cached_turns": 47,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 4,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 8,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-4014b07609ea",
+      "chaos": true,
+      "duration_s": 35.62346386909485,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "c05d28c6f1e1",
+          "at": 1797033949.792991,
+          "at_s": 7.449243783950806,
+          "affected": [
+            "toy-01-pagination~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 10.648184061050415,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "e590c5165251",
+          "at": 1797033959.668976,
+          "at_s": 17.325228929519653,
+          "affected": [
+            "toy-01-pagination~4"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 8.292685985565186,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "bedc6d85bdb5",
+          "at": 1797033972.369571,
+          "at_s": 30.025823831558228,
+          "affected": [
+            "toy-02-kvparse~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 4.673100233078003,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 3,
+        "step_restart_events": 3,
+        "cached_turns": 2,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-4a49e15d0918",
+      "chaos": true,
+      "duration_s": 47.31987714767456,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-097f5db27c36",
+          "at": 1797033986.521611,
+          "at_s": 8.44907808303833,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.6739922750628209,
+          "role": null,
+          "recovery_s": 15.95521593093872,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797034001.383976,
+          "at_s": 23.311443090438843,
+          "affected": [
+            "toy-01-pagination",
+            "toy-03-tags~3",
+            "toy-05-timestamps~2",
+            "toy-06-ranking",
+            "toy-06-ranking~3",
+            "toy-08-config~2",
+            "toy-09-textwrap~3",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 21.40300989151001,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-097f5db27c36",
+          "at": 1797034006.428541,
+          "at_s": 28.356008052825928,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.4203804240275453,
+          "role": null,
+          "recovery_s": 16.36195707321167,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 57,
+        "step_restart_events": 57,
+        "cached_turns": 40,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-3e06bce41852",
+      "chaos": true,
+      "duration_s": 47.00213623046875,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "ea398337a1a2",
+          "at": 1797034033.817643,
+          "at_s": 8.302224159240723,
+          "affected": [
+            "toy-09-textwrap"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.308032035827637,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034047.1187148,
+          "at_s": 21.603296041488647,
+          "affected": [
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.224927186965942,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797034055.218354,
+          "at_s": 29.702935218811035,
+          "affected": [
+            "toy-03-tags",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config~2",
+            "toy-10-money",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 8.2554349899292,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "1752902683ba",
+          "at": 1797034061.655244,
+          "at_s": 36.13982534408569,
+          "affected": [
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 1.818544864654541,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 13,
+        "step_restart_events": 13,
+        "cached_turns": 2,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 14,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-9d06fb366d60",
+      "chaos": true,
+      "duration_s": 41.389939308166504,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-ee92aec1e9d0",
+          "at": 1797034082.7554529,
+          "at_s": 10.128118991851807,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.5667131308156166,
+          "role": null,
+          "recovery_s": 24.403846263885498,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797034096.17462,
+          "at_s": 23.54728603363037,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-02-kvparse~4",
+            "toy-04-units",
+            "toy-06-ranking~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 14.055130004882812,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "1a8e34df97a3",
+          "at": 1797034107.853104,
+          "at_s": 35.225770235061646,
+          "affected": [
+            "toy-03-tags~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 4.038113832473755,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 40,
+        "step_restart_events": 40,
+        "cached_turns": 36,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 1,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-ad95f6392d3c",
+      "chaos": true,
+      "duration_s": 43.535698890686035,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797034124.123574,
+          "at_s": 9.996814012527466,
+          "affected": [
+            "toy-01-pagination",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-04-units",
+            "toy-05-timestamps~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~2",
+            "toy-08-config"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 11.683645009994507,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034142.9536798,
+          "at_s": 28.82691979408264,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-02-kvparse~4",
+            "toy-04-units~3",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 13.307586193084717,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-0bd8214bd40f",
+          "at": 1797034147.756272,
+          "at_s": 33.6295120716095,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~3",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-04-units",
+            "toy-04-units~3",
+            "toy-05-timestamps~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": 2.4646376510491947,
+          "role": null,
+          "recovery_s": 8.898601055145264,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "a7cc64e9eb3f",
+          "at": 1797034154.742676,
+          "at_s": 40.61591601371765,
+          "affected": [
+            "toy-05-timestamps~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 1.9121971130371094,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 23,
+        "step_restart_events": 23,
+        "cached_turns": 8,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 14,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-94ffd376f6f8",
+      "chaos": true,
+      "duration_s": 43.54751014709473,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797034167.170594,
+          "at_s": 9.402608156204224,
+          "affected": [
+            "toy-02-kvparse~2",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.086788892745972,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r1",
+          "at": 1797034182.173162,
+          "at_s": 24.405176162719727,
+          "affected": [
+            "toy-02-kvparse~2",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 13.596238136291504,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-f1fb635f30df",
+          "at": 1797034187.392181,
+          "at_s": 29.624195098876953,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money"
+          ],
+          "down_s": 2.039478493411708,
+          "role": null,
+          "recovery_s": 12.864140033721924,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "377283484d4f",
+          "at": 1797034197.793309,
+          "at_s": 40.025323152542114,
+          "affected": [
+            "toy-06-ranking~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 2.4630119800567627,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 28,
+        "step_restart_events": 28,
+        "cached_turns": 16,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 4,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-d47debb1b17e",
+      "chaos": true,
+      "duration_s": 62.499272108078,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797034210.861322,
+          "at_s": 9.43816089630127,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-08-config~2",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 20.73698902130127,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-7fef9ad750ff",
+          "at": 1797034219.554664,
+          "at_s": 18.131502866744995,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.7394892521376843,
+          "role": null,
+          "recovery_s": 24.589938163757324,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-7fef9ad750ff",
+          "at": 1797034232.2443142,
+          "at_s": 30.821153163909912,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.198972610636369,
+          "role": null,
+          "recovery_s": 13.292042016983032,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r1",
+          "at": 1797034241.92116,
+          "at_s": 40.4979989528656,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-08-config~2",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 9.815810918807983,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797034246.5730271,
+          "at_s": 45.14986610412598,
+          "affected": [
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 5.163943767547607,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 51,
+        "step_restart_events": 51,
+        "cached_turns": 29,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 15,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 8,
+        "unrecorded_snapshot_files": 3,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-b224a0a1ec62",
+      "chaos": true,
+      "duration_s": 43.260098934173584,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "6ab5a3261353",
+          "at": 1797034273.27599,
+          "at_s": 9.241087913513184,
+          "affected": [
+            "toy-07-memo"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.171588897705078,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-10ddf7b80518",
+          "at": 1797034285.8466501,
+          "at_s": 21.811748027801514,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.417128446917443,
+          "role": null,
+          "recovery_s": 19.94073987007141,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-10ddf7b80518",
+          "at": 1797034294.17033,
+          "at_s": 30.135427951812744,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.6947768088451738,
+          "role": null,
+          "recovery_s": 11.804975986480713,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 30,
+        "step_restart_events": 30,
+        "cached_turns": 7,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-f50065821837",
+      "chaos": true,
+      "duration_s": 48.62336707115173,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "9fde617d7c06",
+          "at": 1797034319.028233,
+          "at_s": 11.627086162567139,
+          "affected": [
+            "toy-07-memo~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 10.606192111968994,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797034338.996493,
+          "at_s": 31.595346212387085,
+          "affected": [
+            "toy-03-tags~3",
+            "toy-05-timestamps~2",
+            "toy-06-ranking~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 5.080440044403076,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "e835612cfae5",
+          "at": 1797034342.178168,
+          "at_s": 34.777021169662476,
+          "affected": [
+            "toy-03-tags~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 1.8800039291381836,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 4,
+        "step_restart_events": 4,
+        "cached_turns": 1,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 3,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 4,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-7130bb3925a7",
+      "chaos": true,
+      "duration_s": 49.6861891746521,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797034364.2803168,
+          "at_s": 8.158647060394287,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-03-tags~3",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 19.348829984664917,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-0cd6de9670a3",
+          "at": 1797034371.095177,
+          "at_s": 14.973507165908813,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.8732029780099622,
+          "role": null,
+          "recovery_s": 14.36632490158081,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4-r1",
+          "at": 1797034389.2375941,
+          "at_s": 33.11592435836792,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-03-tags~3",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 14.769639015197754,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-0cd6de9670a3",
+          "at": 1797034393.192511,
+          "at_s": 37.07084131240845,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-02-kvparse",
+            "toy-02-kvparse~3",
+            "toy-03-tags~3",
+            "toy-04-units~2",
+            "toy-05-timestamps",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.8711544470368926,
+          "role": null,
+          "recovery_s": 10.814722061157227,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "718cc7ce9e79",
+          "at": 1797034402.8325481,
+          "at_s": 46.71087837219238,
+          "affected": [
+            "toy-06-ranking"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 1.174685001373291,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 51,
+        "step_restart_events": 51,
+        "cached_turns": 34,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-06c121ff38e7",
+      "chaos": true,
+      "duration_s": 57.08213186264038,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-c14763e2a955",
+          "at": 1797034417.176378,
+          "at_s": 11.264886856079102,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.0682243639386573,
+          "role": null,
+          "recovery_s": 31.117716073989868,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-c14763e2a955",
+          "at": 1797034429.485674,
+          "at_s": 23.574182748794556,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.806806102757235,
+          "role": null,
+          "recovery_s": 31.5412380695343,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-c14763e2a955",
+          "at": 1797034437.864137,
+          "at_s": 31.952645778656006,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.9726399253572229,
+          "role": null,
+          "recovery_s": 24.07540202140808,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797034445.260167,
+          "at_s": 39.34867572784424,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~3",
+            "toy-05-timestamps",
+            "toy-06-ranking~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-09-textwrap~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 9.630013227462769,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034449.17178,
+          "at_s": 43.26028895378113,
+          "affected": [
+            "toy-01-pagination",
+            "toy-03-tags~2",
+            "toy-04-units",
+            "toy-04-units~3",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-07-memo~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.767758846282959,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-c14763e2a955",
+          "at": 1797034455.304188,
+          "at_s": 49.39269685745239,
+          "affected": [
+            "toy-01-pagination",
+            "toy-03-tags~2",
+            "toy-04-units",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config"
+          ],
+          "down_s": 1.2603560775825555,
+          "role": null,
+          "recovery_s": 6.635350942611694,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "97cd2ea8fe79",
+          "at": 1797034461.0729759,
+          "at_s": 55.161484718322754,
+          "affected": [
+            "toy-07-memo~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 0.866563081741333,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 91,
+        "step_restart_events": 91,
+        "cached_turns": 52,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 15,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-ed6682dd6ac6",
+      "chaos": true,
+      "duration_s": 53.788246154785156,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "e8ae49cdacbd",
+          "at": 1797034474.483469,
+          "at_s": 11.385812997817993,
+          "affected": [
+            "toy-01-pagination~4"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 16.6751229763031,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-50c081924fb7",
+          "at": 1797034485.574722,
+          "at_s": 22.477066040039062,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.679387183067374,
+          "role": null,
+          "recovery_s": 19.269080877304077,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-50c081924fb7",
+          "at": 1797034493.041864,
+          "at_s": 29.944207906723022,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.5140249498887222,
+          "role": null,
+          "recovery_s": 22.911829948425293,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797034501.944509,
+          "at_s": 38.84685301780701,
+          "affected": [
+            "toy-07-memo~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 14.009184837341309,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-50c081924fb7",
+          "at": 1797034506.463414,
+          "at_s": 43.36575794219971,
+          "affected": [
+            "toy-07-memo~2"
+          ],
+          "down_s": 1.6202057468233073,
+          "role": null,
+          "recovery_s": 9.490279912948608,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-50c081924fb7",
+          "at": 1797034511.192707,
+          "at_s": 48.09505105018616,
+          "affected": [
+            "toy-07-memo~2"
+          ],
+          "down_s": 0.9008613107997011,
+          "role": null,
+          "recovery_s": 4.76143479347229,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 23,
+        "step_restart_events": 23,
+        "cached_turns": 2,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 1,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-160e2672de84",
+      "chaos": true,
+      "duration_s": 50.897464990615845,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "e59fbab216f3",
+          "at": 1797034525.7926269,
+          "at_s": 8.79305386543274,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.82672119140625,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-6a3b113fbb6e",
+          "at": 1797034538.442136,
+          "at_s": 21.4425630569458,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.4879865373395171,
+          "role": null,
+          "recovery_s": 28.78605604171753,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-6a3b113fbb6e",
+          "at": 1797034545.911329,
+          "at_s": 28.91175603866577,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.9581904822225393,
+          "role": null,
+          "recovery_s": 21.31686305999756,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-6a3b113fbb6e",
+          "at": 1797034557.810623,
+          "at_s": 40.811049938201904,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.934879632903199,
+          "role": null,
+          "recovery_s": 9.417569160461426,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 44,
+        "step_restart_events": 44,
+        "cached_turns": 11,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-728bf503b6e0",
+      "chaos": true,
+      "duration_s": 35.15899968147278,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "00089566ec28",
+          "at": 1797034576.962902,
+          "at_s": 8.956507921218872,
+          "affected": [
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 11.245754718780518,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "1986b8a65c5d",
+          "at": 1797034588.4132302,
+          "at_s": 20.40683603286743,
+          "affected": [
+            "toy-03-tags"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 4.239365816116333,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "fdddfa8fab83",
+          "at": 1797034599.241984,
+          "at_s": 31.235589742660522,
+          "affected": [
+            "toy-05-timestamps~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 2.8157389163970947,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 3,
+        "step_restart_events": 3,
+        "cached_turns": 2,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-ad497807e928",
+      "chaos": true,
+      "duration_s": 35.96672487258911,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "d1277100d937",
+          "at": 1797034612.7012281,
+          "at_s": 9.438283205032349,
+          "affected": [
+            "toy-09-textwrap"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 12.102132797241211,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034623.748524,
+          "at_s": 20.485579013824463,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~4",
+            "toy-04-units",
+            "toy-07-memo",
+            "toy-10-money",
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 12.692484855651855,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 8,
+        "step_restart_events": 8,
+        "cached_turns": 6,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 8,
+        "worker_restarts": 1,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 1,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-aa9b396997d2",
+      "chaos": true,
+      "duration_s": 60.91096878051758,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-07eb4764715a",
+          "at": 1797034648.5571399,
+          "at_s": 9.22766375541687,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.9078461293483449,
+          "role": null,
+          "recovery_s": 13.251021146774292,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034661.4106922,
+          "at_s": 22.08121609687805,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~4",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-08-config~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 19.4836688041687,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-07eb4764715a",
+          "at": 1797034667.420398,
+          "at_s": 28.090921878814697,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.577829056646524,
+          "role": null,
+          "recovery_s": 17.52647089958191,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797034675.481861,
+          "at_s": 36.152384996414185,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~3",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-07-memo",
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 9.465007781982422,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1-r1",
+          "at": 1797034682.970769,
+          "at_s": 43.64129281044006,
+          "affected": [
+            "toy-02-kvparse~4",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-08-config~3",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.012967109680176,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "26917ad2d125",
+          "at": 1797034688.108788,
+          "at_s": 48.77931189537048,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 0.508267879486084,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 71,
+        "step_restart_events": 71,
+        "cached_turns": 39,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 21,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 12,
+        "unrecorded_snapshot_files": 2,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-97048eea310a",
+      "chaos": true,
+      "duration_s": 47.77188301086426,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "b2d71e98f794",
+          "at": 1797034711.956545,
+          "at_s": 11.616268157958984,
+          "affected": [
+            "toy-01-pagination~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 12.31805682182312,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797034721.208242,
+          "at_s": 20.86796498298645,
+          "affected": [
+            "toy-02-kvparse~2",
+            "toy-03-tags~2",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-08-config~3",
+            "toy-09-textwrap~2",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 25.79181694984436,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034729.926218,
+          "at_s": 29.585941076278687,
+          "affected": [
+            "toy-01-pagination~3",
+            "toy-02-kvparse~2",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-06-ranking~2",
+            "toy-08-config~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 17.073840856552124,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-54d3de57090e",
+          "at": 1797034733.176377,
+          "at_s": 32.83610010147095,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-02-kvparse~2",
+            "toy-03-tags~2",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~2",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": 2.0714073421237016,
+          "role": null,
+          "recovery_s": 13.823681831359863,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-54d3de57090e",
+          "at": 1797034741.681843,
+          "at_s": 41.34156608581543,
+          "affected": [
+            "toy-02-kvparse~2",
+            "toy-06-ranking~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~2",
+            "toy-10-money",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.86978215552388,
+          "role": null,
+          "recovery_s": 5.318215847015381,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 28,
+        "step_restart_events": 28,
+        "cached_turns": 6,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 14,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-daf74f58fc34",
+      "chaos": true,
+      "duration_s": 50.90312314033508,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "addba2376c13",
+          "at": 1797034757.0199838,
+          "at_s": 8.469502925872803,
+          "affected": [
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 10.542413234710693,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-ee811f4ad7cc",
+          "at": 1797034768.9535239,
+          "at_s": 20.403043031692505,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.4168505060124479,
+          "role": null,
+          "recovery_s": 17.456204175949097,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034779.667466,
+          "at_s": 31.116985082626343,
+          "affected": [
+            "toy-02-kvparse~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-08-config~2",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 6.742262125015259,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w4",
+          "at": 1797034783.433132,
+          "at_s": 34.88265109062195,
+          "affected": [
+            "toy-04-units~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-09-textwrap",
+            "toy-10-money"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 5.755498170852661,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 35,
+        "step_restart_events": 35,
+        "cached_turns": 15,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 12,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 18,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-4c03e944aab4",
+      "chaos": true,
+      "duration_s": 41.694422006607056,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "781617f91c02",
+          "at": 1797034808.258966,
+          "at_s": 8.688987016677856,
+          "affected": [
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 19.04472303390503,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-52eb1b55d105",
+          "at": 1797034819.634138,
+          "at_s": 20.064159154891968,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.4373012103748433,
+          "role": null,
+          "recovery_s": 20.51395583152771,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-52eb1b55d105",
+          "at": 1797034830.6554859,
+          "at_s": 31.085506916046143,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~3",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.7070021180285342,
+          "role": null,
+          "recovery_s": 9.492608070373535,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "46b0b773092d",
+          "at": 1797034836.291659,
+          "at_s": 36.72168016433716,
+          "affected": [
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 3.8564348220825195,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 37,
+        "step_restart_events": 37,
+        "cached_turns": 12,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-ca00f1825a27",
+      "chaos": true,
+      "duration_s": 44.83973670005798,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandboxd",
+          "target": "py-7c86cb442872",
+          "at": 1797034849.4546912,
+          "at_s": 8.089173078536987,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-01-pagination~3",
+            "toy-01-pagination~4",
+            "toy-02-kvparse",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~2",
+            "toy-07-memo~3",
+            "toy-08-config",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money",
+            "toy-10-money~2",
+            "toy-10-money~3"
+          ],
+          "down_s": 1.6864616384270166,
+          "role": null,
+          "recovery_s": 13.466992855072021,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "8b29837a188d",
+          "at": 1797034864.738077,
+          "at_s": 23.37255883216858,
+          "affected": [
+            "toy-10-money~2"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 8.66911792755127,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "2164eefb212e",
+          "at": 1797034870.866299,
+          "at_s": 29.500780820846558,
+          "affected": [
+            "toy-04-units~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 14.206120252609253,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-7c86cb442872",
+          "at": 1797034876.977269,
+          "at_s": 35.61175084114075,
+          "affected": [
+            "toy-02-kvparse~2",
+            "toy-03-tags~2",
+            "toy-03-tags~3",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps~2",
+            "toy-05-timestamps~3",
+            "toy-06-ranking",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo~3",
+            "toy-09-textwrap",
+            "toy-09-textwrap~2",
+            "toy-10-money",
+            "toy-10-money~2"
+          ],
+          "down_s": 2.330954631582026,
+          "role": null,
+          "recovery_s": 8.442523002624512,
+          "recovered": true
+        },
+        {
+          "kind": "sandbox",
+          "target": "956797d26d40",
+          "at": 1797034883.704201,
+          "at_s": 42.338682889938354,
+          "affected": [
+            "toy-03-tags~3"
+          ],
+          "down_s": null,
+          "role": "grader",
+          "recovery_s": 1.7155909538269043,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 48,
+        "step_restart_events": 48,
+        "cached_turns": 32,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-f86af1ac4b53",
+      "chaos": true,
+      "duration_s": 42.50996780395508,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w3",
+          "at": 1797034896.212165,
+          "at_s": 9.858999013900757,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~2",
+            "toy-02-kvparse~4",
+            "toy-03-tags",
+            "toy-04-units~2",
+            "toy-07-memo~2",
+            "toy-08-config",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 10.352323770523071,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034902.5409439,
+          "at_s": 16.187777757644653,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-02-kvparse~3",
+            "toy-04-units",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-08-config~3",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 19.90511417388916,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1-r2",
+          "at": 1797034912.2831879,
+          "at_s": 25.9300217628479,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-02-kvparse~3",
+            "toy-04-units",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-08-config~3",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 10.162870168685913,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-4a6d0a84bb34",
+          "at": 1797034917.540411,
+          "at_s": 31.18724489212036,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~2",
+            "toy-02-kvparse~3",
+            "toy-04-units",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-08-config~3",
+            "toy-09-textwrap~2"
+          ],
+          "down_s": 1.0699417479532176,
+          "role": null,
+          "recovery_s": 7.614682912826538,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-4a6d0a84bb34",
+          "at": 1797034922.68249,
+          "at_s": 36.3293240070343,
+          "affected": [
+            "toy-01-pagination~2",
+            "toy-02-kvparse~3",
+            "toy-04-units",
+            "toy-05-timestamps~2",
+            "toy-07-memo",
+            "toy-08-config~3"
+          ],
+          "down_s": 1.6411232272785825,
+          "role": null,
+          "recovery_s": 5.066088914871216,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 29,
+        "step_restart_events": 29,
+        "cached_turns": 14,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 24,
+        "worker_restarts": 3,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 2,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-e5c8815ac4db",
+      "chaos": true,
+      "duration_s": 32.71067404747009,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "worker",
+          "target": "w2",
+          "at": 1797034937.725101,
+          "at_s": 8.768620014190674,
+          "affected": [
+            "toy-01-pagination",
+            "toy-04-units",
+            "toy-04-units~3",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-08-config~3",
+            "toy-10-money~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 11.299685001373291,
+          "recovered": true
+        },
+        {
+          "kind": "worker",
+          "target": "w1",
+          "at": 1797034945.7633102,
+          "at_s": 16.80682921409607,
+          "affected": [
+            "toy-01-pagination~4",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-04-units~2",
+            "toy-06-ranking~2",
+            "toy-07-memo~3",
+            "toy-08-config~2",
+            "toy-09-textwrap~3"
+          ],
+          "down_s": null,
+          "role": null,
+          "recovery_s": 14.767592906951904,
+          "recovered": true
+        },
+        {
+          "kind": "sandboxd",
+          "target": "py-77d2e9e0c97c",
+          "at": 1797034954.0736089,
+          "at_s": 25.117127895355225,
+          "affected": [
+            "toy-01-pagination",
+            "toy-01-pagination~4",
+            "toy-02-kvparse~3",
+            "toy-02-kvparse~4",
+            "toy-04-units",
+            "toy-04-units~2",
+            "toy-04-units~3",
+            "toy-05-timestamps~3",
+            "toy-06-ranking~2",
+            "toy-06-ranking~3",
+            "toy-07-memo",
+            "toy-07-memo~3",
+            "toy-08-config~2",
+            "toy-08-config~3",
+            "toy-09-textwrap~2",
+            "toy-09-textwrap~3",
+            "toy-10-money~3"
+          ],
+          "down_s": 0.8319536013278079,
+          "role": null,
+          "recovery_s": 6.457808256149292,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 23,
+        "step_restart_events": 23,
+        "cached_turns": 8,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 16,
+        "worker_restarts": 2,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 3,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    },
+    {
+      "run_id": "toy-b5d4495aa214",
+      "chaos": true,
+      "duration_s": 29.304585933685303,
+      "tasks": 32,
+      "solved": 32,
+      "injections": [
+        {
+          "kind": "sandbox",
+          "target": "7e33b0f75fb0",
+          "at": 1797034973.353162,
+          "at_s": 11.600143909454346,
+          "affected": [
+            "toy-01-pagination~4"
+          ],
+          "down_s": null,
+          "role": "coder",
+          "recovery_s": 7.809752941131592,
+          "recovered": true
+        }
+      ],
+      "checks": {
+        "task_count": [],
+        "terminal": [],
+        "matches_reference": [],
+        "same_steps": [],
+        "no_double_completion": [],
+        "one_prediction": [],
+        "no_leaks": [],
+        "run_finished": [],
+        "injector": [],
+        "clean_at_end": []
+      },
+      "wasted": {
+        "step_reexecutions": 1,
+        "step_restart_events": 1,
+        "cached_turns": 1,
+        "cached_turn_tokens": 0,
+        "extra_model_calls": 0
+      },
+      "counters": {
+        "takeovers": 0,
+        "worker_restarts": 0,
+        "snapshots_left": 0,
+        "sandboxes_left_at_run_end": 0,
+        "unrecorded_snapshot_files": 0,
+        "missed_kills": 0,
+        "store_busy_log_lines": 0
+      },
+      "passed": true
+    }
+  ]
+}
