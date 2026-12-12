@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M4 is wrapped (PR #4, branch `task/M4-single-agent-loop`); next is M5 once PR #4 is merged.
+**Current task:** none. M5 is done and waiting for review and merge (PR #5); M6 next.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -12,10 +12,11 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
+| M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
 
 ## Next
-1. Review and merge PR #4 (M4)
-2. `/task M5`: durable orchestrator (event store, step replay, task leases, budgets, loop detection; resume property test; E4 chaos harness)
+1. Review and merge PR #5 (M5 durable orchestrator): [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
+2. `/task M6`: multi-agent pipeline (planner, tester, reviewer, feedback loop, submission policy; ADR 0007's M6 part)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -40,6 +41,12 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-10 | Coder outcomes add `error:model`/`error:sandbox`/`error:internal`; the patch is graded whatever the outcome; `pass_to_pass` graded too; paid runs need `--max-usd` | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
 | 2026-12-10 | Toy grader runs only the graded files, trusts only pytest's final summary (duplicates are conflicts), flags import tricks; official grader for SWE-bench (M7) | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
 | 2026-12-10 | Tool output made deterministic for replay (`rg --sort=path`, `PYTHONHASHSEED=0`); cassettes replay only on the workspace storage they were recorded on (XFS volume) | M4 [decisions](progress/M4-single-agent-loop/decisions.md) |
+| 2026-12-10 | Orchestrator: hand-built durable engine in Python; one step per coder turn with a snapshot; completed steps replayed from the log, the in-flight one re-run from the last snapshot; model-call cache; workers hold fenced task leases | [0003](adr/0003-orchestrator-engine.md) |
+| 2026-12-10 | Event store: SQLite WAL behind a `Store` interface; Postgres only if lock waits matter (checkpoint at M10) or for multi-host | [0004](adr/0004-event-store.md) |
+| 2026-12-10 | Budgets in the store (turns, tool calls, tokens, cost, active time; run USD cap) end tasks `budget_exceeded:<kind>`; loop detection → `stalled`; a step runs at most 5 times; feedback and submission in M6 | [0007](adr/0007-retry-feedback-submission-budgets.md) |
+| 2026-12-10 | Fake model and cassette replay serve steps by turn, so a resumed task replays (crash-free runs unchanged) | [0008](adr/0008-model-abstraction-and-testing.md) amendment |
+| 2026-12-10 | M5a: a cached turn's pre-call budget check is replayed, not re-made; the diff hash uses a throwaway git index; a lost sandbox restarts the step | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
+| 2026-12-12 | M5c: a grader sandbox that died mid-test restarts grading; a third death in a row counts as a real out-of-memory test run; chaos kills every 3-8 s | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
@@ -48,6 +55,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 
 - The model often sends patches in OpenAI's `*** Begin Patch` format first (16 failed `apply_patch` calls across 9 toy tasks, all recovered). Describe the unified-diff format in the tool description, or accept that format, before prompts are frozen for M8? Either is a new prompt/tool version.
+- Snapshots taken just before a crash, before the store records them, stay in sandboxd's store (21 files in the E4 run). Add a sweep that deletes snapshot files no store references (sandboxd would need to list snapshots), or accept it until the bench host?
 - Please check the toy run's cost once against DeepSeek's usage page: the price table gives $0.018204585 for the run plus $0.001385718 and $0.001729635 for the two trial recordings.
 
 ## Later / ideas (not in scope yet)

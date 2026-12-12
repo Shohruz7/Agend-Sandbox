@@ -3,6 +3,10 @@
 It replays a fixed list of steps, so the whole pipeline runs deterministically and
 for free. A script that runs out raises `ScriptExhausted` instead of improvising.
 
+The step is picked by the turn, not by a counter: a request carrying k assistant
+messages gets step k+1 (ADR 0003). A task resumed after a crash asks again for the
+turn it was on and gets the same reply, so a resumed run matches a crash-free one.
+
 Script file (JSON):
     {"version": 1, "steps": [
         {"tool_calls": [{"name": "read_file", "arguments": {"path": "a.py"}}]},
@@ -35,6 +39,7 @@ from agentsandbox.models.types import (
     ToolSpec,
     Usage,
     parse_tool_arguments,
+    turn_of,
 )
 
 SCRIPT_VERSION = 1
@@ -95,7 +100,7 @@ class FakeModel:
         self._steps = tuple(script)
         self._prices = prices or PriceTable.load()
         self._label = label
-        self._next = 0
+        self._served: set[int] = set()
 
     @classmethod
     def from_file(cls, path: Path, **kw: Any) -> FakeModel:
@@ -105,15 +110,16 @@ class FakeModel:
 
     @property
     def steps_used(self) -> int:
-        return self._next
+        """How many distinct steps have been served at least once."""
+        return len(self._served)
 
     def remaining(self) -> int:
-        return len(self._steps) - self._next
+        return len(self._steps) - len(self._served)
 
     async def complete(
         self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
     ) -> Response:
-        n = self._next
+        n = turn_of(messages)
         if n >= len(self._steps):
             raise ScriptExhausted(
                 f"{self._label}: asked for step {n + 1} but the script has {len(self._steps)}"
@@ -128,7 +134,7 @@ class FakeModel:
         for c in step.tool_calls:
             if known and c.name not in known and not step.allow_unknown_tool:
                 raise ScriptMismatch(f"{self._label}: step {n + 1} calls unknown tool {c.name!r}")
-        self._next += 1
+        self._served.add(n)
         calls = tuple(_call(f"fake-{n + 1}-{i + 1}", c) for i, c in enumerate(step.tool_calls))
         cost, window = self._prices.cost(self.name, step.usage, datetime.now(UTC))
         return Response(

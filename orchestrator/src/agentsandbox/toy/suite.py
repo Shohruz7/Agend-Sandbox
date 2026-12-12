@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any
 
 TOY_ROOT = Path(__file__).resolve().parents[4] / "tasks" / "toy"
+COPY_SEP = "~"  # `toy-01-pagination~2`: the second copy of a task in one run (chaos runs)
 _SKIP_PARTS = {"__pycache__", ".pytest_cache", ".git"}
 
 
@@ -70,11 +71,27 @@ class ToySuite:
     def ids(self) -> list[str]:
         return sorted(p.name for p in self.root.iterdir() if (p / "meta.toml").is_file())
 
+    def copies(self, n: int) -> list[str]:
+        """`n` task ids cycling through the suite; repeats are named `<id>~<k>` (k >= 2),
+        so one run can hold more tasks than the suite has. A copy is the same task."""
+        ids = self.ids()
+        if n < 1 or not ids:
+            raise ToyTaskError("copies needs n >= 1 and a non-empty suite")
+        return [
+            ids[i % len(ids)] + ("" if i < len(ids) else f"{COPY_SEP}{i // len(ids) + 1}")
+            for i in range(n)
+        ]
+
+    @staticmethod
+    def base_id(task_id: str) -> str:
+        """The task a copy is of (itself for an original)."""
+        return task_id.split(COPY_SEP, 1)[0]
+
     def _dir(self, task_id: str) -> Path:
-        d = self.root / task_id
-        if task_id not in self.ids():
+        base = self.base_id(task_id)
+        if base not in self.ids():
             raise ToyTaskError(f"no toy task {task_id!r} in {self.root}")
-        return d
+        return self.root / base
 
     def agent_task(self, task_id: str) -> AgentTask:
         d = self._dir(task_id)
@@ -87,8 +104,8 @@ class ToySuite:
             meta = tomllib.loads(where.read_text())
         except tomllib.TOMLDecodeError as e:
             raise ToyTaskError(f"{where}: {e}") from e
-        if meta.get("id") != task_id:
-            raise ToyTaskError(f"{where}: id must be {task_id!r}")
+        if meta.get("id") != self.base_id(task_id):
+            raise ToyTaskError(f"{where}: id must be {self.base_id(task_id)!r}")
         for key in ("kind", "test_cmd"):
             if not isinstance(meta.get(key), str) or not meta[key]:
                 raise ToyTaskError(f"{where}: {key} must be a non-empty string")

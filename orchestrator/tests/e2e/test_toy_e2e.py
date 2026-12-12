@@ -15,15 +15,15 @@ from typing import Any
 
 import pytest
 
-from agentsandbox.agents.coder import Coder, Hooks
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import Spawned
-from agentsandbox.models.fake import FakeModel
+from agentsandbox.models.base import Model
 from agentsandbox.models.types import AssistantMessage, Message, Params, Response, ToolSpec
 from agentsandbox.toy.__main__ import main
-from agentsandbox.toy.runner import RunSummary, run_tasks
+from agentsandbox.toy.runner import RunHooks, RunSummary, run_tasks
 from agentsandbox.toy.suite import ToySuite
-from agentsandbox.trace import TraceWriter, validate_line
+from agentsandbox.trace import validate_line
+from agentsandbox.workflow.engine import TaskEngine
 
 pytestmark = [pytest.mark.e2e, pytest.mark.docker]
 SUITE = ToySuite()
@@ -96,7 +96,10 @@ def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: 
         assert kinds.count("model_call") == len(script)
         assert kinds.count("tool_call") == sum(len(s["tool_calls"]) for s in script)
         ops = [x["op"] for x in coder if x["event"] == "sandbox_op"]
-        assert ops[0] == "create" and ops[-1] == "destroy" and "exec" in ops
+        # The task ends by destroying its sandbox, then deleting its snapshots.
+        tail = ops[ops.index("destroy", len(ops) - ops[::-1].index("exec")) :]
+        assert ops[0] == "create" and "exec" in ops
+        assert tail[0] == "destroy" and set(tail[1:]) == {"delete_snapshot"}
         assert all(x["ok"] for x in coder if x["event"] == "sandbox_op")
         assert graded[-1]["event"] == "grade" and graded[-1]["solved"]
         text = trace_text(tmp_path / f"{task_id}.jsonl")
@@ -106,7 +109,7 @@ def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: 
 
 
 class Recording:
-    def __init__(self, inner: FakeModel) -> None:
+    def __init__(self, inner: Model) -> None:
         self.inner, self.name = inner, inner.name
         self.requests: list[list[Message]] = []
 
@@ -123,31 +126,39 @@ def test_hidden_tests_and_gold_never_reach_the_agent(
 ) -> None:
     listing: list[str] = []
     contents: list[str] = []
+    models: list[Recording] = []
 
-    async def snoop(c: AsyncSandboxdClient, sid: str) -> None:
-        r = await c.exec(
-            sid, ["find", ".", "-path", "./.git", "-prune", "-o", "-type", "f", "-print"]
-        )
-        listing.extend(r.stdout.split())
-        r = await c.exec(sid, ["sh", "-c", "find . -path ./.git -prune -o -type f -exec cat {} +"])
-        contents.append(r.stdout)
-
-    model = Recording(FakeModel.from_file(SUITE.fake_script(task_id)))
-    trace_path = tmp_path / "t.jsonl"
-
-    async def go() -> None:
+    async def snoop(point: str, engine: TaskEngine) -> None:
+        # The agent's sandbox as it is when the patch has been captured.
+        if point != "before_completed:capture" or engine.sandbox_id is None:
+            return
         async with AsyncSandboxdClient(sandboxd.socket) as c:
-            with TraceWriter(trace_path, "run", task_id) as trace:
-                res = await Coder(model).solve(
-                    c,
-                    toy_image,
-                    SUITE.agent_task(task_id),
-                    trace,
-                    hooks=Hooks(before_destroy=snoop),
-                )
-            assert res.outcome == "submitted"
+            sid = engine.sandbox_id
+            r = await c.exec(
+                sid, ["find", ".", "-path", "./.git", "-prune", "-o", "-type", "f", "-print"]
+            )
+            listing.extend(r.stdout.split())
+            r = await c.exec(
+                sid, ["sh", "-c", "find . -path ./.git -prune -o -type f -exec cat {} +"]
+            )
+            contents.append(r.stdout)
 
-    asyncio.run(go())
+    def wrap(m: Model) -> Model:
+        models.append(Recording(m))
+        return models[-1]
+
+    async def go() -> RunSummary:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            return await run_tasks(
+                c,
+                [task_id],
+                image=toy_image,
+                trace_dir=tmp_path,
+                hooks=RunHooks(wrap_model=wrap, at_point=snoop),
+            )
+
+    summary = asyncio.run(go())
+    assert summary.records[0].coder.outcome == "submitted"
     assert listing and not any(
         "hidden" in p or p.endswith(("gold.diff", "meta.toml", "fake_script.json", "issue.md"))
         for p in listing
@@ -155,53 +166,59 @@ def test_hidden_tests_and_gold_never_reach_the_agent(
     # Everything the model was sent, except its own replies.
     sent = "\n".join(
         message_text(m)
+        for model in models
         for req in model.requests
         for m in req
         if not isinstance(m, AssistantMessage)
     )
     assert "<issue>" in sent and "<tool_result" in sent  # the real text was searched
-    traced = trace_text(trace_path)
+    traced = trace_text(tmp_path / f"{task_id}.jsonl")
     for s in forbidden(task_id):
         assert s not in sent, f"{s[:60]!r} was sent to the model"
         assert s not in contents[0], f"{s[:60]!r} is in the agent's sandbox"
         assert s not in traced, f"{s[:60]!r} is in the trace"
 
 
-def test_a_sandbox_destroyed_mid_task_ends_it_cleanly(
+def test_a_sandbox_destroyed_mid_task_restarts_the_turn(
     sandboxd: Spawned, toy_image: str, tmp_path: Path
 ) -> None:
+    """ADR 0007: a lost sandbox restarts the step from the last snapshot (M4 ended the
+    task as error:sandbox instead)."""
     task_id = "toy-01-pagination"
     holder: dict[str, Any] = {}
 
-    async def remember(c: AsyncSandboxdClient, sid: str) -> None:
-        holder["client"], holder["sid"] = c, sid
+    async def remember(point: str, engine: TaskEngine) -> None:
+        holder["engine"] = engine
 
     class Reaping(Recording):
         async def complete(
             self, messages: Sequence[Message], tools: Sequence[ToolSpec], params: Params
         ) -> Response:
-            if len(self.requests) == 2:  # before the third reply: the sandbox goes away
-                await holder["client"].destroy(holder["sid"])
+            sid = holder["engine"].sandbox_id
+            if len(self.requests) == 2 and sid and not holder.get("done"):
+                # Before the third reply: the sandbox goes away under the engine.
+                async with AsyncSandboxdClient(sandboxd.socket) as c:
+                    await c.destroy(sid)
+                holder["done"] = sid
             return await super().complete(messages, tools, params)
 
-    model = Reaping(FakeModel.from_file(SUITE.fake_script(task_id)))
-
-    async def go() -> Any:
+    async def go() -> RunSummary:
         async with AsyncSandboxdClient(sandboxd.socket) as c:
-            with TraceWriter(tmp_path / "t.jsonl", "run", task_id) as trace:
-                return await Coder(model).solve(
-                    c,
-                    toy_image,
-                    SUITE.agent_task(task_id),
-                    trace,
-                    hooks=Hooks(after_setup=remember),
-                )
+            return await run_tasks(
+                c,
+                [task_id],
+                image=toy_image,
+                trace_dir=tmp_path,
+                hooks=RunHooks(wrap_model=lambda m: Reaping(m), at_point=remember),
+            )
 
-    res = asyncio.run(go())
-    assert res.outcome == "error:sandbox" and res.ended_by == "error" and res.patch == ""
-    lines = read_trace(tmp_path / "t.jsonl")
+    summary = asyncio.run(go())
+    [rec] = summary.records
+    assert holder.get("done") and rec.coder.outcome == "submitted" and rec.solved
+    lines = read_trace(tmp_path / f"{task_id}.jsonl")
     assert all(validate_line(x) == [] for x in lines)
-    assert lines[-1]["event"] == "task_end" and lines[-1]["outcome"] == "error:sandbox"
+    assert [x["step"] for x in lines if x["event"] == "step_restart"] == ["coder/1/3"]
+    assert lines[-1]["event"] == "task_end" and lines[-1]["outcome"] == "submitted"
 
 
 def test_a_task_the_orchestrator_fails_on_does_not_end_the_run(
@@ -253,3 +270,13 @@ def test_the_cli_runs_one_task(sandboxd: Spawned, toy_image: str, tmp_path: Path
     )
     assert code == 0
     assert (tmp_path / "toy-01-pagination.jsonl").exists()
+    # It ran in a worker process (the default, --workers 1), not in this one.
+    assert (tmp_path / "worker-w1.log").exists()
+    sessions = {
+        json.loads(x)["session"]
+        for x in (tmp_path / "toy-01-pagination.jsonl").read_text().splitlines()
+    }
+    assert sessions == {"w1@1"}
+    summary = json.loads((tmp_path / "summary.json").read_text())
+    assert summary["workers"] == 1 and summary["solved"] == ["toy-01-pagination"]
+    assert summary["snapshots_left"] == 0 and summary["unfinished"] == []

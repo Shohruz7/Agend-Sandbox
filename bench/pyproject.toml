@@ -11,3 +11,6 @@ package = false
 
 [tool.uv.sources]
 agentsandbox = { path = "../orchestrator", editable = true }
+
+[tool.pytest.ini_options]
+markers = ["docker: needs Docker, a built sandboxd and the toy image (skipped by make test-fast)"]

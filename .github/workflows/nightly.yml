@@ -1,8 +1,7 @@
 name: nightly
 
-# Escape suite under gVisor (SPEC §8.3). The report is uploaded as a workflow artifact; results
-# files are committed only from deliberate runs, never by CI. The chaos run and the toy suite
-# join this workflow in later milestones.
+# Escape suite (SPEC §8.3) and the E4 chaos run (SPEC §12.4) under gVisor. Reports are uploaded
+# as workflow artifacts; results files are committed only from deliberate runs, never by CI.
 on:
   schedule:
     - cron: "17 4 * * *"
@@ -13,6 +12,7 @@ on:
     paths:
       - .github/workflows/nightly.yml
       - bench/escape_report.py
+      - bench/chaos.py
 
 permissions:
   contents: read
@@ -66,6 +66,60 @@ jobs:
           name: escape-runsc-${{ github.run_id }}
           path: ${{ runner.temp }}/escape/escape-*.json
           if-no-files-found: error
+
+      - name: No leaked sandboxes
+        if: always()
+        run: |
+          left="$(docker ps -aq --filter label=asbx.managed=true)$(docker volume ls -q --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi
+
+  # E4: 32 toy tasks with the fake model (free), 200 random kills of sandboxes, workers and
+  # sandboxd, every run checked against a crash-free reference. One kill every 6-16 s: this
+  # runner is about 2x slower than the dev Mac (reference run 58 s against 28 s, nightly
+  # 48937406129), so at the Mac's 3-8 s some steps took more kills than ADR 0007's 5 attempts
+  # (decided 2026-12-12).
+  chaos-gvisor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - name: Install gVisor (pinned, checksum-verified)
+        run: sudo dev/gvisor/install-runsc.sh
+
+      - name: Docker volumes on XFS with project quotas (workspace volumes, ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
+      - name: Build toy task image
+        run: make toy-image
+
+      - name: Chaos run and report (runsc, 200 injections)
+        run: make chaos RUNTIME=runsc ARGS="--host-label=gha-ubuntu-x86 --out-dir=$RUNNER_TEMP/chaos --work-dir=$RUNNER_TEMP/chaos-work --keep-work --interval-s 6 16"
+
+      - name: Upload report
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-runsc-${{ github.run_id }}
+          path: ${{ runner.temp }}/chaos/chaos-*.json
+          if-no-files-found: error
+
+      # Stores, traces and worker logs of every run, to debug a failure.
+      - name: Upload run files
+        if: failure()
+        uses: actions/upload-artifact@v7
+        with:
+          name: chaos-work-${{ github.run_id }}
+          path: ${{ runner.temp }}/chaos-work
+          if-no-files-found: ignore
 
       - name: No leaked sandboxes
         if: always()

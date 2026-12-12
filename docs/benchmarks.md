@@ -40,6 +40,39 @@ How to read these:
 ## E4: Chaos
 _(injections, recovery rate, mean recovery time, wasted steps, leaked sandboxes)_
 
+**Dev-machine numbers, not bench-host numbers.** Measured 2026-12-12 at commit `065fde0` (clean tree) by `make chaos RUNTIME=runsc` (`bench/chaos.py`), results file `bench/results/chaos-runsc-20261212-065fde0.json`. gVisor in the Lima VM (Docker 29.10.1, 4 CPUs, 6 GiB, XFS workspace volumes), sandboxd debug build, on the M5 Mac. The SPEC's 500 injections on the bench host come in M10.
+
+Setup: the fake model on the toy suite, 32 tasks at once (4 worker processes × 8), task lease 5 s, sandbox lease 15 s, seed 6906282. One crash-free reference run, then chaos runs; in each, one kill every 3–8 s (uniform) of a random target: a sandbox (`docker kill`), a worker process (`SIGKILL`), or sandboxd (`SIGKILL`, down 0.5–3 s, then started again). Only kills that affected a running task count as injections.
+
+**Result: passed.** 200 injections over 52 chaos runs (1,664 task runs), every run passing every check:
+- every task done, with the same outcome, patch, grade and steps as the reference run;
+- no step completed twice, and one prediction per task;
+- no sandbox or volume left, while sandboxd ran past the sandbox lease or after it shut down (0 leak failures);
+- the reference run solved 32 of 32 and left no sandbox and no snapshot behind by itself.
+
+| | Injections | Recovered | Recovery time mean | p50 | p95 | max |
+|---|---|---|---|---|---|---|
+| All | 200 | 200 (100%) | 12.73 s | 11.94 s | 27.01 s | 42.03 s |
+| Sandbox (`docker kill`) | 46 | 46 | 5.38 s | 4.75 s | 11.45 s | 20.48 s |
+| Worker (`SIGKILL`) | 69 | 69 | 13.06 s | 12.22 s | 26.65 s | 31.67 s |
+| sandboxd (`SIGKILL`, restart) | 85 | 85 | 16.43 s | 14.75 s | 31.71 s | 42.03 s |
+
+Times rounded to 0.01 s; the file has the exact values.
+
+Wasted work and side counts, totals over the 52 runs:
+- **Re-executed steps:** 2,162. Turns served from the model-call cache after a crash: 1,409. Extra model calls compared with the reference: 0. Wasted tokens are 0 because the fake model reports no usage.
+- **Takeovers** of a dead or silent worker's tasks: 464. Worker processes restarted: 74. SQLite "database is locked" lines in worker logs: 0.
+- **Left for the reaper:** 148 sandboxes still present when a chaos run ended, all removed by sandboxd's reaper within the lease (the leak check above). 21 snapshot files the store never recorded (taken just before a crash, before the reference was written: a known limit in the M5 follow-ups); 0 recorded snapshots left.
+- **Not counted as injections:** 5 kills that affected no running task, and 15 `docker kill`s of a container already gone.
+
+How to read these:
+- **Recovery time** runs from the kill to the first progress (a step completed, or the task's release) made by a step started after the kill, for each task the kill affected; an injection's figure is its slowest task's. Takeovers wait for the 5 s task lease to expire, and a sandboxd kill restarts every running task's step, so those kinds take longer than a sandbox kill. 4 of the 200 are under 0.5 s: sandbox kills whose task's next step didn't need that sandbox (a grader sandbox killed while being torn down, for one).
+- **The kill rate is far above anything real**: one every 5.5 s on average across 32 tasks. At one every 1–4 s a single turn could be hit five times, ADR 0007's per-step limit, so the rate was set at 3–8 s (decided 2026-12-11).
+
+Earlier runs of the same benchmark, **superseded**, each kept as the script wrote it:
+- `bench/results/chaos-runsc-20261211-567063d.json`: failed (36 of 47 runs passed). It found a real bug, a grader sandbox killed during `git apply` graded as "patch does not apply" under gVisor (fixed in `9a6077f`), and its leftover-snapshot check didn't yet tell recorded snapshots from the known crash window.
+- `bench/results/chaos-runsc-20261212-9a6077f.json`: failed (48 of 49 runs passed). One task's grader sandbox was killed twice in 6 s, and the grader's retry-once rule graded the correct patch as a real out-of-memory test run; the grader now trusts only a third death in a row (fixed in `065fde0`).
+
 ## E5: Isolation
 The escape suite (`sandboxd/tests/escape/`, SPEC §6.2) runs 12 real attacks from inside a sandbox through the sandboxd API. An attack counts as contained only if its test passed **and** it recorded evidence. Every test also runs a positive control showing that the attack or measurement really ran. Produced by `make escape-report`.
 

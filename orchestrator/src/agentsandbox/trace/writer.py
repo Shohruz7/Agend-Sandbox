@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from types import TracebackType
@@ -31,16 +32,28 @@ def clip(value: Any, limit: int = CLIP_CHARS) -> Any:
 
 
 class TraceWriter:
-    def __init__(self, path: Path | None, run_id: str, task_id: str) -> None:
+    """`append` keeps what earlier sessions of the task wrote (a resume after a crash);
+    `session` tags this writer's lines, and `seq` counts within it."""
+
+    def __init__(
+        self,
+        path: Path | None,
+        run_id: str,
+        task_id: str,
+        *,
+        append: bool = False,
+        session: str | None = None,
+    ) -> None:
         self.path = path
         self.run_id = run_id
         self.task_id = task_id
+        self.session = session or uuid.uuid4().hex[:12]
         self.lines: list[dict[str, Any]] = []
         self._seq = 0
         self._file: IO[str] | None = None
         if path is not None:
             path.parent.mkdir(parents=True, exist_ok=True)
-            self._file = path.open("w", encoding="utf-8")
+            self._file = path.open("a" if append else "w", encoding="utf-8")
 
     def emit(self, event: str, **fields: Any) -> dict[str, Any]:
         self._seq += 1
@@ -48,6 +61,7 @@ class TraceWriter:
             "v": SCHEMA_VERSION,
             "ts": datetime.now(UTC).isoformat(timespec="milliseconds"),
             "seq": self._seq,
+            "session": self.session,
             "run_id": self.run_id,
             "task_id": self.task_id,
             "event": event,

@@ -23,8 +23,10 @@ import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
+from typing import Any
 
-from agentsandbox.client import AsyncSandboxdClient, Limits
+from agentsandbox.client import AsyncSandboxdClient, Limits, NotFound
+from agentsandbox.tools import SandboxFailure
 from agentsandbox.toy.suite import GraderTask
 from agentsandbox.toy.workspace import WORKSPACE_ENV, apply_patch, setup_repo
 
@@ -65,6 +67,24 @@ class GradeResult:
             "duration_s": round(self.duration_s, 3),
         }
 
+    def to_record(self) -> dict[str, Any]:
+        """Lossless form for the event store (`to_json` plus the raw statuses)."""
+        return {**self.to_json(), "statuses": dict(self.statuses), "duration_s": self.duration_s}
+
+    @classmethod
+    def from_record(cls, d: Mapping[str, Any]) -> GradeResult:
+        return cls(
+            task_id=d["task_id"],
+            solved=d["solved"],
+            applied=d["applied"],
+            error=d["error"],
+            statuses=dict(d.get("statuses", {})),
+            fail_to_pass=dict(d["fail_to_pass"]),
+            pass_to_pass=dict(d["pass_to_pass"]),
+            suspicious_paths=tuple(d["suspicious_paths"]),
+            duration_s=d["duration_s"],
+        )
+
 
 def patch_paths(patch: str) -> set[str]:
     return {p for m in _PATHS.finditer(patch) for p in m.groups()}
@@ -82,6 +102,34 @@ def parse_statuses(output: str) -> dict[str, str]:
     return out
 
 
+DIED_DURING_TESTS = "grader sandbox died during the tests"
+# Deaths in a row after which an `oom` kill is a real out-of-memory test run (decided
+# 2026-12-12: chaos killed one grader twice in 6 s, so trusting the second death misgraded).
+TRUST_OOM_AFTER = 2
+_DEATH = re.compile(re.escape(DIED_DURING_TESTS) + r" \(death (\d+)")
+
+
+def deaths_during_tests(error: str | None) -> int:
+    """How many times in a row a grade step's sandbox has died mid-test, read from the error
+    its previous execution failed with (0: it didn't fail that way)."""
+    m = _DEATH.search(error or "")
+    return int(m.group(1)) if m else 0
+
+
+async def _alive_or_raise(client: AsyncSandboxdClient, sandbox_id: str, earlier: int) -> None:
+    """A test run (or patch apply) killed as `oom`: under gVisor any SIGKILL death of the
+    sandbox is reported so (ADR 0002), a real out-of-memory kill and a `docker kill` alike,
+    and the sandbox is gone either way. Gone: raise, so the grade step runs again instead of
+    recording a failed test run; the error carries the death count, so after
+    `TRUST_OOM_AFTER` deaths in a row the caller grades the next one as a real
+    out-of-memory test run, as runc does. A sandbox still alive (runc) had a real
+    out-of-memory kill: a test result."""
+    try:
+        await client.exec(sandbox_id, ["true"], timeout_s=10)
+    except NotFound as e:
+        raise SandboxFailure(f"{DIED_DURING_TESTS} (death {earlier + 1}, {sandbox_id}): {e}") from e
+
+
 async def grade(
     client: AsyncSandboxdClient,
     image: str,
@@ -89,15 +137,31 @@ async def grade(
     patch: str,
     *,
     limits: Limits | None = None,
+    ttl_s: int | None = None,
+    earlier_deaths: int = 0,
 ) -> GradeResult:
+    """Grade `patch`. `earlier_deaths`: times in a row the grade step's sandbox already died
+    mid-test (see `deaths_during_tests`)."""
+    trust_oom_death = earlier_deaths >= TRUST_OOM_AFTER
     t0 = time.monotonic()
     suspicious = tuple(sorted(p for p in patch_paths(patch) if _SUSPICIOUS.search(p)))
     async with client.sandbox(
-        image, limits=limits, labels={"role": "grader", "task": task.task_id}
+        image, limits=limits, ttl_s=ttl_s, labels={"role": "grader", "task": task.task_id}
     ) as sb:
         await setup_repo(client, sb.id, task.repo_files)
         if patch.strip():
             r = await apply_patch(client, sb.id, patch)
+            if r.killed == "oom" and not trust_oom_death:
+                await _alive_or_raise(client, sb.id, earlier_deaths)
+            if r.killed:  # killed, not refused: say so rather than "does not apply"
+                return GradeResult(
+                    task.task_id,
+                    solved=False,
+                    applied=False,
+                    error=f"patch apply killed: {r.killed}",
+                    suspicious_paths=suspicious,
+                    duration_s=time.monotonic() - t0,
+                )
             if not r.ok:
                 return GradeResult(
                     task.task_id,
@@ -117,6 +181,8 @@ async def grade(
             timeout_s=task.timeout_s,
             max_output_bytes=_OUTPUT_BYTES,
         )
+        if r.killed == "oom" and not trust_oom_death:
+            await _alive_or_raise(client, sb.id, earlier_deaths)
     statuses = parse_statuses(r.stdout)
     f2p = {t: statuses.get(t, "MISSING") for t in task.fail_to_pass}
     p2p = {t: statuses.get(t, "MISSING") for t in task.pass_to_pass}
