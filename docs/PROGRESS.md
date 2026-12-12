@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** M5 durable orchestrator ([docs/tasks/M5.md](tasks/M5.md)), approved 2026-12-10. Branch `task/M5-durable-orchestrator`.
+**Current task:** none. M5 is done and waiting for review and merge (PR #5); M6 next.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -12,11 +12,11 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | M2 isolation | 2026-12-09 | gVisor default with a startup check; 12/12 escape attacks contained under runc and runsc (Mac VM, GitHub x86, nightly); ADR 0010 | [docs/progress/M2-isolation/](progress/M2-isolation/README.md) |
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
+| M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
 
 ## Next
-1. M5a done, CI green on draft PR #5: [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
-2. M5b done and reviewed, CI green on PR #5 (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`)
-3. M5c built and reviewed: chaos harness, E4 passed under gVisor (200 of 200 injections recovered, `bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos job. Next: full suites on both runtimes, push, CI and the nightly on PR #5, then `/wrap` M5
+1. Review and merge PR #5 (M5 durable orchestrator): [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
+2. `/task M6`: multi-agent pipeline (planner, tester, reviewer, feedback loop, submission policy; ADR 0007's M6 part)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -55,6 +55,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 
 - The model often sends patches in OpenAI's `*** Begin Patch` format first (16 failed `apply_patch` calls across 9 toy tasks, all recovered). Describe the unified-diff format in the tool description, or accept that format, before prompts are frozen for M8? Either is a new prompt/tool version.
+- Snapshots taken just before a crash, before the store records them, stay in sandboxd's store (21 files in the E4 run). Add a sweep that deletes snapshot files no store references (sandboxd would need to list snapshots), or accept it until the bench host?
 - Please check the toy run's cost once against DeepSeek's usage page: the price table gives $0.018204585 for the run plus $0.001385718 and $0.001729635 for the two trial recordings.
 
 ## Later / ideas (not in scope yet)

@@ -1,6 +1,6 @@
 # M5: Durable orchestrator
 
-**Status:** M5a done 2026-12-10; M5b done 2026-12-11; M5c built and reviewed 2026-12-12, E4 passed (below). Waiting for CI and the nightly on PR #5, then `/wrap`.
+**Status:** done 2026-12-12. CI and the nightly green on PR #5 (runs 48942583112, 48942583089). PR description: [pr-description.md](pr-description.md); acceptance evidence: [acceptance.md](acceptance.md).
 - **M5a** (event store, durable steps, budgets, loop detection, resume property test, engine-backed runner): done 2026-12-10.
 - **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): done 2026-12-11.
 - **M5c** (chaos harness, 200 injections, nightly): built 2026-12-12; E4 passed (`bench/results/chaos-runsc-20261212-065fde0.json`).
@@ -11,6 +11,8 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 |---|---|
 | [decisions.md](decisions.md) | Decisions made while building |
 | [followups.md](followups.md) | Known limits and later work |
+| [acceptance.md](acceptance.md) | Each acceptance criterion and its evidence |
+| [pr-description.md](pr-description.md) | The PR description |
 
 ## What changed (M5a)
 - **Turn-indexed fake model and cassette replay:** the step is the number of assistant messages in the request, so a resumed task picks up at the right step. M4's recorded replay still matches its results file.
