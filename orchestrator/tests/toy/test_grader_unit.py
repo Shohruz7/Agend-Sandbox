@@ -12,8 +12,9 @@ from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.eval.toy import (
     _SUSPICIOUS,
     CONFLICT,
+    TRUST_OOM_AFTER,
     GradeResult,
-    died_during_tests,
+    deaths_during_tests,
     grade,
     parse_statuses,
     patch_paths,
@@ -132,13 +133,13 @@ PATCH = "--- a/x\n+++ b/x\n@@ -1 +1 @@\n-a\n+b\n"
 
 
 def _grade(
-    transport: httpx.MockTransport, *, trust_oom_death: bool = False, patch: str = ""
+    transport: httpx.MockTransport, *, earlier_deaths: int = 0, patch: str = ""
 ) -> GradeResult:
     task = ToySuite().grader_task("toy-01-pagination")
 
     async def go() -> GradeResult:
         async with AsyncSandboxdClient(transport=transport) as c:
-            return await grade(c, "img", task, patch, trust_oom_death=trust_oom_death)
+            return await grade(c, "img", task, patch, earlier_deaths=earlier_deaths)
 
     return asyncio.run(go())
 
@@ -167,14 +168,18 @@ def test_a_real_out_of_memory_kill_in_a_live_sandbox_is_a_test_result() -> None:
     assert not g.solved and g.error == "tests killed: oom"
 
 
-def test_a_grader_sandbox_that_died_again_on_the_retry_is_a_test_result() -> None:
-    """A real out-of-memory test run under gVisor kills the sandbox every time: on the
-    retry it is graded like runc grades it, not restarted until grading fails."""
+def test_a_grader_sandbox_that_keeps_dying_is_a_test_result_after_two_deaths() -> None:
+    """A real out-of-memory test run under gVisor kills the sandbox every time: after
+    `TRUST_OOM_AFTER` deaths in a row it is graded like runc grades it, not restarted until
+    grading fails. Before that, each death restarts the step and carries the count."""
+    assert TRUST_OOM_AFTER == 2
     gone = httpx.Response(404, json={"code": "not_found", "message": "sandbox not found"})
-    g = _grade(_sandboxd(KILLED, gone), trust_oom_death=True)
+    with pytest.raises(SandboxFailure, match="died during the tests \\(death 2,") as e:
+        _grade(_sandboxd(KILLED, gone), earlier_deaths=1)
+    assert deaths_during_tests(f"SandboxFailure: {e.value}") == 2
+    g = _grade(_sandboxd(KILLED, gone), earlier_deaths=2)
     assert not g.solved and g.error == "tests killed: oom"
-    assert died_during_tests("SandboxFailure: grader sandbox died during the tests (x): gone")
-    assert not died_during_tests(None) and not died_during_tests("TransportError: down")
+    assert deaths_during_tests(None) == 0 and deaths_during_tests("TransportError: down") == 0
 
 
 def test_a_killed_patch_apply_is_never_graded_as_a_patch_that_does_not_apply() -> None:

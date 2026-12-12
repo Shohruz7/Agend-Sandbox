@@ -13,6 +13,7 @@ from harness import PRICED, RUN, TASK, Harness, priced
 from memworld import Injector, MemWorld
 
 from agentsandbox.agents.coder import NUDGE
+from agentsandbox.eval.toy import deaths_during_tests
 from agentsandbox.models.errors import ModelUnavailableError
 from agentsandbox.models.fake import FakeModel, FakeStep, FakeToolCall
 from agentsandbox.models.prices import PriceTable
@@ -469,20 +470,21 @@ def test_an_agent_that_breaks_its_repo_is_not_restarted_as_a_lost_sandbox(
 
 
 def test_the_grade_retry_is_told_why_the_previous_grading_failed(tmp_path: Path) -> None:
-    """A grader sandbox that died mid-test restarts the grade step once; the retry gets the
-    error, so a second death can be graded as a real out-of-memory test run."""
+    """A grader sandbox that died mid-test restarts the grade step; each retry gets the
+    previous execution's error, which carries the death count."""
     seen: list[str | None] = []
 
-    async def dies_then_grades(patch: str, previous_error: str | None) -> dict[str, Any]:
+    async def dies_twice_then_grades(patch: str, previous_error: str | None) -> dict[str, Any]:
         seen.append(previous_error)
-        if previous_error is None:
-            raise SandboxFailure("grader sandbox died during the tests (asbx-1): gone")
+        n = deaths_during_tests(previous_error)
+        if n < 2:
+            raise SandboxFailure(f"grader sandbox died during the tests (death {n + 1}, x): gone")
         return {"solved": False, "applied": True, "error": "tests killed: oom"}
 
-    h = harness(tmp_path, [FIX, SUBMIT], grader=dies_then_grades)
+    h = harness(tmp_path, [FIX, SUBMIT], grader=dies_twice_then_grades)
     out = go(h)
-    assert seen[0] is None and seen[1] is not None and "died during the tests" in seen[1]
-    assert out.restarts == 1 and out.grade is not None
+    assert [deaths_during_tests(e) for e in seen] == [0, 1, 2]
+    assert out.restarts == 2 and out.grade is not None
     assert out.grade["error"] == "tests killed: oom" and out.result.outcome == "submitted"
 
 

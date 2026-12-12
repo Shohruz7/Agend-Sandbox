@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentsandbox.client import AsyncSandboxdClient, RetryPolicy
-from agentsandbox.eval.toy import died_during_tests, grade
+from agentsandbox.eval.toy import deaths_during_tests, grade
 from agentsandbox.models.base import Model
 from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
 from agentsandbox.models.fake import FakeModel
@@ -153,7 +153,7 @@ def job_factory(
                 suite.grader_task(task_id),
                 patch,
                 ttl_s=spec.sandbox_ttl_s,
-                trust_oom_death=died_during_tests(previous_error),
+                earlier_deaths=deaths_during_tests(previous_error),
             )
             gtrace.emit(
                 "grade",

@@ -46,7 +46,7 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 | 2026-12-10 | Budgets in the store (turns, tool calls, tokens, cost, active time; run USD cap) end tasks `budget_exceeded:<kind>`; loop detection → `stalled`; a step runs at most 5 times; feedback and submission in M6 | [0007](adr/0007-retry-feedback-submission-budgets.md) |
 | 2026-12-10 | Fake model and cassette replay serve steps by turn, so a resumed task replays (crash-free runs unchanged) | [0008](adr/0008-model-abstraction-and-testing.md) amendment |
 | 2026-12-10 | M5a: a cached turn's pre-call budget check is replayed, not re-made; the diff hash uses a throwaway git index; a lost sandbox restarts the step | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
-| 2026-12-11 | M5c: a grader sandbox that died mid-test restarts grading once, then counts as a real out-of-memory test run; chaos kills every 3-8 s | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
+| 2026-12-12 | M5c: a grader sandbox that died mid-test restarts grading; a third death in a row counts as a real out-of-memory test run; chaos kills every 3-8 s | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
 
 ## Open questions for the human
