@@ -1,9 +1,9 @@
 # M5: Durable orchestrator
 
-**Status:** M5a done 2026-12-10; M5b built and reviewed 2026-12-11 (findings fixed, below); M5c not started.
+**Status:** M5a done 2026-12-10; M5b done 2026-12-11; M5c built and reviewed 2026-12-12, E4 passed (below). Waiting for CI and the nightly on PR #5, then `/wrap`.
 - **M5a** (event store, durable steps, budgets, loop detection, resume property test, engine-backed runner): done 2026-12-10.
 - **M5b** (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`): done 2026-12-11.
-- **M5c** (chaos harness, 200 injections, nightly): next.
+- **M5c** (chaos harness, 200 injections, nightly): built 2026-12-12; E4 passed (`bench/results/chaos-runsc-20261212-065fde0.json`).
 
 Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 0003 (engine), 0004 (event store), 0007 (budgets, retries)
 
@@ -29,6 +29,13 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 - **`--resume RUN_ID`** finishes a run from its store, with the same spec; flags that would change the run are refused, and a new run refuses a trace dir that already holds a store.
 - **Store schema v2:** a per-store id (now in every sandbox idempotency key), the task's result written with its release, snapshot references, run status, and a `cached` flag on step rows. Run summaries are rebuilt from the store, so they're the same whichever worker finished a task. Tasks are claimed and listed in the order the run was given them.
 - **The cassette completeness check** runs in the worker and counts turns an earlier session was served, so a resumed replay isn't flagged.
+
+## What changed (M5c)
+- **Chaos harness** (`bench/chaos.py`, `make chaos`): a crash-free reference run, then chaos runs of 32 toy tasks (4 worker processes × 8, fake model) while an injector kills a random sandbox (`docker kill`), worker (`SIGKILL`) or sandboxd (`SIGKILL`, restart) every 3–8 s, until 200 kills that affected a running task have landed. Each run is checked against the reference: tasks done; same outcome, patch, grade and steps; no step completed twice; one prediction per task; nothing left in Docker; the injector and the run ended cleanly; no recorded snapshot left. The reference must solve every task and leave nothing for the reaper. The report has recovery rate and time (overall and by kind), wasted work, takeovers and store contention.
+- **Orchestrator hooks:** toy task copies (`toy-01-pagination~2`), the scheduler's live workers, a configurable worker-restart cap, and a sandbox lease for the run's sandboxes (15 s in chaos, so orphans don't hold capacity).
+- **Grader under gVisor** (bugs found by chaos): gVisor reports any SIGKILL death of a sandbox as `oom` (ADR 0002), so a `docker kill` of the grader's sandbox graded a correct patch unsolved, during the test run or during `git apply` ("does not apply"). A sandbox that died now restarts the grade step; the third death in a row is graded as a real out-of-memory test run, as runc grades it (decided with the human). The engine passes the grader the previous execution's error, which carries the death count.
+- **Nightly:** a `chaos-gvisor` job runs the 200 injections and uploads the report (and the run files when it fails); it never commits.
+- **E4** (`docs/benchmarks.md`): 200 of 200 injections recovered, 52 of 52 runs passed. Two earlier 200-injection runs failed and are kept, superseded: each found a grader problem above.
 
 ## How it's tested
 - **Property test** (`tests/workflow/test_resume_property.py`, no Docker, in `make test-fast`): random scripts and budgets, random crashes at every crash point plus sandbox kills, then a resume. Checks the same outcome, patch, grade, turns, tokens and cost as a clean run; every step completed once; one prediction; no repeated model call for a completed step; no sandbox left. 150 cases per run; 20 seeds (about 3,000 cases) passed after the fixes below. Five deliberately planted resume bugs were each caught.
@@ -60,6 +67,23 @@ Branch `task/M5-durable-orchestrator` · task file `docs/tasks/M5.md` · ADRs 00
 - **Worker robustness:** a busy store leaves the task for resume instead of failing it; one task's failed report doesn't stop the others; a stale session doesn't overwrite the new owner's result; one lease TTL for worker and engine.
 - **Tests added:** the run cap; active time across a resume; the property test now prices calls and varies cost and run-cap budgets (outcome mix checked); worker tests for each path above; Docker tests for git trouble the agent caused.
 - **ADR 0008 amendment** (replay by turn) accepted 2026-12-10.
+
+- **M5c:**
+  - unit tests on hand-built stores: each check catches its failure (duplicate completion, patch, grade or step-path mismatch, missing prediction, unfinished task, task count, leak, recorded snapshot left); recovery time ignores a step in flight at the kill; a missed `docker kill` isn't an injection; a sandbox kill affects its task only if the task uses that sandbox now;
+  - a small chaos session through a real sandboxd in `make test` (both runtimes, CI);
+  - mutation checks, each failing the right check under gVisor: no snapshot restore (`matches_reference`), completed steps forgotten (`no_double_completion`), dead workers not replaced (`terminal`, `run_finished`);
+  - grader: a sandbox gone after an `oom` kill restarts grading, during the tests or `git apply`; the third death is a test result; a live sandbox's `oom` is a test result; the engine passes the death count to the retry.
+
+## M5c reviewer findings (fixed)
+- **Blocking: a real out-of-memory test run under gVisor** would have been regraded until "grading failed", unlike runc. Now graded as a test result after repeated deaths (above).
+- **Blocking: a `docker kill` of a container already gone** counted as an injection with near-zero recovery. Now counted apart as a missed kill.
+- **Recovery time** no longer ends at a step that was already in flight at the kill.
+- **Affected tasks:** a sandbox kill counts only if it is the task's current coder sandbox or its grader's mid-grade; tasks already released are dropped.
+- **Only kills that affected a task count** toward the 200; the rest are reported apart.
+- **The reference is checked:** it must solve every task, leave no sandbox and no snapshot without the reaper; every run's task count and each task's steps must match.
+- **The injector is stopped, not cancelled**, so a kill or a sandboxd restart always finishes; its errors, and a run the harness couldn't finish, are recorded as failed runs instead of losing the report.
+- **Every kind lands:** a kind not seen yet is picked first.
+- **Smaller:** busy-store lines counted once per lock; the report records the sandboxd build (debug); the nightly keeps and uploads run files on failure.
 
 ## M5b reviewer findings (fixed)
 - **Blocking: `--resume` with `--spawn-sandboxd`** started a new sandboxd without the run's snapshots, so every started task used up its restarts and ended `error:sandbox` for good. `--resume` now requires `--sandboxd unix:///…`.

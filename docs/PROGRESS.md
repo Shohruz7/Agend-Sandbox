@@ -15,8 +15,8 @@ Per-milestone details live in `docs/progress/<milestone>/`; this file is the ind
 
 ## Next
 1. M5a done, CI green on draft PR #5: [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
-2. M5b done and reviewed (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`); push, then CI on PR #5
-3. M5c: chaos harness (200 injections), nightly
+2. M5b done and reviewed, CI green on PR #5 (worker processes, lease takeover, sandboxd outage and capacity, snapshot GC, `--resume`)
+3. M5c built and reviewed: chaos harness, E4 passed under gVisor (200 of 200 injections recovered, `bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos job. Next: full suites on both runtimes, push, CI and the nightly on PR #5, then `/wrap` M5
 
 ## Decisions log
 | Date | Decision | ADR |

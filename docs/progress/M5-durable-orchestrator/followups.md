@@ -24,6 +24,9 @@
 - A task left after a store error is picked up again by a polling worker.
 - The Docker restart path is tested with `docker kill`, as the acceptance criterion says.
 
-## For M5c
-- The chaos harness drives `--workers` runs with this module's kill points: worker `SIGKILL`, sandboxd `SIGKILL` and restart, `docker kill`.
-- Wasted-work report: step rows flagged `cached` plus `step_restart` events.
+## From M5c
+- **E4 ran on a dev machine** (Lima VM, 4 CPUs, debug sandboxd). The SPEC's 500 injections on the bench host are M10's.
+- **Snapshots taken just before a crash** (before the store recorded them) are left in sandboxd's store: 21 files in the passing E4 run. A sweep that deletes snapshot files no store references would need sandboxd to list snapshots.
+- **Orphaned sandboxes** after crashes wait for sandboxd's reaper (148 at run ends in E4, all reaped within the 15 s lease). With the default 120 s lease they hold capacity longer.
+- **The grader's death count** relies on the previous execution's error text; a worker crash between deaths keeps it (the failed row's output), but a store schema field would be sturdier.
+- **A grader `oom` death under gVisor costs two extra grader sandboxes** before it counts as a real out-of-memory test run.
