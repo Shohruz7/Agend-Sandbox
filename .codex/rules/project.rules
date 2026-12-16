@@ -1,0 +1,7 @@
+prefix_rule(
+    pattern = ["git", "push"],
+    decision = "forbidden",
+    justification = "Only the human pushes branches for Agent-Sandbox.",
+    match = ["git push", "git push origin main"],
+    not_match = ["git status"],
+)
