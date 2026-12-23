@@ -7,6 +7,7 @@ change them. In-process runs and worker processes share this code.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import asdict, dataclass, field
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from agentsandbox.client import AsyncSandboxdClient, RetryPolicy
+from agentsandbox.eval.swebench import SwebenchSuite
 from agentsandbox.eval.toy import deaths_during_tests, grade
 from agentsandbox.models.base import Model
 from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
@@ -60,6 +62,8 @@ class RunSpec:
     # Lease TTL the task's sandboxes are created with (None: sandboxd's default, 120 s).
     # Shorter frees a dead worker's sandboxes sooner; their heartbeat renews at a third of it.
     sandbox_ttl_s: int | None = None
+    # swebench: images per task, and no grade here; the official harness runs afterwards.
+    suite: Literal["toy", "swebench"] = "toy"
 
     def engine_config(self) -> EngineConfig:
         return EngineConfig(
@@ -118,6 +122,8 @@ def job_factory(
     hooks: RunHooks | None = None,
 ) -> JobFactory:
     suite = suite or ToySuite()
+    swe = SwebenchSuite() if spec.suite == "swebench" else None
+    tasks = swe or suite
     prices = prices or PriceTable.load()
     hooks = hooks or RunHooks()
     trace_dir = Path(spec.trace_dir)
@@ -126,14 +132,14 @@ def job_factory(
 
     async def factory(lease: Lease) -> Job:
         task_id = lease.task_id
-        task = suite.agent_task(task_id)
+        task = await asyncio.to_thread(tasks.agent_task, task_id)
         real: Model | None = None
         tape: Cassette | None = None
         if spec.model != "fake":
             real, tape = make_model(task_id, spec.model, spec.cassette, cassette_dir, prices)
 
         def model_for(role: str, attempt: int) -> Model:
-            llm = real or suite.fake_model(task_id, role, attempt)
+            llm = real or tasks.fake_model(task_id, role, attempt)
             return hooks.wrap_model(llm) if hooks.wrap_model is not None else llm
 
         session = f"{lease.worker}@{lease.epoch}"
@@ -150,14 +156,15 @@ def job_factory(
         coder_client.retry = policy
         grade_client = TracedClient(client, gtrace)
         grade_client.retry = policy
-        ops = DockerOps(
-            coder_client,
-            spec.image,
-            labels={"role": "coder", "task": task_id},
-            ttl_s=spec.sandbox_ttl_s,
-        )
+        labels = {"role": "coder", "task": task_id}
+        if swe is not None:
+            ops = swe.ops(coder_client, task_id, labels=labels, ttl_s=spec.sandbox_ttl_s)
+        else:
+            ops = DockerOps(coder_client, spec.image, labels=labels, ttl_s=spec.sandbox_ttl_s)
 
-        async def grader(patch: str, previous_error: str | None) -> dict[str, Any]:
+        async def grader(patch: str, previous_error: str | None) -> dict[str, Any] | None:
+            if swe is not None:
+                return None
             g = await grade(
                 grade_client,
                 spec.image,

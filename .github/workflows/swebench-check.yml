@@ -11,6 +11,7 @@ on:
       - .github/workflows/swebench-check.yml
       - orchestrator/src/agentsandbox/eval/**
       - orchestrator/src/agentsandbox/workflow/runners.py
+      - orchestrator/tests/eval/test_swebench_e2e.py
 
 permissions:
   contents: read
@@ -36,7 +37,7 @@ jobs:
           - {repo: "astropy|pydata", part: 0, parts: 1}
           - {repo: "pytest-dev|pylint-dev|psf", part: 0, parts: 1}
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v7
 
@@ -72,11 +73,19 @@ jobs:
         env:
           ASBX_WORKSPACE: volume
         run: |
-          failed=0
+          failed=0 ran=
           ids=$(grep -E '^(${{ matrix.repo }})__' src/agentsandbox/eval/subsets/verified-50.txt | awk 'NR % ${{ matrix.parts }} == ${{ matrix.part }}')
           for id in $ids; do
             uv run python -m agentsandbox.eval.prepare images --ids "$id" >/dev/null &&
               uv run python -m agentsandbox.eval.prepare check --ids "$id" || failed=1
+            # The official harness must agree, through our predictions and adapter.
+            uv run python -m agentsandbox.eval.prepare gold --ids "$id" &&
+              uv run python -m agentsandbox.eval grade ../.cache/swebench/gold --expect-resolved || failed=1
+            rm -rf ../.cache/swebench/gold
+            if [ -z "$ran" ]; then  # one task per job through the whole pipeline
+              ran=1
+              ASBX_SWEBENCH_ID=$id uv run pytest -q tests/eval/test_swebench_e2e.py || failed=1
+            fi
             docker image prune -af >/dev/null
           done
           df -h /

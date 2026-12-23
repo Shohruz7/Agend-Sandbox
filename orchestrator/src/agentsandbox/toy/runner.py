@@ -25,7 +25,7 @@ import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agentsandbox.agents.coder import CoderResult
 from agentsandbox.agents.prompt import load_prompt
@@ -212,6 +212,7 @@ async def run_tasks(
     sandbox_ttl_s: int | None = None,
     max_worker_restarts: int = 10,
     on_scheduler: Callable[[Scheduler], None] | None = None,
+    suite_name: Literal["toy", "swebench"] = "toy",
 ) -> RunSummary:
     """Start a run of `pipeline` (default: the coder alone) on `task_ids` through the
     durable engine (ADR 0003): each task's steps go to the event store, so a crashed task
@@ -241,6 +242,7 @@ async def run_tasks(
         heartbeat_s=heartbeat_s,
         outage_window_s=outage_window_s,
         sandbox_ttl_s=sandbox_ttl_s,
+        suite=suite_name,
     )
     run_id = run_id or f"toy-{uuid.uuid4().hex[:12]}"
     os.makedirs(trace_dir, exist_ok=True)
@@ -321,7 +323,7 @@ async def _execute(
         if all(t.status == "done" for t in await store.tasks(run_id)):
             await store.set_run_status(run_id, "done", time.time())
     finally:
-        await _summarise(store, run_id, summary)
+        await _summarise(store, run_id, summary, graded=spec.suite == "toy")
         _write_summary(trace_dir, summary)
     return summary
 
@@ -417,7 +419,7 @@ def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord
     )
 
 
-async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary) -> None:
+async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary, *, graded: bool) -> None:
     patches = {p.task_id: p.patch for p in await store.predictions(run_id)}
     summary.records, summary.unfinished = [], []
     for row in await store.tasks(run_id):
@@ -425,6 +427,8 @@ async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary) -> Non
         if record is None:
             summary.unfinished.append(row.task_id)
         else:
+            if not graded and "coder" in (row.result or {}):
+                record.grade_error = None  # graded later, not failed
             summary.records.append(record)
 
 

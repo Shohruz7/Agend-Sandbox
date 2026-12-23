@@ -14,17 +14,38 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from agentsandbox.client import AsyncSandboxdClient, Limits
+from agentsandbox.models.fake import FakeModel, parse_script
 from agentsandbox.toy.suite import AgentTask
 from agentsandbox.toy.workspace import WORKSPACE_ENV
 from agentsandbox.workflow.ops import DockerOps
 
 CACHE = Path(__file__).resolve().parents[4] / ".cache" / "swebench"
+DATASET_FILE = CACHE / "grader" / "dataset.json"  # the pinned revision, for the harness
 SUBSET = Path(__file__).parent / "subsets" / "verified-50.txt"
 REPO_DIR = "/testbed.orig"  # where the derived image keeps the repo (Dockerfile.swebench)
 LIMITS = Limits(cpus=2, mem_mb=4096, disk_mb=2048)
 _PATH = (
     "/opt/miniconda3/envs/testbed/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
 )
+
+
+_FAKE = {
+    "version": 1,
+    "steps": [
+        {"tool_calls": [{"name": "search", "arguments": {"pattern": "^import"}}]},
+        {
+            "tool_calls": [
+                {
+                    "name": "apply_patch",
+                    "arguments": {
+                        "patch": "--- /dev/null\n+++ b/asbx_fake.txt\n@@ -0,0 +1 @@\n+hello\n"
+                    },
+                }
+            ]
+        },
+        {"tool_calls": [{"name": "submit", "arguments": {"summary": "Added a file."}}]},
+    ],
+}
 
 
 @dataclass(frozen=True)
@@ -77,6 +98,12 @@ class SwebenchSuite:
                 if m.isfile() and (f := tar.extractfile(m)) is not None:
                     files[m.name.removeprefix("./")] = f.read()
         return AgentTask(task_id, self._row(task_id)["issue"], files)
+
+    def fake_model(self, task_id: str, role: str, attempt: int) -> FakeModel:
+        """A coder that adds one useless file: free, and never a fix."""
+        if (role, attempt) != ("coder", 1):
+            raise ValueError(f"no fake script for {role}/{attempt}: use the coder config")
+        return FakeModel(parse_script(_FAKE), label=f"{task_id} {role}")
 
     def ops(
         self,

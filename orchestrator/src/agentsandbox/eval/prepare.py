@@ -4,6 +4,7 @@ the hidden tests and the gold patch.
     fetch    dataset -> .cache/swebench/{agent,grader}/ (needs `datasets`, see `make images`)
     subset   write subsets/verified-50.txt from the seed
     images   pull and derive the images, and keep each repo's tracked files for the checks
+    gold     write the gold patches as predictions, to check the grading with
     check    does each task work in our sandbox? Writes .cache/swebench/check/<id>.json
 """
 
@@ -20,9 +21,11 @@ from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import spawn_sandboxd
+from agentsandbox.eval.grading import write_predictions
 from agentsandbox.eval.subset import UNUSABLE, sample
 from agentsandbox.eval.swebench import (
     CACHE,
+    DATASET_FILE,
     REPO_DIR,
     SUBSET,
     SwebenchSuite,
@@ -59,7 +62,9 @@ def fetch(cache: Path) -> None:
 
     for part in ("agent", "grader", "repos"):
         (cache / part).mkdir(parents=True, exist_ok=True)
-    for row in load_dataset(DATASET, split="test", revision=REVISION):
+    rows = [dict(r) for r in load_dataset(DATASET, split="test", revision=REVISION)]
+    DATASET_FILE.write_text(json.dumps(rows, default=str))
+    for row in rows:
         for part, data in zip(("agent", "grader"), split_row(row), strict=True):
             (cache / part / f"{row['instance_id']}.json").write_text(json.dumps(data))
 
@@ -81,6 +86,13 @@ def images(cache: Path, ids: Sequence[str]) -> None:
         run = ["docker", "run", "--rm", "--network", "none", tag, "bash", "-c", _TRACKED]
         with (cache / "repos" / f"{task_id}.tar").open("wb") as out:
             subprocess.run(run, stdout=out, check=True)  # noqa: S603
+
+
+def gold(cache: Path, ids: Sequence[str]) -> None:
+    """The gold patches as a run's predictions, to test the grading with."""
+    (cache / "gold").mkdir(exist_ok=True)
+    rows = ((i, json.loads((cache / "grader" / f"{i}.json").read_text())) for i in ids)
+    write_predictions(cache / "gold", ((i, r["gold_patch"]) for i, r in rows))
 
 
 def verdict(imported: str, base: TestRun, broken: TestRun, fixed: TestRun) -> dict[str, Any]:
@@ -150,7 +162,7 @@ async def check(cache: Path, ids: Sequence[str]) -> bool:
 
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="agentsandbox.eval.prepare")
-    p.add_argument("what", choices=("fetch", "subset", "images", "check"))
+    p.add_argument("what", choices=("fetch", "subset", "images", "check", "gold"))
     p.add_argument("--ids", help="comma-separated task ids; default: the subset")
     args = p.parse_args(argv)
     if args.what == "fetch":
@@ -161,7 +173,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ids = args.ids.split(",") if args.ids else subset_ids()
         if args.what == "check":
             return 0 if asyncio.run(check(CACHE, ids)) else 1
-        images(CACHE, ids)
+        (images if args.what == "images" else gold)(CACHE, ids)
     return 0
 
 

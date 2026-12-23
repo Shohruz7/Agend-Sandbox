@@ -60,8 +60,9 @@ INFRA_ERRORS: tuple[type[BaseException], ...] = (
     SnapshotRaced,
 )
 
-# (patch, the error the grade step's previous execution failed with, if any) -> grade JSON
-Grader = Callable[[str, str | None], Awaitable[dict[str, Any]]]
+# (patch, the error the grade step's previous execution failed with, if any) -> grade JSON, or
+# None if the run is graded later
+Grader = Callable[[str, str | None], Awaitable[dict[str, Any] | None]]
 
 
 class AgentWorkspaceError(Exception):
