@@ -160,7 +160,8 @@ def test_hidden_tests_and_gold_never_reach_the_agent(
     summary = asyncio.run(go())
     assert summary.records[0].coder.outcome == "submitted"
     assert listing and not any(
-        "hidden" in p or p.endswith(("gold.diff", "meta.toml", "fake_script.json", "issue.md"))
+        "hidden" in p
+        or p.endswith(("gold.diff", "meta.toml", "fake_script.json", "fake_roles.json", "issue.md"))
         for p in listing
     ), listing
     # Everything the model was sent, except its own replies.

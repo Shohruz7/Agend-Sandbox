@@ -8,6 +8,7 @@ active time (ADR 0007).
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -15,6 +16,7 @@ from typing import Any
 
 from agentsandbox.trace import TraceWriter
 from agentsandbox.workflow.ops import INFRA_ERRORS, SandboxOps, Workspace
+from agentsandbox.workflow.serde import canonical
 from agentsandbox.workflow.sqlite import AsyncStore
 from agentsandbox.workflow.store import Lease, StepKey, StepRecord
 
@@ -160,7 +162,10 @@ class StepRunner:
                 cached=bool(output.get("cached")),
             )
             await self.crash(f"after_completed:{key.stage}")
-            return output
+            # As a resume will read it back (sorted keys, no tuples): a prompt built from it
+            # must hash the same either way, or a cached model call is paid for twice.
+            replayed: dict[str, Any] = json.loads(canonical(output))
+            return replayed
 
     # --- active time ---
 
@@ -238,6 +243,11 @@ class StepRunner:
         if self.ws is not None and self.ws.id == sandbox_id:
             self.ws = None
         await self.store.set_sandbox(self.lease, None)
+
+    async def restart_from(self, snapshot: str | None) -> None:
+        """The next sandbox starts from `snapshot`; the current one, if any, goes."""
+        await self.drop_sandbox()
+        self.last_snapshot = snapshot
 
     async def drop_sandbox(self) -> None:
         if self.ws is not None:

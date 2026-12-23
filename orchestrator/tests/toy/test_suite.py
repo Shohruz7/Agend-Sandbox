@@ -29,7 +29,12 @@ def test_agent_view_holds_only_the_issue_and_the_repo(task_id: str) -> None:
     assert task.issue.strip() and task.files
     for path in task.files:
         assert not path.startswith(("hidden_tests", "/")) and ".." not in path
-        assert Path(path).name not in {"gold.diff", "meta.toml", "fake_script.json"}
+        assert Path(path).name not in {
+            "gold.diff",
+            "meta.toml",
+            "fake_script.json",
+            "fake_roles.json",
+        }
     grader = SUITE.grader_task(task_id)
     assert task.files == grader.repo_files
     for hidden in grader.hidden_files.values():
@@ -81,6 +86,18 @@ def test_fake_script_is_valid_and_not_the_gold_patch(task_id: str) -> None:
         c.arguments["patch"] for st in steps for c in st.tool_calls if c.name == "apply_patch"
     ]
     assert all(p != gold for p in patches)
+
+
+@pytest.mark.parametrize("task_id", IDS)
+def test_fake_roles_cover_the_first_attempt_of_every_role(task_id: str) -> None:
+    for role in ("planner", "tester", "reviewer"):
+        SUITE.fake_model(task_id, role, 1)
+    # Written from the issue; a shared name would also trip the e2e leak scan.
+    names = {t.split("::")[1] for t in SUITE.grader_task(task_id).fail_to_pass}
+    roles = (SUITE.root / task_id / "fake_roles.json").read_text()
+    assert not any(n in roles for n in names)
+    with pytest.raises(ToyTaskError, match="no script for reviewer/9"):
+        SUITE.fake_model(task_id, "reviewer", 9)
 
 
 def test_unknown_task_and_bad_meta_are_errors(tmp_path: Path) -> None:

@@ -1,19 +1,24 @@
-"""One agent's conversation, as durable turns (ADR 0003).
+"""One agent session, a role in an attempt, as durable turns (ADR 0003).
 
 Each turn is a step: the model call (from the cache if this exact request was answered
 before), every tool call it asked for, then a snapshot and the diff hash. Completed turns
 are folded back in with `apply_turn`, so a resume rebuilds the conversation without a model
 or sandbox call. Budgets and loop detection are checked here, in code.
+
+All roles share this loop. A role that can't write takes no snapshots: a turn of it that
+runs again starts from the snapshot the session started from.
 """
 
 from __future__ import annotations
 
 import asyncio
 import copy
+from dataclasses import replace
 from typing import Any
 
-from agentsandbox.agents.coder import AFTER_SUBMIT, CANCELLED, NUDGE, attempts_json, spent_tokens
+from agentsandbox.agents.coder import AFTER_SUBMIT, CANCELLED, attempts_json, nudge, spent_tokens
 from agentsandbox.agents.prompt import Prompt
+from agentsandbox.agents.roles import Role
 from agentsandbox.agents.wrap import tool_result
 from agentsandbox.models.base import Model
 from agentsandbox.models.errors import ModelError
@@ -41,23 +46,33 @@ from agentsandbox.workflow.serde import (
 from agentsandbox.workflow.steps import StepRunner
 from agentsandbox.workflow.store import LeaseLost, StepKey
 
-ATTEMPT = 1
 UNHASHABLE = "unhashable"
+MAX_INVALID_ANSWERS = 3
 
 
 class Session:
     def __init__(
         self,
         steps: StepRunner,
+        role: Role,
+        attempt: int,
         model: Model,
         prompt: Prompt,
         budgets: bud.Budgets,
         params: Params,
     ) -> None:
         self.steps = steps
+        self.role = role
+        self.attempt = attempt
         self.model = model
         self.prompt = prompt
-        self.budgets = budgets
+        # Turns and tool calls count within the session, the rest across the task.
+        self.budgets = replace(
+            budgets,
+            turns=budgets.turns if role.turns is None else role.turns,
+            tool_calls=budgets.tool_calls if role.tool_calls is None else role.tool_calls,
+        )
+        self.specs = tool_specs(role.tools)
         self.params = params
         # Rebuilt from completed steps on a resume.
         self.messages: list[Message] = []
@@ -68,6 +83,23 @@ class Session:
         self.last_diff = ""
         self.detector = LoopDetector("")
         self.models_returned: list[str] = []
+        self.tokens_in = self.tokens_out = 0
+        self.cost_usd = 0.0
+        self.invalid_answers = 0  # calls of the role's submit tool that weren't valid
+
+    def usage_json(self) -> dict[str, Any]:
+        """Tokens and cost are what this session's completed turns cost; calls a crash
+        wasted are only in the task's totals."""
+        return {
+            "role": self.role.name,
+            "attempt": self.attempt,
+            "prompt_version": self.prompt.version,
+            "turns": self.turns,
+            "tool_calls": self.tool_calls,
+            "input_tokens": self.tokens_in,
+            "output_tokens": self.tokens_out,
+            "cost_usd": self.cost_usd,
+        }
 
     def _used(self, spend_tokens: int, spend_usd: float, run_usd: float, **kw: Any) -> bud.Used:
         return bud.Used(
@@ -88,7 +120,7 @@ class Session:
         return self.budgets.time_s - self.steps.active()
 
     async def turn(self, seq: int) -> dict[str, Any] | None:
-        specs = tool_specs()
+        specs = self.specs
         request = list(self.messages)
         h = request_hash(self.model.name, request, specs, self.params)
         # A cached response for this exact request means an earlier execution of this
@@ -101,7 +133,7 @@ class Session:
             kind = bud.before_model(self.budgets, await self._usage())
             if kind is not None:
                 return {"ended_by": "budget", "kind": bud.outcome(kind)}
-        key = StepKey("coder", ATTEMPT, seq)
+        key = StepKey(self.role.stage, self.attempt, seq)
 
         output = await self.steps.step(
             key,
@@ -114,6 +146,9 @@ class Session:
     def apply_turn(self, out: dict[str, Any]) -> dict[str, Any] | None:
         """Fold a completed turn into the conversation and counters; returns its stop."""
         self.turns += 1
+        self.tokens_in += out["tokens_in"]
+        self.tokens_out += out["tokens_out"]
+        self.cost_usd += out["cost_usd"]
         asst = out.get("assistant")
         if asst is not None:
             message = assistant_from_json(asst)
@@ -123,13 +158,14 @@ class Session:
             for m in out["results"]:
                 self.messages.append(message_from_json(m))
             if out["nudge"]:
-                self.messages.append(UserMessage(NUDGE))
+                self.messages.append(UserMessage(nudge(self.role.submit)))
                 self.nudged = True
             elif message.tool_calls:
                 self.nudged = False
             for call in message.tool_calls[: out["executed"]]:
                 self.detector.observe_call(call)
         self.tool_calls += out.get("executed", 0)
+        self.invalid_answers += out.get("invalid_answers", 0)
         if out.get("observed_turn"):
             self.detector.observe_turn(out["diff_hash"])
         self.steps.last_snapshot = out.get("snapshot_id", self.steps.last_snapshot)
@@ -144,6 +180,7 @@ class Session:
             "results": [],
             "nudge": False,
             "executed": 0,
+            "invalid_answers": 0,
             "observed_turn": False,
             "snapshot_id": self.steps.last_snapshot,
             "diff_hash": self.last_diff,
@@ -173,7 +210,8 @@ class Session:
 
         probe = copy.deepcopy(self.detector)  # this execution's view; applied on completion
         results: list[dict[str, Any]] = []
-        submitted, stop = False, None
+        submitted, answer = False, None
+        stop: dict[str, Any] | None = None
         ws: Workspace | None = None
         for call in calls:
             if submitted:
@@ -189,7 +227,7 @@ class Session:
                 t0 = self.steps.clock()
                 try:
                     async with asyncio.timeout(max(self._remaining_s(), 0.0)):
-                        result = await ws.tools.call(call)
+                        result = await ws.toolbox(self.role.tools).call(call)
                 except TimeoutError:
                     self._trace_tool(turn, call, ToolResult(CANCELLED, is_error=True), 0.0)
                     stop = {"ended_by": "budget", "kind": bud.outcome("time")}
@@ -207,11 +245,16 @@ class Session:
                     )
                 )
             )
-            submitted = submitted or result.submitted
+            if result.submitted:
+                submitted, answer = True, call.arguments
+            elif result.is_error and not submitted and self._bad_answer(call):
+                out["invalid_answers"] += 1
+                if self.invalid_answers + out["invalid_answers"] >= MAX_INVALID_ANSWERS:
+                    stop = stop or {"ended_by": "invalid", "kind": "invalid_answer"}
             if stop is not None:
                 break
         out["results"] = results
-        if out["executed"] and ws is not None:
+        if self.role.writes and out["executed"] and ws is not None:
             out["snapshot_id"] = await self.steps.snapshot(ws)
             await self.steps.crash("after_snapshot")
             try:
@@ -221,8 +264,10 @@ class Session:
                 # counts as "no change" for loop detection until the repo is readable.
                 out["diff_hash"] = UNHASHABLE
         if stop is None and submitted:
-            stop = {"ended_by": "submit"}
-        if stop is None:
+            stop = {"ended_by": "submit", "answer": answer}
+            if self.role.submit == "submit":  # the coder's summary stays in its own turn
+                del stop["answer"]
+        if stop is None and self.role.writes:
             out["observed_turn"] = True
             if probe.observe_turn(out["diff_hash"]):
                 stop = {"ended_by": "stalled", "kind": "stalled"}
@@ -257,7 +302,7 @@ class Session:
         t0 = self.steps.clock()
         try:
             async with asyncio.timeout(max(self._remaining_s(), 0.0)):
-                resp = await self.model.complete(request, tool_specs(), self.params)
+                resp = await self.model.complete(request, self.specs, self.params)
         except TimeoutError:
             # The call in flight may still be billed; its usage is unknown.
             self._trace_failed_call(turn, CANCELLED, (), 0.0, self.steps.clock() - t0)
@@ -301,11 +346,17 @@ class Session:
             )
             raise
 
+    def _bad_answer(self, call: ToolCall) -> bool:
+        """A structured answer that wasn't valid (ADR 0007). The coder's `submit` carries none."""
+        return call.name == self.role.submit != "submit"
+
     # --- traces ---
 
     def _trace_call(self, turn: int, r: Response, *, cached: bool) -> None:
         self.steps.trace.emit(
             "model_call",
+            role=self.role.name,
+            attempt=self.attempt,
             turn=turn,
             model_requested=r.model_requested,
             model_returned=r.model_returned,
@@ -336,6 +387,8 @@ class Session:
     ) -> None:
         self.steps.trace.emit(
             "model_call",
+            role=self.role.name,
+            attempt=self.attempt,
             turn=turn,
             model_requested=self.model.name,
             model_returned=None,
@@ -357,6 +410,8 @@ class Session:
     def _trace_tool(self, turn: int, call: ToolCall, result: ToolResult, latency: float) -> None:
         self.steps.trace.emit(
             "tool_call",
+            role=self.role.name,
+            attempt=self.attempt,
             turn=turn,
             call_id=call.id,
             tool=call.name,

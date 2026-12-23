@@ -59,13 +59,15 @@ def run(coro: Any) -> Any:
 
 def test_specs_list_all_seven_tools_or_the_read_only_three() -> None:
     assert [s.name for s in box(FakeClient()).specs()] == list(ALL_TOOLS)
-    assert {s.name for s in box(FakeClient(), readonly=True).specs()} == READ_ONLY_TOOLS
+    assert {s.name for s in box(FakeClient(), tools=READ_ONLY_TOOLS).specs()} == set(
+        READ_ONLY_TOOLS
+    )
 
 
-@pytest.mark.parametrize("name", sorted(set(ALL_TOOLS) - READ_ONLY_TOOLS))
+@pytest.mark.parametrize("name", sorted(set(ALL_TOOLS) - set(READ_ONLY_TOOLS)))
 def test_read_only_box_refuses_write_tools_without_touching_the_sandbox(name: str) -> None:
     client = FakeClient()
-    r = run(box(client, readonly=True).call(call(name, {"path": "x", "content": "y"})))
+    r = run(box(client, tools=READ_ONLY_TOOLS).call(call(name, {"path": "x", "content": "y"})))
     assert r.is_error and "not available" in r.content
     assert client.calls == []
 
@@ -208,4 +210,10 @@ def test_validator_on_every_schema() -> None:
 
 
 def _sample(spec: dict[str, Any]) -> Any:
+    if spec["type"] == "array":
+        return [_sample(spec["items"])]
+    if spec["type"] == "object":
+        return {k: _sample(v) for k, v in spec["properties"].items()}
+    if "enum" in spec:
+        return spec["enum"][0]
     return {"string": "x", "integer": spec.get("minimum", 1), "boolean": True}[spec["type"]]

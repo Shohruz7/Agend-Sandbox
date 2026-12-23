@@ -46,6 +46,7 @@ from agentsandbox.toy.suite import ToySuite
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import TaskOutcome
 from agentsandbox.workflow.ops import INFRA_ERRORS
+from agentsandbox.workflow.pipeline import PipelineConfig
 from agentsandbox.workflow.scheduler import Scheduler
 from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
 from agentsandbox.workflow.store import Lease, StoreError, TaskRow
@@ -64,6 +65,7 @@ class TaskRecord:
     grade: GradeResult | None
     grade_error: str | None = None
     cassette_error: str | None = None
+    pipeline: dict[str, Any] | None = None  # attempts, sessions and what was submitted
 
     @property
     def solved(self) -> bool:
@@ -76,6 +78,7 @@ class TaskRecord:
             "grade": self.grade.to_json() if self.grade else None,
             "grade_error": self.grade_error,
             "cassette_error": self.cassette_error,
+            "pipeline": self.pipeline,
         }
 
 
@@ -89,6 +92,8 @@ class RunSummary:
     trace_dir: str
     records: list[TaskRecord] = field(default_factory=list)
     unfinished: list[str] = field(default_factory=list)  # not done when the run stopped
+    config: dict[str, Any] = field(default_factory=lambda: PipelineConfig().to_json())
+    budgets: dict[str, Any] = field(default_factory=dict)
     max_usd: float | None = None
     runtime: str = "unknown"  # from sandboxd's health: runsc, or runc (not isolated)
     isolated: bool | None = None
@@ -110,6 +115,8 @@ class RunSummary:
             "model": self.model,
             "cassette": self.cassette,
             "prompt_version": self.prompt_version,
+            "config": self.config,
+            "budgets": self.budgets,
             "image": self.image,
             "runtime": self.runtime,
             "isolated": self.isolated,
@@ -127,11 +134,15 @@ class RunSummary:
         }
 
     def table(self) -> str:
-        rows = [f"{'task':22} {'outcome':16} {'solved':6} {'turns':>5} {'tokens':>9} {'cost $':>9}"]
+        rows = [
+            f"{'task':22} {'outcome':26} {'submitted as':13} {'tries':>5} {'solved':6} "
+            f"{'turns':>5} {'tokens':>9} {'cost $':>9}"
+        ]
         for r in self.records:
-            c = r.coder
+            c, p = r.coder, r.pipeline or {}
             rows.append(
-                f"{c.task_id:22} {c.outcome:16} {'yes' if r.solved else 'no':6} {c.turns:>5} "
+                f"{c.task_id:22} {c.outcome:26} {p.get('policy_case', '-'):13} "
+                f"{len(p.get('attempts', [])):>5} {'yes' if r.solved else 'no':6} {c.turns:>5} "
                 f"{c.input_tokens + c.output_tokens:>9} {c.cost_usd:>9.4f}"
             )
         rows += [f"{t:22} unfinished" for t in self.unfinished]
@@ -143,9 +154,14 @@ class RunSummary:
         return "\n".join(rows)
 
 
-def check_model_setup(model: str, cassette: CassetteMode, max_usd: float | None) -> None:
+def check_model_setup(
+    model: str, cassette: CassetteMode, max_usd: float | None, config: str = "coder"
+) -> None:
     if model not in MODELS:
         raise RunError(f"unknown model {model!r}; choose from {', '.join(MODELS)}")
+    if cassette != "off" and config != "coder":
+        # shortcut: a recording is one conversation per task, extend it when M7/M8 need more.
+        raise RunError("cassettes only hold the coder config; use --cassette off")
     if model == "fake":
         if cassette != "off":
             raise RunError("the fake model needs no cassette; use --cassette off")
@@ -180,6 +196,7 @@ async def run_tasks(
     cassette: CassetteMode = "off",
     cassette_dir: Path | None = None,
     budgets: Budgets | None = None,
+    pipeline: PipelineConfig | None = None,
     max_usd: float | None = None,
     suite: ToySuite | None = None,
     run_id: str | None = None,
@@ -196,9 +213,11 @@ async def run_tasks(
     max_worker_restarts: int = 10,
     on_scheduler: Callable[[Scheduler], None] | None = None,
 ) -> RunSummary:
-    """Start a run of the coder on `task_ids` through the durable engine (ADR 0003): each
-    task's steps go to the event store, so a crashed task is resumed from it."""
-    check_model_setup(model, cassette, max_usd)
+    """Start a run of `pipeline` (default: the coder alone) on `task_ids` through the
+    durable engine (ADR 0003): each task's steps go to the event store, so a crashed task
+    is resumed from it."""
+    pipeline = pipeline or PipelineConfig()
+    check_model_setup(model, cassette, max_usd, pipeline.name)
     budgets = budgets or Budgets()
     if max_usd is not None:
         budgets = replace(budgets, run_cost_usd=max_usd)
@@ -216,6 +235,7 @@ async def run_tasks(
         trace_dir=str(trace_dir),
         cassette_dir=str(cassette_dir) if cassette_dir else "",
         budgets=budgets,
+        pipeline=pipeline,
         max_usd=max_usd,
         lease_ttl_s=lease_ttl_s,
         heartbeat_s=heartbeat_s,
@@ -256,7 +276,7 @@ async def resume_run(
         # A recording can't be continued: a new session would start a new cassette over
         # the old one. Resuming a recording run is out of scope (docs/tasks/M5.md).
         raise RunError("a recording run can't be resumed; record it again from the start")
-    check_model_setup(spec.model, spec.cassette, spec.max_usd)
+    check_model_setup(spec.model, spec.cassette, spec.max_usd, spec.pipeline.name)
     how = Execution(workers, concurrency, sandboxd)
     return await _execute(client, store, store_path, run_id, spec, how, suite, None)
 
@@ -279,6 +299,8 @@ async def _execute(
         prompt_version=load_prompt("coder").version,
         image=spec.image,
         trace_dir=str(trace_dir),
+        config=spec.pipeline.to_json(),
+        budgets=spec.budgets.to_json(),
         max_usd=spec.max_usd,
         workers=how.workers,
     )
@@ -391,6 +413,7 @@ def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord
         grade_result,
         grade_error=None if grade_result is not None else "grading failed",
         cassette_error=result.get("cassette_error") or result.get("extra_error"),
+        pipeline=result.get("pipeline"),
     )
 
 
@@ -435,12 +458,13 @@ def _sh(*cmd: str) -> str:
 
 
 def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | None = None) -> Path:
-    """Write `toy-coder-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
+    """Write `toy-<config>-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
     the recording run). Never overwrites: a second run the same day gets a suffix."""
     prices = prices or PriceTable.load()
     sha = _sh("git", "rev-parse", "HEAD")
     day = time.strftime("%Y%m%d", time.gmtime())
-    stem = f"toy-coder-{summary.model}-{day}-{sha[:7] or 'nogit'}"
+    kind = f"toy-{summary.config['name']}"
+    stem = f"{kind}-{summary.model}-{day}-{sha[:7] or 'nogit'}"
     path = out_dir / f"{stem}.json"
     n = 1
     while path.exists():
@@ -448,7 +472,7 @@ def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | No
         path = out_dir / f"{stem}-{n}.json"
     entry = prices.as_dict().get("models", {}).get(summary.model, {})
     doc = {
-        "kind": "toy-coder",
+        "kind": kind,
         "environment": {
             "git_commit": sha,
             "git_dirty": bool(_sh("git", "status", "--porcelain", "--untracked-files=no")),

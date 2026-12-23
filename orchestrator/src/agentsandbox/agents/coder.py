@@ -19,6 +19,15 @@ NUDGE = (
     "You replied without calling a tool. Continue working with the tools, or call submit "
     "if your fix is complete."
 )
+
+
+def nudge(submit: str) -> str:
+    """The reminder for a reply without a tool call. Cassettes hold the coder's wording."""
+    if submit == "submit":
+        return NUDGE
+    return f"You replied without calling a tool. Continue with the tools, or call {submit}."
+
+
 AFTER_SUBMIT = "not run: submit was already called in this turn"
 CANCELLED = "cancelled: the task's time budget ran out"
 

@@ -17,7 +17,6 @@ from agentsandbox.client import AsyncSandboxdClient, RetryPolicy
 from agentsandbox.eval.toy import deaths_during_tests, grade
 from agentsandbox.models.base import Model
 from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
-from agentsandbox.models.fake import FakeModel
 from agentsandbox.models.openai_compat import (
     DEEPSEEK_FLASH,
     DEEPSEEK_V4_PRO,
@@ -30,6 +29,7 @@ from agentsandbox.trace import TracedClient, TraceWriter
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import EngineConfig, TaskEngine
 from agentsandbox.workflow.ops import DockerOps
+from agentsandbox.workflow.pipeline import PipelineConfig
 from agentsandbox.workflow.sqlite import AsyncStore
 from agentsandbox.workflow.store import Lease
 from agentsandbox.workflow.worker import Job, JobFactory
@@ -52,6 +52,7 @@ class RunSpec:
     trace_dir: str
     cassette_dir: str = ""
     budgets: Budgets = field(default_factory=Budgets)
+    pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     max_usd: float | None = None
     lease_ttl_s: float = 30.0
     heartbeat_s: float = 10.0
@@ -61,7 +62,12 @@ class RunSpec:
     sandbox_ttl_s: int | None = None
 
     def engine_config(self) -> EngineConfig:
-        return EngineConfig(budgets=self.budgets, image=self.image, lease_ttl_s=self.lease_ttl_s)
+        return EngineConfig(
+            budgets=self.budgets,
+            pipeline=self.pipeline,
+            image=self.image,
+            lease_ttl_s=self.lease_ttl_s,
+        )
 
     def to_json(self) -> dict[str, Any]:
         d = asdict(self)
@@ -72,19 +78,18 @@ class RunSpec:
     def from_json(cls, d: Mapping[str, Any]) -> RunSpec:
         fields = dict(d)
         fields["budgets"] = Budgets(**fields["budgets"])
+        fields["pipeline"] = PipelineConfig(**fields["pipeline"])
         return cls(**fields)
 
 
 def make_model(
-    suite: ToySuite,
     task_id: str,
     model: str,
     cassette: CassetteMode,
     cassette_dir: Path,
     prices: PriceTable,
 ) -> tuple[Model, Cassette | None]:
-    if model == "fake":
-        return FakeModel.from_file(suite.fake_script(task_id)), None
+    """A task's real model (all roles share it), recorded or replayed if asked."""
     config = REAL_MODELS[model]
     path = cassette_dir / f"{task_id}.json"
     if cassette == "record":
@@ -122,9 +127,15 @@ def job_factory(
     async def factory(lease: Lease) -> Job:
         task_id = lease.task_id
         task = suite.agent_task(task_id)
-        llm, tape = make_model(suite, task_id, spec.model, spec.cassette, cassette_dir, prices)
-        if hooks.wrap_model is not None:
-            llm = hooks.wrap_model(llm)
+        real: Model | None = None
+        tape: Cassette | None = None
+        if spec.model != "fake":
+            real, tape = make_model(task_id, spec.model, spec.cassette, cassette_dir, prices)
+
+        def model_for(role: str, attempt: int) -> Model:
+            llm = real or suite.fake_model(task_id, role, attempt)
+            return hooks.wrap_model(llm) if hooks.wrap_model is not None else llm
+
         session = f"{lease.worker}@{lease.epoch}"
         trace = TraceWriter(
             trace_dir / f"{task_id}.jsonl", run_id, task_id, append=True, session=session
@@ -185,7 +196,7 @@ def job_factory(
             store,
             lease,
             ops,
-            llm,
+            model_for,
             grader,
             trace,
             config=engine_config,

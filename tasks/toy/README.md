@@ -14,6 +14,8 @@ tasks/toy/<task-id>/
   meta.toml         id, bug kind, test command, timeout, fail_to_pass and pass_to_pass ids
   fake_script.json  the fake model's scripted solution, for plumbing tests (make e2e);
                     written independently of gold.diff, never copied into a sandbox
+  fake_roles.json   the same for the planner, tester, reviewer and later coder attempts,
+                    keyed `<role>/<attempt>`; its tests come from the issue text only
 ```
 
 A task is solved when every `fail_to_pass` and every `pass_to_pass` test passes after

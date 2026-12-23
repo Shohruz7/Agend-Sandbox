@@ -1,0 +1,109 @@
+{
+ "planner/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_plan",
+      "arguments": {
+       "suspected_files": [
+        "textfmt"
+       ],
+       "root_cause": "widths are counted in bytes",
+       "steps": [
+        "Fix it at the source."
+       ],
+       "test_strategy": "The issue's examples and the values next to them."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "tester/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "write_file",
+      "arguments": {
+       "path": "tests/test_issue_new.py",
+       "content": "from textfmt import pad, wrap\n\n\ndef test_from_issue_accents_count_as_one_character():\n    assert wrap(\"caf\\u00e9 cr\\u00e8me\", 10) == [\"caf\\u00e9 cr\\u00e8me\"]\n    assert pad(\"n\\u00e9\", 4) == \"n\\u00e9  \"\n"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "run",
+      "arguments": {
+       "command": "python -m pytest -q tests/test_issue_new.py"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_tests",
+      "arguments": {
+       "summary": "The issue's examples."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "reviewer/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_review",
+      "arguments": {
+       "verdict": "approve",
+       "reasons": []
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

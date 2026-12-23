@@ -2,7 +2,8 @@
 
 Each schema is what the model sees and what arguments are checked against, so the two
 can't drift apart. Supported: object with properties, required, additionalProperties:
-false; property types string, integer, boolean, with minimum/maximum and minLength.
+false; types string (minLength, enum), integer (minimum/maximum), boolean, array (minItems/
+maxItems, items) and nested objects.
 """
 
 from __future__ import annotations
@@ -96,34 +97,135 @@ SCHEMAS: Mapping[str, tuple[str, dict[str, Any]]] = {
             "additionalProperties": False,
         },
     ),
+    # How the planner, tester and reviewer hand in their result (ADR 0006).
+    "submit_plan": (
+        "Finish: hand in the plan. Call once, at the end.",
+        {
+            "type": "object",
+            "properties": {
+                "suspected_files": {
+                    "type": "array",
+                    "maxItems": 20,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "Files that probably need to change, most likely first.",
+                },
+                "root_cause": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "What you think causes the problem, and where.",
+                },
+                "steps": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "items": {"type": "string", "minLength": 1},
+                    "description": "The change, as short steps in order.",
+                },
+                "test_strategy": {
+                    "type": "string",
+                    "minLength": 1,
+                    "description": "Which behaviour tests should check, edge cases included.",
+                },
+            },
+            "required": ["suspected_files", "root_cause", "steps", "test_strategy"],
+            "additionalProperties": False,
+        },
+    ),
+    "submit_tests": (
+        "Finish: the new test files you wrote in /workspace are handed in. Call once, at the end.",
+        {
+            "type": "object",
+            "properties": {
+                "summary": {"type": "string", "description": "What the new tests check."}
+            },
+            "required": [],
+            "additionalProperties": False,
+        },
+    ),
+    "submit_review": (
+        "Finish: hand in the verdict. Call once, at the end.",
+        {
+            "type": "object",
+            "properties": {
+                "verdict": {"type": "string", "enum": ["approve", "request_changes"]},
+                "reasons": {
+                    "type": "array",
+                    "maxItems": 10,
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "file": {"type": "string", "minLength": 1, "description": _PATH},
+                            "line": {"type": "integer", "minimum": 1},
+                            "reason": {"type": "string", "minLength": 1},
+                        },
+                        "required": ["file", "reason"],
+                        "additionalProperties": False,
+                    },
+                    "description": "What must change and why. Required for request_changes.",
+                },
+            },
+            "required": ["verdict", "reasons"],
+            "additionalProperties": False,
+        },
+    ),
 }
 
-_TYPES: Mapping[str, tuple[type, ...]] = {"string": (str,), "integer": (int,), "boolean": (bool,)}
+_TYPES: Mapping[str, tuple[type, ...]] = {
+    "string": (str,),
+    "integer": (int,),
+    "boolean": (bool,),
+    "array": (list,),
+    "object": (dict,),
+}
 
 
 def validate(args: Mapping[str, Any], schema: Mapping[str, Any]) -> str | None:
     """None if `args` match `schema`, else a message for the model."""
+    return _object(args, schema, "")
+
+
+def _object(args: Mapping[str, Any], schema: Mapping[str, Any], where: str) -> str | None:
     props: Mapping[str, Any] = schema.get("properties", {})
+    at = f"{where}: " if where else ""
     missing = [k for k in schema.get("required", []) if k not in args]
     if missing:
-        return f"missing required argument(s): {', '.join(missing)}"
+        return f"{at}missing required argument(s): {', '.join(missing)}"
     if schema.get("additionalProperties") is False:
         extra = sorted(set(args) - set(props))
         if extra:
-            return f"unknown argument(s): {', '.join(extra)}; allowed: {', '.join(props)}"
+            return f"{at}unknown argument(s): {', '.join(extra)}; allowed: {', '.join(props)}"
     for key, value in args.items():
-        spec = props.get(key)
-        if spec is None:
-            continue
-        kind = spec["type"]
-        ok = isinstance(value, _TYPES[kind]) and not (kind == "integer" and isinstance(value, bool))
-        if not ok:
-            return f"argument {key!r} must be {'an' if kind == 'integer' else 'a'} {kind}"
-        if kind == "integer":
-            if "minimum" in spec and value < spec["minimum"]:
-                return f"argument {key!r} must be at least {spec['minimum']}"
-            if "maximum" in spec and value > spec["maximum"]:
-                return f"argument {key!r} must be at most {spec['maximum']}"
-        if kind == "string" and len(value) < spec.get("minLength", 0):
-            return f"argument {key!r} must not be empty"
+        if key in props:
+            problem = _value(value, props[key], f"{where}.{key}" if where else key)
+            if problem:
+                return problem
     return None
+
+
+def _value(value: Any, spec: Mapping[str, Any], name: str) -> str | None:
+    kind = spec["type"]
+    match = isinstance(value, _TYPES[kind]) and not (kind == "integer" and isinstance(value, bool))
+    if not match:
+        return f"argument {name!r} must be {'an' if kind[0] in 'aio' else 'a'} {kind}"
+    problem = None
+    if kind == "integer":
+        if value < spec.get("minimum", value):
+            problem = f"must be at least {spec['minimum']}"
+        elif value > spec.get("maximum", value):
+            problem = f"must be at most {spec['maximum']}"
+    elif kind == "string":
+        if len(value) < spec.get("minLength", 0):
+            problem = "must not be empty"
+        elif "enum" in spec and value not in spec["enum"]:
+            problem = f"must be one of: {', '.join(spec['enum'])}"
+    elif kind == "array":
+        if len(value) < spec.get("minItems", 0):
+            problem = f"must have at least {spec['minItems']} item(s)"
+        elif len(value) > spec.get("maxItems", len(value)):
+            problem = f"must have at most {spec['maxItems']} items"
+        else:
+            checks = (_value(x, spec["items"], f"{name}[{i}]") for i, x in enumerate(value))
+            return next((p for p in checks if p), None)
+    elif kind == "object":
+        return _object(value, spec, name)
+    return f"argument {name!r} {problem}" if problem else None

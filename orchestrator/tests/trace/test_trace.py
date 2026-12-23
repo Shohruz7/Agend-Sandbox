@@ -18,6 +18,8 @@ KEY = "sk-REDACT-TEST-0123456789abcdef"
 
 def tool_call_fields(**over: Any) -> dict[str, Any]:
     return {
+        "role": "coder",
+        "attempt": 1,
         "turn": 1,
         "call_id": "c1",
         "tool": "run",

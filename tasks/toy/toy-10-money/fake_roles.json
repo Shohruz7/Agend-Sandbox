@@ -1,0 +1,109 @@
+{
+ "planner/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_plan",
+      "arguments": {
+       "suspected_files": [
+        "money"
+       ],
+       "root_cause": "binary floats round before the halves do",
+       "steps": [
+        "Fix it at the source."
+       ],
+       "test_strategy": "The issue's examples and the values next to them."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "tester/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "write_file",
+      "arguments": {
+       "path": "tests/test_issue_new.py",
+       "content": "from money import round_cents\n\n\ndef test_from_issue_halves_round_away_from_zero():\n    assert round_cents(2.675) == 2.68\n    assert round_cents(0.125) == 0.13\n    assert round_cents(-1.005) == -1.01\n"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "run",
+      "arguments": {
+       "command": "python -m pytest -q tests/test_issue_new.py"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_tests",
+      "arguments": {
+       "summary": "The issue's examples."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "reviewer/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_review",
+      "arguments": {
+       "verdict": "approve",
+       "reasons": []
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

@@ -427,5 +427,5 @@ def test_a_v1_store_is_refused(tmp_path: Path) -> None:
     conn.execute("UPDATE schema_version SET version=1")
     conn.commit()
     conn.close()
-    with pytest.raises(SchemaMismatch, match="expects 2"):
+    with pytest.raises(SchemaMismatch, match="expects 3"):
         SQLiteStore(p)

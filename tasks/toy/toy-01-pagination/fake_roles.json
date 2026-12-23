@@ -1,0 +1,215 @@
+{
+ "planner/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_plan",
+      "arguments": {
+       "suspected_files": [
+        "pager/__init__.py"
+       ],
+       "root_cause": "page_count floors instead of rounding up",
+       "steps": [
+        "Fix it at the source."
+       ],
+       "test_strategy": "The issue's examples and the values next to them."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "tester/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "write_file",
+      "arguments": {
+       "path": "tests/test_issue_new.py",
+       "content": "from pager import page_count, paginate\n\n\ndef test_from_issue_a_partial_last_page_is_reachable():\n    items = list(range(25))\n    assert paginate(items, 2, per_page=10).has_next\n    assert not paginate(items, 3, per_page=10).has_next\n\n\ndef test_from_issue_one_item_needs_a_page():\n    assert page_count(1, 10) == 1\n"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "run",
+      "arguments": {
+       "command": "python -m pytest -q tests/test_issue_new.py"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_tests",
+      "arguments": {
+       "summary": "The issue's examples."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "reviewer/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_review",
+      "arguments": {
+       "verdict": "request_changes",
+       "reasons": [
+        {
+         "file": "pager/__init__.py",
+         "line": 34,
+         "reason": "Nothing in the repo covers a partial last page; add a regression test."
+        }
+       ]
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "coder/2": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "write_file",
+      "arguments": {
+       "path": "tests/test_regression.py",
+       "content": "from pager import page_count, paginate\n\n\ndef test_from_issue_a_partial_last_page_is_reachable():\n    items = list(range(25))\n    assert paginate(items, 2, per_page=10).has_next\n    assert not paginate(items, 3, per_page=10).has_next\n\n\ndef test_from_issue_one_item_needs_a_page():\n    assert page_count(1, 10) == 1\n"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit",
+      "arguments": {
+       "summary": "Added a regression test."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "tester/2": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "write_file",
+      "arguments": {
+       "path": "tests/test_issue_new.py",
+       "content": "from pager import page_count, paginate\n\n\ndef test_from_issue_a_partial_last_page_is_reachable():\n    items = list(range(25))\n    assert paginate(items, 2, per_page=10).has_next\n    assert not paginate(items, 3, per_page=10).has_next\n\n\ndef test_from_issue_one_item_needs_a_page():\n    assert page_count(1, 10) == 1\n"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "run",
+      "arguments": {
+       "command": "python -m pytest -q tests/test_issue_new.py"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_tests",
+      "arguments": {
+       "summary": "The issue's examples."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "reviewer/2": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_review",
+      "arguments": {
+       "verdict": "approve",
+       "reasons": []
+      }
+     }
+    ]
+   }
+  ]
+ }
+}
