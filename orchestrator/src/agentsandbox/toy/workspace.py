@@ -75,17 +75,23 @@ async def setup_repo(
 
 
 # Without `.git`: upstream history is not for the agent. `-f` commits ignored build products
-# (compiled extensions) too, so they never look like the agent's changes.
+# (compiled extensions) too, so they never look like the agent's changes. Those also get
+# `skip-worktree`: rebuilt ones stay out of the patch, which `git add -A` reads.
 _COPY = (
-    "set -e; tar -cf - -C \"$2\" --exclude=./.git --exclude=__pycache__ --exclude='*.pyc' . "
-    "| tar -xf - -C .; git init -q; printf '%s' \"$1\" > .git/info/exclude; git add -A -f; "
-    "git commit -qm base; git rev-parse HEAD"
+    "set -e; { tar -cf - -C \"$2\" --exclude=.git --exclude=__pycache__ --exclude='*.pyc' . "
+    "|| : > /tmp/copy-failed; } | tar -xf - -C .; test ! -e /tmp/copy-failed; "
+    "git init -q; printf '%s' \"$1\" > .git/info/exclude; git add -A -f; git commit -qm base; "
+    'git ls-files -z | sort -z > /tmp/all; sort -z "$3" | comm -z -23 /tmp/all - '
+    "| git update-index -z --skip-worktree --stdin; git rev-parse HEAD"
 )
 
 
-async def copy_repo(client: AsyncSandboxdClient, sandbox_id: str, repo_dir: str) -> str:
-    """Copy the image's repo into /workspace and commit it; returns the base commit sha."""
-    cmd = ["sh", "-c", _COPY, "sh", _EXCLUDE, repo_dir]
+async def copy_repo(
+    client: AsyncSandboxdClient, sandbox_id: str, repo_dir: str, tracked: str
+) -> str:
+    """Copy the image's repo into /workspace and commit it; returns the base commit sha.
+    `tracked`: the image's NUL-separated list of the files upstream tracks."""
+    cmd = ["sh", "-c", _COPY, "sh", _EXCLUDE, repo_dir, tracked]
     r = await client.exec(sandbox_id, cmd, env=WORKSPACE_ENV, timeout_s=300)
     if not r.ok:
         raise WorkspaceError(f"copying the repo failed (exit {r.exit_code}): {r.stderr[:500]}")

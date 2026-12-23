@@ -79,13 +79,14 @@ SUMMARY = {
 def test_every_task_counts_and_model_text_is_escaped() -> None:
     evil = record("<script>alert(1)</script>")
     summary = {**SUMMARY, "records": [evil]}
-    res = results(summary, {"t": graded("resolved")})
+    res = results(summary, {"t": graded("resolved")}, {"t": "diff --git a/x.pyx b/x.pyx\n"})
     assert (res["resolved"], res["task_count"]) == (1, 2)
+    assert res["touches_compiled"] == 1 and res["no_baseline"] == 0
     assert res["classes"] == {"resolved": 1, "internal_error": 1}
     page = html(summary, res)
     assert "<script>" not in page and "&lt;script&gt;" in page and "r<1>" not in page
     assert "contamination" in page
-    none = results(summary, {"t": graded("empty")})
+    none = results(summary, {"t": graded("empty")}, {"t": ""})
     assert none["cost_per_resolved_usd"] is None and "none resolved" in html(summary, none)
 
 
@@ -130,3 +131,74 @@ def test_the_command_refuses_unsafe_starts(capsys: pytest.CaptureFixture[str]) -
     assert "--max-usd" in capsys.readouterr().err
     assert cli.main(["run", "--confirm", *where]) == 2
     assert cli.main(["run", "--resume", "r", "--max-usd", "9", *where]) == 2
+
+
+class Health:
+    def __init__(self, runtime: str) -> None:
+        self.runtime, self.isolated = runtime, runtime == "runsc"
+
+
+@pytest.fixture
+def started(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    """What `run_tasks` was asked to run, with sandboxd and Docker faked."""
+    calls: list[list[str]] = []
+
+    async def run_tasks(_client: object, ids: list[str], **_: object) -> None:
+        calls.append(ids)
+
+    async def health(_self: object) -> Health:
+        return Health("runsc")
+
+    monkeypatch.setattr(cli, "run_tasks", run_tasks)
+    monkeypatch.setattr(cli.AsyncSandboxdClient, "health", health)
+    monkeypatch.setattr(cli, "_images", lambda ids: dict.fromkeys(ids, "sha"))
+    monkeypatch.setattr(cli.SwebenchSuite, "repo", lambda _s, _i: None)
+    return calls
+
+
+def start(d: Path, *extra: str) -> None:
+    args = cli.parse_args(["run", "--sandboxd", "unix:///x", "--run-dir", str(d), *extra])
+    asyncio.run(cli._run(args, "/x"))
+
+
+def test_a_paid_run_starts_only_the_pilot(tmp_path: Path, started: list[list[str]]) -> None:
+    start(tmp_path / "paid", "--model", "deepseek-flash", "--max-usd", "1")
+    start(tmp_path / "free")
+    assert [len(c) for c in started] == [5, 50]
+    assert len(cli._plan(tmp_path / "paid")["tasks"]) == 50
+
+
+def test_a_refused_start_keeps_the_other_runs_plan(
+    tmp_path: Path, started: list[list[str]]
+) -> None:
+    make_run(tmp_path, cap=1.0)
+    with pytest.raises(RunError, match="already holds a run"):
+        start(tmp_path, "--tasks", "x")
+    assert cli._plan(tmp_path)["tasks"] == ["a", "b", "c"] and started == []
+
+
+def test_runc_needs_permission_and_a_run_keeps_its_runtime(
+    tmp_path: Path, started: list[list[str]], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def health(_self: object) -> Health:
+        return Health("runc")
+
+    start(tmp_path)
+    monkeypatch.setattr(cli.AsyncSandboxdClient, "health", health)
+    with pytest.raises(RunError, match="not isolation"):
+        start(tmp_path / "x")
+    with pytest.raises(RunError, match="started under runsc"):
+        start(tmp_path, "--resume", "r", "--allow-runc")
+    assert len(started) == 1
+
+
+def test_a_missing_image_stops_the_run_before_it_starts() -> None:
+    with pytest.raises(RunError, match="make images"):
+        cli._images(["no-such-task"])
+
+
+def test_an_infinite_cap_is_no_cap(capsys: pytest.CaptureFixture[str]) -> None:
+    for cap in ("nan", "inf"):
+        args = ["run", "--model", "deepseek-flash", "--max-usd", cap, "--sandboxd", "unix:///x"]
+        assert cli.main(args) == 2
+        assert "hard cap" in capsys.readouterr().err

@@ -16,7 +16,7 @@ import pytest
 from agentsandbox.toy.workspace import _EXCLUDE, _SETUP, WORKSPACE_ENV
 from agentsandbox.workflow import ops
 from agentsandbox.workflow.checks import check_patch, verify_tests
-from agentsandbox.workflow.ops import Change, TestRun, parse_raw_diff
+from agentsandbox.workflow.ops import Change, TestRun, cut_short, parse_raw_diff
 from agentsandbox.workflow.pytests import command
 
 ENV = {**WORKSPACE_ENV, "PATH": f"{Path(sys.executable).parent}:/usr/bin:/bin", "HOME": "/tmp"}  # noqa: S108
@@ -68,7 +68,7 @@ class LocalWorkspace:
             r = sh(self.d, *command(targets), timeout=TIMEOUT_S)
         except subprocess.TimeoutExpired as e:
             return TestRun((e.stdout or b"").decode(), "timeout")
-        return TestRun(r.stdout, None if r.returncode in range(6) else str(r.returncode))
+        return TestRun(r.stdout, cut_short(None, r.returncode, False))
 
 
 class Boxes:
@@ -142,7 +142,12 @@ def test_a_good_patch_costs_no_reruns(tmp_path: Path) -> None:
     check, report = judge(
         tmp_path, repo, {"m.py": F9}, {"tests/test_new.py": T + "def test_n():\n    assert f()\n"}
     )
-    assert check["existing"] == {"passed": 1, "failed": 0, "regressions": []}
+    assert check["existing"] == {
+        "passed": 1,
+        "failed": 0,
+        "regressions": [],
+        "passed_before": 1,
+    }
     assert check["error"] is None and check["flaky"] == []
     assert results(report) == {"test_n": ("pass", "fail", True)}
 
@@ -257,3 +262,10 @@ def test_a_test_that_only_imports_on_the_patched_side_discriminates(tmp_path: Pa
     patch = {"m.py": F0 + "\n\ndef g():\n    return 1\n"}
     _, report = judge(tmp_path, {"m.py": F0}, patch, new)
     assert results(report) == {"test_g": ("pass", "fail", True)}
+
+
+def test_when_a_run_is_incomplete() -> None:
+    assert [cut_short(None, c, False) for c in (0, 1, 2, 5)] == [None] * 4
+    assert all(cut_short(None, c, False) for c in (3, 4, 137, None))
+    assert cut_short("oom", 137, False) == "oom"
+    assert cut_short(None, 0, True) == "output too long"

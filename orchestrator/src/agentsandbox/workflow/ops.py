@@ -97,6 +97,17 @@ class TestRun:
         return RUNNERS[self.runner].excerpt(self.output, test_id)
 
 
+def cut_short(killed: str | None, exit_code: int | None, truncated: bool) -> str | None:
+    """Why a test run's results are incomplete; None if they aren't. pytest exits with 1 for
+    failures, 2 if interrupted, 5 for no tests; 3 and 4 are its own errors, and anything
+    else means the tests took it down."""
+    if killed:
+        return killed
+    if exit_code not in (0, 1, 2, 5):
+        return f"exit code {exit_code}"
+    return "output too long" if truncated else None
+
+
 class Workspace(Protocol):
     @property
     def id(self) -> str: ...
@@ -264,9 +275,7 @@ class DockerWorkspace:
         )
         if r.killed == "oom" and earlier_deaths < TRUST_OOM_AFTER:
             await alive_or_raise(self.client, self.sandbox_id, earlier_deaths)
-        # pytest itself exits with 0-5; anything else means the tests took it down.
-        crashed = None if r.exit_code in range(6) else f"exit code {r.exit_code}"
-        return TestRun(r.stdout, r.killed or crashed, self.runner)
+        return TestRun(r.stdout, cut_short(r.killed, r.exit_code, r.truncated), self.runner)
 
     async def _attribute(self, error: str) -> None:
         """Raise the right error for a failed git command: infrastructure if the sandbox
@@ -290,15 +299,18 @@ class DockerOps:
         env: Mapping[str, str] = WORKSPACE_ENV,
         runner: str = "toy",
         repo_dir: str | None = None,
+        tracked: str = "",
     ) -> None:
         """`repo_dir`: where the image keeps the repo, copied into the workspace at setup.
-        Without it, setup writes the task's files."""
+        `tracked`: the image's list of the files upstream tracks. Without them, setup
+        writes the task's files."""
         self.client = client
         self.image = image
         self.limits = limits
         self.env = env
         self.runner = runner
         self.repo_dir = repo_dir
+        self.tracked = tracked
         self.labels = dict(labels or {})
         self.ttl_s = ttl_s
         self._beats: dict[str, asyncio.Task[None]] = {}
@@ -327,7 +339,7 @@ class DockerOps:
 
     async def setup(self, ws: Workspace, files: Mapping[str, bytes]) -> str:
         if self.repo_dir is not None:
-            return await copy_repo(self.client, ws.id, self.repo_dir)
+            return await copy_repo(self.client, ws.id, self.repo_dir, self.tracked)
         return await setup_repo(self.client, ws.id, files)
 
     async def destroy(self, sandbox_id: str) -> None:

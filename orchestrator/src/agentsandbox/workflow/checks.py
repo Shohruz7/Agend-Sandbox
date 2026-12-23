@@ -14,6 +14,7 @@ toy grader does. Both steps return plain JSON, which becomes the step's output.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from pathlib import PurePosixPath
 from typing import Any
 
 from agentsandbox.workflow.ops import AgentWorkspaceError, Change, TestRun, Workspace
@@ -173,7 +174,11 @@ async def _check_patch(
         "snapshot_id": snapshot,
         "diff_hash": diff_hash,
         "changed": changed,
-        "existing": {**_counts(after), "regressions": regressions},
+        "existing": {
+            **_counts(after),
+            "regressions": regressions,
+            "passed_before": sum(s == "PASSED" for s in before.values()),
+        },
         "coder_tests": {**_counts(own), "failing": own_failed},
         "flaky": sorted(flaky),
         "restored": restored,
@@ -234,7 +239,7 @@ async def _collect(
 async def _new_test(ws: Workspace, c: Change) -> str | None:
     if c.status != "A" or not c.regular or not is_test_file(c.path) or "\ufffd" in c.path:
         return None
-    if c.path.endswith("tests.py"):  # ADR 0006 allows only `test_*.py` and `*_test.py`
+    if PurePosixPath(c.path).name == "tests.py":  # ADR 0006 allows only `test_*.py` and `*_test.py`
         return None
     try:
         data = await ws.read_file(c.path)

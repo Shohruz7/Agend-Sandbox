@@ -26,7 +26,7 @@ _APPLY_FAILED = ">>>>> Patch Apply Failed"
 
 @dataclass(frozen=True)
 class Grade:
-    """`status`: resolved, unresolved, empty, apply_failed, or error (the harness couldn't
+    """`status`: resolved, unresolved, empty, apply_failed, timeout, or error (the harness couldn't
     grade it). Everything but `resolved` counts as a failure."""
 
     status: str
@@ -39,13 +39,14 @@ Harness = Callable[[Path, Sequence[str], str, Path], None]
 
 
 def write_predictions(out: Path, patches: Iterable[tuple[str, str]]) -> Path:
-    path = out / PREDICTIONS
-    path.write_text(
+    path, tmp = out / PREDICTIONS, out / f"{PREDICTIONS}.tmp"
+    tmp.write_text(
         "".join(
             json.dumps({"instance_id": i, "model_name_or_path": NAME, "model_patch": p}) + "\n"
             for i, p in patches
         )
     )
+    tmp.replace(path)
     return path
 
 
@@ -76,7 +77,13 @@ def _grade(work: Path, run_id: str, task_id: str, report: Any, reason: str | Non
     log = logs / "run_instance.log"
     if log.is_file() and _APPLY_FAILED in log.read_text(errors="replace"):
         return Grade("apply_failed")
+    if reason == "tests_timed_out":  # the harness reports nothing then; mostly the patch
+        return Grade("timeout", reason)
     return Grade("error", reason or "the harness reported no result")
+
+
+def _tuple(v: Any) -> Any:
+    return tuple(v) if isinstance(v, list) else v
 
 
 def grade(
@@ -85,8 +92,9 @@ def grade(
     """Every id gets a grade. A harness failure is tried once more. Started again after a
     crash, the harness skips what it has already graded; a finished grading is reused."""
     done = run_dir / GRADES
-    if done.is_file():
-        return {i: Grade(**g) for i, g in json.loads(done.read_text()).items()}
+    saved = json.loads(done.read_text()) if done.is_file() else {}
+    if set(ids) <= set(saved):  # not after `--confirm` has added tasks
+        return {i: Grade(**{k: _tuple(v) for k, v in saved[i].items()}) for i in ids}
     run_dir = run_dir.resolve()
     predictions = run_dir / PREDICTIONS
     harness(predictions, ids, run_id, run_dir)

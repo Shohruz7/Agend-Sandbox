@@ -22,7 +22,7 @@ from typing import Any
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import spawn_sandboxd
 from agentsandbox.eval.grading import write_predictions
-from agentsandbox.eval.subset import UNUSABLE, sample
+from agentsandbox.eval.subset import DATASET, REVISION, UNUSABLE, sample
 from agentsandbox.eval.swebench import (
     CACHE,
     DATASET_FILE,
@@ -35,14 +35,11 @@ from agentsandbox.eval.swebench import (
 from agentsandbox.workflow.ops import INFRA_ERRORS, DockerOps, TestRun
 from agentsandbox.workflow.pytests import FAILING, is_test_file, patch_paths
 
-DATASET = "SWE-bench/SWE-bench_Verified"
-REVISION = "78f471bf655a3137b2e8a75af1501690ec009ec3"
 DOCKERFILE = Path(__file__).parent / "Dockerfile.swebench"
-# Listed by git, so untracked build products stay out; `git archive` would obey the repo's
-# `export-ignore` and could leave the tests out.
+# The files git tracked, so build products stay out. The list was made before the image
+# dropped the repo's history.
 _TRACKED = (
-    f"cd {REPO_DIR} && git -c safe.directory='*' ls-files -z "
-    "| tar --null --no-recursion --ignore-failed-read -cf - -T -"
+    f"cd {REPO_DIR} && tar --null --no-recursion --ignore-failed-read -cf - -T /testbed.files"
 )
 
 
@@ -80,6 +77,9 @@ def images(cache: Path, ids: Sequence[str]) -> None:
         base = json.loads((cache / "agent" / f"{task_id}.json").read_text())["image"]
         tag = derived_image(task_id)
         subprocess.run(["docker", "pull", "-q", base], check=True)  # noqa: S603, S607
+        look = ["docker", "image", "inspect", base, "--format", "{{index .RepoDigests 0}}"]
+        digest = subprocess.run(look, check=True, capture_output=True, text=True)  # noqa: S603
+        base = digest.stdout.strip()  # what ran, not a moving tag
         with DOCKERFILE.open() as f:
             build = ["docker", "build", "-q", "--build-arg", f"BASE={base}", "-t", tag, "-"]
             subprocess.run(build, stdin=f, check=True)  # noqa: S603
@@ -95,13 +95,17 @@ def gold(cache: Path, ids: Sequence[str]) -> None:
     write_predictions(cache / "gold", ((i, r["gold_patch"]) for i, r in rows))
 
 
-def verdict(imported: str, base: TestRun, broken: TestRun, fixed: TestRun) -> dict[str, Any]:
+def verdict(
+    imported: str, base: TestRun, broken: TestRun, fixed: TestRun, history: str = ""
+) -> dict[str, Any]:
     """`base`: the hidden test files as they were; `broken`: with the hidden tests; `fixed`:
     and the gold patch."""
     before, after = broken.statuses, fixed.statuses
     gained = [t for t, s in after.items() if s == "PASSED" and before.get(t) != "PASSED"]
     lost = [t for t, s in before.items() if s == "PASSED" and after.get(t) != "PASSED"]
     problems = []
+    if history:
+        problems.append(f"the image still holds git history: {history[:200]}")
     if not imported.startswith("/workspace/"):
         problems.append(f"imports {imported or 'nothing'}, not the workspace copy")
     if not gained:
@@ -127,6 +131,8 @@ async def check_one(suite: SwebenchSuite, ops: DockerOps, cache: Path, task_id: 
     try:
         await ops.setup(ws, files)
         r = await ops.client.exec(ws.id, ["python", "-c", where], env=ops.env, timeout_s=120)
+        find = ["find", REPO_DIR, "-name", ".git"]
+        history = await ops.client.exec(ws.id, find, env=ops.env, timeout_s=120)
         base = await ws.run_tests([t for t in tests if t in files], 0)
         problem = await ws.apply_patch(hidden["test_patch"])
         broken = await ws.run_tests(tests, 0)
@@ -136,7 +142,7 @@ async def check_one(suite: SwebenchSuite, ops: DockerOps, cache: Path, task_id: 
         await ops.destroy(ws.id)
     if problem:
         return {"ok": False, "problems": [f"a patch doesn't apply: {problem}"]}
-    out = verdict(r.stdout.strip(), base, broken, fixed)
+    out = verdict(r.stdout.strip(), base, broken, fixed, history.stdout.strip())
     return out if out["ok"] else {**out, "output": fixed.output[-3000:], "import": r.stderr[-500:]}
 
 

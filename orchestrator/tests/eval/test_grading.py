@@ -76,3 +76,34 @@ def test_the_harness_gets_no_keys(tmp_path: Path, monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(grading.subprocess, "run", lambda cmd, **kw: seen.update(env=kw["env"]))
     grading.run_harness(tmp_path / "p", ["a"], "r", tmp_path)
     assert "secret" not in seen["env"].values() and "PATH" in seen["env"]
+
+
+def test_grading_again_after_more_tasks_were_added(tmp_path: Path) -> None:
+    write_predictions(tmp_path, [("good", "diff")])
+    harness = FakeHarness()
+    grade(tmp_path, ["good"], "r", harness=harness)
+    write_predictions(tmp_path, [("good", "diff"), ("blank", "")])
+    (tmp_path / "logs").rename(tmp_path / "old-logs")
+    got = grade(tmp_path, ["good", "blank"], "r", harness=harness)
+    assert {i: g.status for i, g in got.items()} == {"good": "resolved", "blank": "empty"}
+
+
+def test_killed_between_the_harness_and_its_retry(tmp_path: Path) -> None:
+    write_predictions(tmp_path, [("dead", "diff")])
+    harness = FakeHarness()
+
+    def dies_on_retry(p: Path, ids: Sequence[str], run_id: str, work: Path) -> None:
+        if run_id.endswith("-retry"):
+            raise RuntimeError("killed")
+        harness(p, ids, run_id, work)
+
+    with pytest.raises(RuntimeError):
+        grade(tmp_path, ["dead"], "r", harness=dies_on_retry)
+    assert not (tmp_path / grading.GRADES).exists()
+
+
+def test_a_test_timeout_is_not_a_grader_error(tmp_path: Path) -> None:
+    report: dict[str, object] = {k: [] for k in ("empty_patch_ids", "resolved_ids")}
+    report |= {"unresolved_ids": [], "failure_reasons": {"a": "tests_timed_out"}}
+    (tmp_path / f"{NAME}.r.json").write_text(json.dumps(report))
+    assert grading.read_report(tmp_path, "r", ["a"])["a"].status == "timeout"

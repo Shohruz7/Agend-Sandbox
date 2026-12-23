@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5 (spike) is [done](progress/M7-eval-harness/spike.md), step 2 (ADR 0009) is accepted. Current step: 3, loader, subset and workspace. Branch `task/M7-eval-harness`. M6 is merged (PRs #6 and #7).
+**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5 (spike) is [done](progress/M7-eval-harness/spike.md), step 2 (ADR 0009) is accepted. Steps 3 and 4 are built and reviewed; PR #8 is open. Branch `task/M7-eval-harness`. M6 is merged (PRs #6 and #7).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -21,7 +21,7 @@ No milestone or ADR changes.
 
 ## Next
 1. M7 step 3 is done: all 50 tasks pass our check and the official grading of their gold patches (GitHub run 51459516151). **The task list is frozen**
-2. M7 step 4 (cost guard, taxonomy, report) is built: review it with the `reviewer` subagent, then PR
+2. M7 step 4 (cost guard, taxonomy, report) is built and its review findings are fixed: re-run `swebench-check` (the images changed), then merge PR #8
 3. M7 step 5: paid 5-task pilot, only with the human's OK
 
 ## Decisions log

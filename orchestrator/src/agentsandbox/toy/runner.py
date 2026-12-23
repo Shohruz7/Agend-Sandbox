@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import platform
 import subprocess
@@ -99,6 +100,7 @@ class RunSummary:
     isolated: bool | None = None
     workers: int = 0  # worker processes; 0: in this process
     worker_restarts: int = 0
+    spent_usd: float | None = None  # the store's total, with spend no task record has
     snapshots_left: int = 0  # snapshots the end-of-run sweep could not delete
 
     @property
@@ -107,6 +109,8 @@ class RunSummary:
 
     @property
     def cost_usd(self) -> float:
+        if self.spent_usd is not None:
+            return self.spent_usd
         return sum(r.coder.cost_usd for r in self.records)
 
     def to_json(self) -> dict[str, Any]:
@@ -167,7 +171,7 @@ def check_model_setup(
             raise RunError("the fake model needs no cassette; use --cassette off")
         return
     if cassette != "replay":
-        if max_usd is None or max_usd <= 0:
+        if max_usd is None or not 0 < max_usd < math.inf:
             raise RunError("a paid run needs a hard cap: pass --max-usd")
         var = REAL_MODELS[model].api_key_env
         if not os.environ.get(var):  # presence only; the value is never read here
@@ -407,7 +411,7 @@ def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord
     if "coder" not in result:
         error = result.get("internal_error") or row.final_reason or "no result recorded"
         reason = row.final_reason or INTERNAL_ERROR
-        return TaskRecord(_internal_error(row.task_id, prompt_version, reason, error), None)
+        return TaskRecord(_internal_error(row, prompt_version, reason, error), None)
     stored = result.get("grade")
     grade_result = GradeResult.from_record(stored) if stored is not None else None
     return TaskRecord(
@@ -422,6 +426,7 @@ def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord
 async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary, *, graded: bool) -> None:
     patches = {p.task_id: p.patch for p in await store.predictions(run_id)}
     summary.records, summary.unfinished = [], []
+    summary.spent_usd = await store.run_spent(run_id)
     for row in await store.tasks(run_id):
         record = record_from_row(row, patches.get(row.task_id, ""), summary.prompt_version)
         if record is None:
@@ -436,19 +441,18 @@ def _write_summary(trace_dir: Path, summary: RunSummary) -> None:
     (trace_dir / "summary.json").write_text(json.dumps(summary.to_json(), indent=1) + "\n")
 
 
-def _internal_error(task_id: str, prompt_version: str, outcome: str, error: str) -> CoderResult:
-    """A task the orchestrator itself failed on. Its spend, if any, is unknown here: the
-    trace's model_call lines up to the failure hold what was recorded."""
+def _internal_error(row: TaskRow, prompt_version: str, outcome: str, error: str) -> CoderResult:
+    """A task the orchestrator itself failed on, with what it had spent by then."""
     return CoderResult(
-        task_id=task_id,
+        task_id=row.task_id,
         outcome=outcome,
         ended_by="error",
         patch="",
         patch_truncated=False,
         turns=0,
-        input_tokens=0,
-        output_tokens=0,
-        cost_usd=0.0,
+        input_tokens=row.spend.tokens_in,
+        output_tokens=row.spend.tokens_out,
+        cost_usd=row.spend.usd,
         wall_s=0.0,
         prompt_version=prompt_version,
         models_returned=(),

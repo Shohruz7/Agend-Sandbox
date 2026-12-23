@@ -278,6 +278,8 @@ class TaskEngine:
                     "patch_sha256": sha256(a.patch),
                     "reasons": pl.reasons(a) if self.pipeline.check else [],
                     "evidence": a.evidence,
+                    # 0: no existing test passed on the base, so none could regress.
+                    "baseline_passed": ((a.check or {}).get("existing") or {}).get("passed_before"),
                 }
                 for a in self.attempts
             ],

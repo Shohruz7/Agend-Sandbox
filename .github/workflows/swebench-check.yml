@@ -10,6 +10,10 @@ on:
     paths:
       - .github/workflows/swebench-check.yml
       - orchestrator/src/agentsandbox/eval/**
+      - orchestrator/src/agentsandbox/toy/workspace.py
+      - orchestrator/src/agentsandbox/workflow/checks.py
+      - orchestrator/src/agentsandbox/workflow/ops.py
+      - orchestrator/src/agentsandbox/workflow/pytests.py
       - orchestrator/src/agentsandbox/workflow/runners.py
       - orchestrator/tests/eval/test_swebench_e2e.py
 

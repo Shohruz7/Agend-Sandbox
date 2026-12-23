@@ -5,6 +5,8 @@ from __future__ import annotations
 import hashlib
 from collections.abc import Collection, Mapping
 
+DATASET = "SWE-bench/SWE-bench_Verified"
+REVISION = "78f471bf655a3137b2e8a75af1501690ec009ec3"
 SEED = "verified-50"
 # Failed `eval.prepare check` for a reason that isn't ours, before any model ran.
 UNUSABLE: Mapping[str, str] = {

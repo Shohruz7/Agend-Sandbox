@@ -5,11 +5,15 @@
 from __future__ import annotations
 
 import random
+import re
 from collections import Counter
 from collections.abc import Mapping, Sequence
 from html import escape
 from typing import Any
 
+from agentsandbox.workflow.pytests import patch_paths
+
+_COMPILED = re.compile(r"\.(pyx|pxd|pxi|c|cc|cpp|h|hpp|f|f90)(\.(in|tp))?$")
 CAVEAT = (
     "SWE-bench Verified has known contamination and flawed tests (ADR 0009). Compare configs on"
     " the same tasks; don't read the rate as an absolute score."
@@ -50,7 +54,11 @@ def bootstrap(solved: Sequence[bool], n: int = 10_000, seed: int = 0) -> tuple[f
     return rates[int(0.025 * n)], rates[int(0.975 * n) - 1]
 
 
-def results(summary: Mapping[str, Any], grades: Mapping[str, Mapping[str, Any]]) -> dict[str, Any]:
+def results(
+    summary: Mapping[str, Any],
+    grades: Mapping[str, Mapping[str, Any]],
+    patches: Mapping[str, str],
+) -> dict[str, Any]:
     """Every task of the run counts, unfinished ones as failures."""
     tasks = []
     for r in summary["records"]:
@@ -67,6 +75,10 @@ def results(summary: Mapping[str, Any], grades: Mapping[str, Mapping[str, Any]])
                 "tokens": c["input_tokens"] + c["output_tokens"],
                 "active_s": round(c["wall_s"], 1),
                 "grade": dict(g),
+                # The official grader rebuilds compiled code; our sandbox doesn't, so its
+                # own checks said nothing about such a patch.
+                "touches_compiled": any(map(_COMPILED.search, patch_paths(patches[c["task_id"]]))),
+                "no_baseline": any(a.get("baseline_passed") == 0 for a in p.get("attempts", ())),
             }
         )
     tasks += [
@@ -82,6 +94,8 @@ def results(summary: Mapping[str, Any], grades: Mapping[str, Mapping[str, Any]])
         "cost_usd": summary["cost_usd"],
         "cost_per_resolved_usd": summary["cost_usd"] / sum(solved) if any(solved) else None,
         "classes": dict(Counter(t["class"] for t in tasks).most_common()),
+        "touches_compiled": sum(t.get("touches_compiled", False) for t in tasks),
+        "no_baseline": sum(t.get("no_baseline", False) for t in tasks),
         "caveat": CAVEAT,
         "records": tasks,
     }
@@ -111,6 +125,8 @@ def html(summary: Mapping[str, Any], res: Mapping[str, Any]) -> str:
         ("Resolved", f"{res['resolved']} of {res['task_count']} (95% CI {low:.0%} to {high:.0%})"),
         ("Cost", f"${res['cost_usd']:.4f}"),
         ("Cost per resolved task", f"${per:.4f}" if per is not None else "none resolved"),
+        ("Patches to compiled code (not rebuilt in our checks)", res["touches_compiled"]),
+        ("Tasks where no existing test passed before the patch", res["no_baseline"]),
         ("Runtime", summary["runtime"] + ("" if summary["isolated"] else " (NOT ISOLATED)")),
     ]
     rows = [
