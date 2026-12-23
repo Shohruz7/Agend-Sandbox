@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M6 multi-agent pipeline](tasks/M6.md), branch `task/M6-multi-agent-pipeline`, done as one task and one PR. Current step: 1 of 5, the ADRs (0006; amendments to 0007 and 0003). No code yet.
+**Current task:** [M6 multi-agent pipeline](tasks/M6.md), branch `task/M6-multi-agent-pipeline`, done as one task and one PR. Step 1 of 5 (ADRs) is done. Current step: 2, the pipeline core. No code yet.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -19,7 +19,7 @@ No milestone or ADR changes.
 | M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
 
 ## Next
-1. `/milestone M6`: plan and implement, starting with the ADRs for approval
+1. M6 step 2, once the implementation plan is approved
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -51,6 +51,9 @@ No milestone or ADR changes.
 | 2026-12-10 | M5a: a cached turn's pre-call budget check is replayed, not re-made; the diff hash uses a throwaway git index; a lost sandbox restarts the step | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
 | 2026-12-12 | M5c: a grader sandbox that died mid-test restarts grading; a third death in a row counts as a real out-of-memory test run; chaos kills every 3-8 s | M5 [decisions](progress/M5-durable-orchestrator/decisions.md) |
 | 2026-12-09 | Under gVisor: process limit via `nproc`; emergency kill via keeper `USR1`; a SIGKILL death during an exec counts as OOM (Docker loses ~1 in 8 gVisor OOM signals) | [0002](adr/0002-sandboxd-api.md) M2 amendment |
+| 2026-12-23 | Roles get separate conversations built by code from fixed inputs; the tester only writes tests, code runs them | [0006](adr/0006-agent-roles-and-information-isolation.md) |
+| 2026-12-23 | Up to 3 attempts, each a fresh conversation in the last coder snapshot; a code-run test check in every multi-attempt config; submit approved, else best evidence, else nothing; turn and tool-call limits per session, tokens, cost and time per task | [0007](adr/0007-retry-feedback-submission-budgets.md) M6 amendment |
+| 2026-12-23 | One live sandbox per task still; `check`, `verify`, `decide` and `select` are durable steps; old stores are refused | [0003](adr/0003-orchestrator-engine.md) M6 amendment |
 
 ## Open questions for the human
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.

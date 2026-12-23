@@ -43,6 +43,23 @@ How it works:
 - **Exactly-once prediction.** `predictions` has `UNIQUE(run_id, task_id)` and the write is fenced, so a re-executed `predict` step finds the row and does nothing.
 - **Traces.** The per-task JSONL trace is appended to by whichever worker runs the task. Each worker session writes a `resumed` line naming the worker, the epoch and the step it resumed from; `seq` is ordered within a session.
 
+### Amendment 2026-12-23 (M6: several roles and attempts), accepted
+- **Steps** keep the identity `(run, task, stage, attempt, seq)`. New ones, in order:
+  - `plan/1/k`: planner turns;
+  - for each attempt `a`: `coder/a/k`, `capture/a/0`, `check/a/0` (ADR 0007's test check), `test/a/k` (tester turns), `verify/a/0` (code runs the tester's files), `review/a/k`, and `decide/a/0` (approve, retry or stop, with the feedback);
+  - `select/1/0` (the submission policy), then `grade`, `predict` and `gc` as before.
+  - Each agent session closes with an `_end` step, like `coder_end` today.
+- **What runs next is a pure function of completed step outputs.** A resume recomputes it and can't choose differently. `decide` and `select` are recorded so the reasons can be read later.
+- **Grading stays after `select`,** so a grade can never influence the pipeline.
+- **Snapshots:**
+  - `check` also snapshots base plus patch, which is where the tester and reviewer sessions start.
+  - Coder and tester turns snapshot as in M5. Planner and reviewer turns don't, because they can't change files; a restarted turn begins again from the session's starting snapshot.
+  - Attempt `a+1` starts from attempt `a`'s last coder snapshot.
+- **One live sandbox per task at a time,** as now: base and patched runs happen one after the other. It's slower than running both at once, but takeover and capacity work exactly as in M5.
+- **Fake model and cassettes** pick their step by turn within a session, so a script is chosen by role and attempt. A script file without roles is the coder's first attempt, so M4's scripts and recordings still work.
+- **Code layout:** `engine.py` is split into the step machinery, one session runner shared by all roles, and the pipeline. The split comes first and changes no behaviour.
+- **Store:** the schema version goes up, because old runs have step sequences the new engine can't resume. An old store is refused, not migrated.
+
 ## Consequences
 - Easier: the chaos harness and the property test exercise our own recovery code; no service to deploy anywhere; resume costs nothing for completed steps; a crash wastes at most one turn.
 - Harder: we own leases, fencing and replay, and a subtle bug there breaks the headline number. A snapshot per turn adds about 30–40 ms and a stored object per turn (deleted when the task ends). Every step's output must be enough to rebuild the conversation, so changing what a step records is a migration.

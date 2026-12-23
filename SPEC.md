@@ -101,7 +101,7 @@ An **eval harness** runs the pipeline on a fixed SWE-bench subset in parallel an
 
 ### 4.4 Budgets and loop detection
 Per task: max tokens, max cost (USD), max wall time, max tool calls per agent turn sequence, max attempts. Per run: hard USD cap.
-- A budget breach ends the task with `budget_exceeded:<kind>`; it never silently truncates.
+- A budget breach ends the task with `budget_exceeded:<kind>`; it never silently truncates. Turn and tool-call limits apply per agent session (one role in one attempt) and end only that session when there are several attempts (ADR 0007, M6 amendment).
 - **Loop detection:** the same tool call with the same arguments 3 times in a row, or N turns with no change to the workspace diff → the turn sequence is stopped and the attempt ends with `stalled`.
 
 ### 4.5 Information isolation (the anti-leakage rules)
