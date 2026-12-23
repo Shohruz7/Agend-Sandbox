@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. M6 is in PR #6, with a follow-up in PR #7.
+**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. Branch `task/M7-eval-harness`. M6 is merged (PRs #6 and #7).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
