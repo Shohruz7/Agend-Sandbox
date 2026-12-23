@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. [M6](tasks/M6.md) is built and in review (branch `task/M6-multi-agent-pipeline`); its paid toy run is still open.
+**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. M6 is in PR #6, with a follow-up on `task/M6-adr-followups`; its paid toy run is still open.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -21,7 +21,7 @@ No milestone or ADR changes.
 
 ## Next
 1. M6's paid toy run with `full` (ask first)
-2. `/task M7`: the SWE-bench eval harness
+2. M7 spike on a GitHub runner, then ADR 0009
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -56,6 +56,7 @@ No milestone or ADR changes.
 | 2026-12-23 | Roles get separate conversations built by code from fixed inputs; the tester only writes tests, code runs them | [0006](adr/0006-agent-roles-and-information-isolation.md) |
 | 2026-12-23 | Up to 3 attempts, each a fresh conversation in the last coder snapshot; a code-run test check in every multi-attempt config; submit approved, else best evidence, else nothing; turn and tool-call limits per session, tokens, cost and time per task | [0007](adr/0007-retry-feedback-submission-budgets.md) M6 amendment |
 | 2026-12-23 | One live sandbox per task still; `check`, `verify`, `decide` and `select` are durable steps; old stores are refused | [0003](adr/0003-orchestrator-engine.md) M6 amendment |
+| 2026-12-23 | M7 keeps SWE-bench Verified despite its known flaws, disclosed next to every number; the spike runs on a GitHub runner, no paid host yet | [M7 task](tasks/M7.md) |
 
 ## Open questions for the human
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
