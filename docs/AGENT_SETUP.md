@@ -16,6 +16,10 @@ docs/prompts/*.md    ← the workflows (task, milestone, review, adr, explain, b
 .claude/agents/      ← reviewer + test-writer subagents
 .claude/hooks/       ← auto-format after edits; run tests before Claude says "done"
 .claude/settings.json← permissions: no push, no .env, no editing bench results
+.agents/skills/      ← Codex shortcuts to the same workflows
+.codex/agents/       ← Codex reviewer and test-writer
+.codex/hooks.json    ← registers the project hooks in .codex/hooks/
+.codex/rules/        ← forbids git push
 ```
 
 Everything that matters lives in plain markdown, so switching models never loses context.
@@ -46,6 +50,28 @@ Everything that matters lives in plain markdown, so switching models never loses
 Step 5 is the main reason to keep several models around: a second model with a fresh context catches different mistakes.
 
 Step 7 is not optional. You will be interviewed on this code.
+
+## Codex project setup
+
+Open Codex at the repository root and trust the project after reviewing its configuration.
+Run `/hooks` to review and trust PreToolUse, PostToolUse and Stop. Repeat after hook
+definition changes. Review the Python script itself when pulling changes.
+
+Use `$task M5`, `$milestone M5`, `$review`, `$adr <topic>`, `$explain <module>`,
+`$bench <name>` or `$wrap`. Ask explicitly for the `reviewer` agent for read-only
+diff review or the `test-writer` agent for coverage gaps. The latter has workspace
+write access and follows a tests-only instruction. Review its diff before committing.
+
+- The push rule and pre-tool checks cover direct commands and patch paths.
+  Simple reads of benchmark results are allowed. Computed paths, scripts, shell
+  aliases and other tools can escape these checks. Keep following `AGENTS.md`.
+- After `apply_patch`, Codex formats touched Rust files and Python files under
+  `bench/` and `orchestrator/`. Shell edits do not trigger formatting.
+- Stop runs `make test-fast` on uncommitted Rust, Python, TOML or Makefile changes.
+  After two retries, report any remaining failure for human review. Counters
+  are per session in ignored `.codex/state/`.
+- Run `python3 .codex/hooks/test_project.py` to test the hooks in disposable repos.
+  Always run `make lint && make test` before committing.
 
 ## Using Codex with DeepSeek or Gemini
 
@@ -78,7 +104,6 @@ model = "<current DeepSeek model id>"
 
 If your Codex version no longer supports a chat-completions provider, put an OpenAI-compatible router (e.g. LiteLLM) in front of the provider.
 
-Codex doesn't run the Claude hooks, so with Codex always run `make lint && make test` yourself before committing. CI catches the rest.
 
 ## Working on several projects at once
 

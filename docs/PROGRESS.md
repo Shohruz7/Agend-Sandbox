@@ -4,6 +4,10 @@
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
+**Tooling:** Codex now shares the seven workflows and has project agents, hooks and
+a push rule. Review and trust the hooks per [agent setup](AGENT_SETUP.md#codex-project-setup).
+No milestone or ADR changes.
+
 ## Done
 | Milestone | Date | Summary | Details |
 |---|---|---|---|
