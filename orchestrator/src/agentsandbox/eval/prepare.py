@@ -1,0 +1,170 @@
+"""Get SWE-bench tasks ready, before any model runs (ADR 0009). Runs no agent, so it may read
+the hidden tests and the gold patch.
+
+    fetch    dataset -> .cache/swebench/{agent,grader}/ (needs `datasets`, see `make images`)
+    subset   write subsets/verified-50.txt from the seed
+    images   pull and derive the images, and keep each repo's tracked files for the checks
+    check    does each task work in our sandbox? Writes .cache/swebench/check/<id>.json
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import json
+import subprocess
+import sys
+from collections.abc import Mapping, Sequence
+from pathlib import Path
+from typing import Any
+
+from agentsandbox.client import AsyncSandboxdClient
+from agentsandbox.devtools.sandboxd import spawn_sandboxd
+from agentsandbox.eval.subset import sample
+from agentsandbox.eval.swebench import (
+    CACHE,
+    REPO_DIR,
+    SUBSET,
+    SwebenchSuite,
+    derived_image,
+    subset_ids,
+)
+from agentsandbox.workflow.ops import INFRA_ERRORS, DockerOps, TestRun
+from agentsandbox.workflow.pytests import FAILING, is_test_file, patch_paths
+
+DATASET = "SWE-bench/SWE-bench_Verified"
+REVISION = "78f471bf655a3137b2e8a75af1501690ec009ec3"
+DOCKERFILE = Path(__file__).parent / "Dockerfile.swebench"
+# Listed by git, so untracked build products stay out; `git archive` would obey the repo's
+# `export-ignore` and could leave the tests out.
+_TRACKED = (
+    f"cd {REPO_DIR} && git -c safe.directory='*' ls-files -z "
+    "| tar --null --no-recursion --ignore-failed-read -cf - -T -"
+)
+
+
+def split_row(row: Mapping[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
+    """(what an agent may see, what it never may)."""
+    agent = {
+        "task_id": row["instance_id"],
+        "repo": row["repo"],
+        "image": row["image"],
+        "issue": row["problem_statement"],
+    }
+    return agent, {"gold_patch": row["patch"], "test_patch": row["test_patch"]}
+
+
+def fetch(cache: Path) -> None:
+    from datasets import load_dataset  # type: ignore[import-not-found]  # `uv run --with`
+
+    for part in ("agent", "grader", "repos"):
+        (cache / part).mkdir(parents=True, exist_ok=True)
+    for row in load_dataset(DATASET, split="test", revision=REVISION):
+        for part, data in zip(("agent", "grader"), split_row(row), strict=True):
+            (cache / part / f"{row['instance_id']}.json").write_text(json.dumps(data))
+
+
+def write_subset(cache: Path, unusable: Sequence[str]) -> None:
+    rows = [json.loads(p.read_text()) for p in sorted((cache / "agent").glob("*.json"))]
+    ids = sample({r["task_id"]: r["repo"] for r in rows}, 50, unusable=unusable)
+    SUBSET.write_text("\n".join(ids) + "\n")
+
+
+def images(cache: Path, ids: Sequence[str]) -> None:
+    for task_id in ids:
+        base = json.loads((cache / "agent" / f"{task_id}.json").read_text())["image"]
+        tag = derived_image(task_id)
+        subprocess.run(["docker", "pull", "-q", base], check=True)  # noqa: S603, S607
+        with DOCKERFILE.open() as f:
+            build = ["docker", "build", "-q", "--build-arg", f"BASE={base}", "-t", tag, "-"]
+            subprocess.run(build, stdin=f, check=True)  # noqa: S603
+        run = ["docker", "run", "--rm", "--network", "none", tag, "bash", "-c", _TRACKED]
+        with (cache / "repos" / f"{task_id}.tar").open("wb") as out:
+            subprocess.run(run, stdout=out, check=True)  # noqa: S603
+
+
+def verdict(imported: str, base: TestRun, broken: TestRun, fixed: TestRun) -> dict[str, Any]:
+    """`base`: the hidden test files as they were; `broken`: with the hidden tests; `fixed`:
+    and the gold patch."""
+    before, after = broken.statuses, fixed.statuses
+    gained = [t for t, s in after.items() if s == "PASSED" and before.get(t) != "PASSED"]
+    lost = [t for t, s in before.items() if s == "PASSED" and after.get(t) != "PASSED"]
+    problems = []
+    if not imported.startswith("/workspace/"):
+        problems.append(f"imports {imported or 'nothing'}, not the workspace copy")
+    if not gained:
+        problems.append("the gold patch makes no test pass")
+    if lost:
+        problems.append(f"{len(lost)} tests fail only with the gold patch: {sorted(lost)[:5]}")
+    if killed := base.killed or broken.killed or fixed.killed:
+        problems.append(f"a test run was cut short: {killed}")
+    counts = {
+        name: {s: list(r.statuses.values()).count(s) for s in ("PASSED", *FAILING)}
+        for name, r in (("base", base), ("broken", broken), ("fixed", fixed))
+    }
+    return {"ok": not problems, "problems": problems, "gained": len(gained), **counts}
+
+
+async def check_one(suite: SwebenchSuite, ops: DockerOps, cache: Path, task_id: str) -> Any:
+    hidden = json.loads((cache / "grader" / f"{task_id}.json").read_text())
+    files = suite.agent_task(task_id).files
+    tests = sorted(p for p in patch_paths(hidden["test_patch"]) if is_test_file(p))
+    package = suite.repo(task_id).package
+    where = f"import os, {package}; print(os.path.realpath({package}.__file__))"
+    ws = await ops.create(from_snapshot=None, key=f"check-{task_id}-1")
+    try:
+        await ops.setup(ws, files)
+        r = await ops.client.exec(ws.id, ["python", "-c", where], env=ops.env, timeout_s=120)
+        base = await ws.run_tests([t for t in tests if t in files], 0)
+        problem = await ws.apply_patch(hidden["test_patch"])
+        broken = await ws.run_tests(tests, 0)
+        problem = problem or await ws.apply_patch(hidden["gold_patch"])
+        fixed = await ws.run_tests(tests, 0)
+    finally:
+        await ops.destroy(ws.id)
+    if problem:
+        return {"ok": False, "problems": [f"a patch doesn't apply: {problem}"]}
+    out = verdict(r.stdout.strip(), base, broken, fixed)
+    return out if out["ok"] else {**out, "output": fixed.output[-3000:], "import": r.stderr[-500:]}
+
+
+async def check(cache: Path, ids: Sequence[str]) -> bool:
+    suite, ok, out = SwebenchSuite(cache), True, cache / "check"
+    out.mkdir(exist_ok=True)
+    with spawn_sandboxd() as daemon:
+        async with AsyncSandboxdClient(daemon.socket) as client:
+            for task_id in ids:
+                ops = suite.ops(client, task_id, labels={"role": "check", "task": task_id})
+                try:
+                    report = await check_one(suite, ops, cache, task_id)
+                except INFRA_ERRORS as e:
+                    report = {"ok": False, "problems": [f"{type(e).__name__}: {e}"]}
+                finally:
+                    await ops.close()
+                ok = ok and report["ok"]
+                doc = {"task_id": task_id, "runtime": daemon.runtime, "revision": REVISION}
+                (out / f"{task_id}.json").write_text(json.dumps({**doc, **report}, indent=1))
+                print(task_id, json.dumps(report), flush=True)
+    return ok
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="agentsandbox.eval.prepare")
+    p.add_argument("what", choices=("fetch", "subset", "images", "check"))
+    p.add_argument("--ids", help="comma-separated task ids; default: the subset")
+    p.add_argument("--unusable", default="", help="subset: ids to replace")
+    args = p.parse_args(argv)
+    if args.what == "fetch":
+        fetch(CACHE)
+    elif args.what == "subset":
+        write_subset(CACHE, args.unusable.split(","))
+    else:
+        ids = args.ids.split(",") if args.ids else subset_ids()
+        if args.what == "check":
+            return 0 if asyncio.run(check(CACHE, ids)) else 1
+        images(CACHE, ids)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

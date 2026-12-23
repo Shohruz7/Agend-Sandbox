@@ -20,7 +20,8 @@ No milestone or ADR changes.
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 
 ## Next
-1. M7 step 3: loader, subset and workspace
+1. M7 step 3: loader, sampler, derived image and test runners are written; run `swebench-check` (all 50 tasks, gVisor, GitHub runners) and replace the tasks that fail it
+2. M7 step 3, rest: predictions, the official grader, and wiring the suite into the runner
 
 ## Decisions log
 | Date | Decision | ADR |

@@ -1,0 +1,99 @@
+"""SWE-bench Verified tasks, from the local cache that `eval.prepare` fills (ADR 0009).
+
+Isolation is structural, as in the toy suite: `agent/` holds what an agent may see (issue,
+repo, image) and `grader/` the hidden tests and the gold patch. `SwebenchSuite` never opens
+`grader/`; only `eval.prepare` does, and it runs no agent.
+"""
+
+from __future__ import annotations
+
+import json
+import tarfile
+from collections.abc import Mapping
+from dataclasses import dataclass, field
+from pathlib import Path
+
+from agentsandbox.client import AsyncSandboxdClient, Limits
+from agentsandbox.toy.suite import AgentTask
+from agentsandbox.toy.workspace import WORKSPACE_ENV
+from agentsandbox.workflow.ops import DockerOps
+
+CACHE = Path(__file__).resolve().parents[4] / ".cache" / "swebench"
+SUBSET = Path(__file__).parent / "subsets" / "verified-50.txt"
+REPO_DIR = "/testbed.orig"  # where the derived image keeps the repo (Dockerfile.swebench)
+LIMITS = Limits(cpus=2, mem_mb=4096, disk_mb=2048)
+_PATH = (
+    "/opt/miniconda3/envs/testbed/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+)
+
+
+@dataclass(frozen=True)
+class Repo:
+    package: str  # what `import` calls it
+    runner: str = "pytest"  # `workflow.runners.RUNNERS`
+    env: Mapping[str, str] = field(default_factory=dict)
+
+
+REPOS: Mapping[str, Repo] = {
+    "astropy/astropy": Repo("astropy"),
+    "django/django": Repo("django", "django"),
+    "matplotlib/matplotlib": Repo("matplotlib"),
+    "mwaskom/seaborn": Repo("seaborn"),
+    "pallets/flask": Repo("flask"),
+    # Installed as a copy, not in place: the workspace has to come first.
+    "psf/requests": Repo("requests", env={"PYTHONPATH": "/workspace"}),
+    "pydata/xarray": Repo("xarray"),
+    "pylint-dev/pylint": Repo("pylint"),
+    "pytest-dev/pytest": Repo("pytest"),
+    "scikit-learn/scikit-learn": Repo("sklearn"),
+    "sphinx-doc/sphinx": Repo("sphinx"),
+    "sympy/sympy": Repo("sympy", "sympy"),
+}
+
+
+def derived_image(task_id: str) -> str:
+    return f"agentsandbox/swebench:{task_id}"
+
+
+def subset_ids(path: Path = SUBSET) -> list[str]:
+    return path.read_text().split()
+
+
+class SwebenchSuite:
+    def __init__(self, cache: Path = CACHE) -> None:
+        self.cache = cache
+
+    def _row(self, task_id: str) -> dict[str, str]:
+        row: dict[str, str] = json.loads((self.cache / "agent" / f"{task_id}.json").read_text())
+        return row
+
+    def repo(self, task_id: str) -> Repo:
+        return REPOS[self._row(task_id)["repo"]]
+
+    def agent_task(self, task_id: str) -> AgentTask:
+        files: dict[str, bytes] = {}
+        with tarfile.open(self.cache / "repos" / f"{task_id}.tar") as tar:
+            for m in tar:
+                if m.isfile() and (f := tar.extractfile(m)) is not None:
+                    files[m.name.removeprefix("./")] = f.read()
+        return AgentTask(task_id, self._row(task_id)["issue"], files)
+
+    def ops(
+        self,
+        client: AsyncSandboxdClient,
+        task_id: str,
+        *,
+        labels: Mapping[str, str] | None = None,
+        ttl_s: int | None = None,
+    ) -> DockerOps:
+        repo = self.repo(task_id)
+        return DockerOps(
+            client,
+            derived_image(task_id),
+            labels=labels,
+            ttl_s=ttl_s,
+            limits=LIMITS,
+            env={**WORKSPACE_ENV, "PATH": _PATH, **repo.env},
+            runner=repo.runner,
+            repo_dir=REPO_DIR,
+        )

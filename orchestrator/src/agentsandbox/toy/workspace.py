@@ -74,6 +74,24 @@ async def setup_repo(
     return r.stdout.strip()
 
 
+# Without `.git`: upstream history is not for the agent. `-f` commits ignored build products
+# (compiled extensions) too, so they never look like the agent's changes.
+_COPY = (
+    "set -e; tar -cf - -C \"$2\" --exclude=./.git --exclude=__pycache__ --exclude='*.pyc' . "
+    "| tar -xf - -C .; git init -q; printf '%s' \"$1\" > .git/info/exclude; git add -A -f; "
+    "git commit -qm base; git rev-parse HEAD"
+)
+
+
+async def copy_repo(client: AsyncSandboxdClient, sandbox_id: str, repo_dir: str) -> str:
+    """Copy the image's repo into /workspace and commit it; returns the base commit sha."""
+    cmd = ["sh", "-c", _COPY, "sh", _EXCLUDE, repo_dir]
+    r = await client.exec(sandbox_id, cmd, env=WORKSPACE_ENV, timeout_s=300)
+    if not r.ok:
+        raise WorkspaceError(f"copying the repo failed (exit {r.exit_code}): {r.stderr[:500]}")
+    return r.stdout.strip()
+
+
 async def apply_patch(client: AsyncSandboxdClient, sandbox_id: str, patch: str) -> ExecResult:
     return await client.exec(
         sandbox_id,

@@ -1,0 +1,86 @@
+# Does every task of the SWE-bench subset work in our sandbox (ADR 0009)? Under gVisor: the
+# project imports from the workspace, and the gold patch fixes the hidden tests. No model, no
+# secrets. Runs when the subset, the image or the test runners change.
+name: swebench-check
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [task/**]
+    paths:
+      - .github/workflows/swebench-check.yml
+      - orchestrator/src/agentsandbox/eval/**
+      - orchestrator/src/agentsandbox/workflow/runners.py
+
+permissions:
+  contents: read
+
+concurrency:
+  group: swebench-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    strategy:
+      fail-fast: false
+      matrix:
+        # part/parts splits Django, which is nearly half of the subset.
+        include:
+          - {repo: django, part: 0, parts: 3}
+          - {repo: django, part: 1, parts: 3}
+          - {repo: django, part: 2, parts: 3}
+          - {repo: sympy, part: 0, parts: 1}
+          - {repo: sphinx-doc, part: 0, parts: 1}
+          - {repo: matplotlib, part: 0, parts: 1}
+          - {repo: scikit-learn, part: 0, parts: 1}
+          - {repo: "astropy|pydata", part: 0, parts: 1}
+          - {repo: "pytest-dev|pylint-dev|psf", part: 0, parts: 1}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - name: Install gVisor (pinned, checksum-verified)
+        run: sudo dev/gvisor/install-runsc.sh
+
+      - name: Docker volumes on XFS with project quotas (workspace volumes, ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
+      - name: Build sandboxd
+        run: cargo build -p sandboxd
+
+      - name: Fetch the dataset
+        working-directory: orchestrator
+        run: uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
+
+      - name: Check each task, then drop its images
+        working-directory: orchestrator
+        env:
+          ASBX_WORKSPACE: volume
+        run: |
+          failed=0
+          ids=$(grep -E '^(${{ matrix.repo }})__' src/agentsandbox/eval/subsets/verified-50.txt | awk 'NR % ${{ matrix.parts }} == ${{ matrix.part }}')
+          for id in $ids; do
+            uv run python -m agentsandbox.eval.prepare images --ids "$id" >/dev/null &&
+              uv run python -m agentsandbox.eval.prepare check --ids "$id" || failed=1
+            docker image prune -af >/dev/null
+          done
+          df -h /
+          exit $failed
+
+      - name: Upload the reports
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: check-${{ strategy.job-index }}
+          path: .cache/swebench/check/*.json
+          include-hidden-files: true
+          if-no-files-found: error

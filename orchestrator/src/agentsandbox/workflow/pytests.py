@@ -72,7 +72,9 @@ def command(targets: Sequence[str]) -> list[str]:
 
 def is_test_file(path: str) -> bool:
     name = PurePosixPath(path).name
-    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+    return name == "tests.py" or (  # Django's own suite keeps an app's tests in `tests.py`
+        name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+    )
 
 
 def is_pytest_config(path: str) -> bool:

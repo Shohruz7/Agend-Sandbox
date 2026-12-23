@@ -104,8 +104,10 @@ ifeq ($(shell uname -s),Darwin)
 	else echo "Lima VM $(VM) not found: built for Docker Desktop only"; fi
 endif
 
+# Pulls SWE-bench images (tens of GB, x86). ARGS='--ids <id>,<id>' for some of the subset.
 images:
-	@echo "make images: available from M7 (pulls SWE-bench images; tens of GB)"; exit 1
+	cd orchestrator && uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
+	cd orchestrator && uv run python -m agentsandbox.eval.prepare images $(ARGS)
 
 # Costs money. Runs a 5-task pilot and prints projected cost before the full run.
 eval:
