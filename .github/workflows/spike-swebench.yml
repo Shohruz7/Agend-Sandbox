@@ -56,7 +56,7 @@ jobs:
 
       - name: Pull the instance image and derive the sandbox image
         run: |
-          df -h / /var/lib/docker/volumes
+          df -h /
           image=$(cat "$RUNNER_TEMP/image")
           time docker pull -q "$image"
           printf 'FROM %s\nRUN mv /testbed /testbed.orig && ln -s /workspace /testbed\n' "$image" | docker build -t spike:derived -
