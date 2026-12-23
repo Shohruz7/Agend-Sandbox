@@ -20,7 +20,7 @@ No milestone or ADR changes.
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 
 ## Next
-1. M7 step 3: read the 50-task check with official grading (GitHub run on `66eeca2`), then freeze the task list
+1. M7 step 3 is done: all 50 tasks pass our check and the official grading of their gold patches (GitHub run 51459516151). **The task list is frozen**
 2. M7 step 4 (cost guard, taxonomy, report) is built: review it with the `reviewer` subagent, then PR
 3. M7 step 5: paid 5-task pilot, only with the human's OK
 
