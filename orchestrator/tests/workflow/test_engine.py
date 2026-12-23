@@ -371,10 +371,10 @@ def test_active_time_a_failed_renewal_did_not_book_is_kept(tmp_path: Path) -> No
     h = harness(tmp_path, [SUBMIT])
     go(h)
     engine = h.engines[-1]  # its task is released: a renewal is refused
-    engine._unsent = 5.0
+    engine.steps._unsent = 5.0
     with pytest.raises(LeaseLost):
         asyncio.run(engine.book_active())
-    assert engine._unsent >= 5.0
+    assert engine.steps._unsent >= 5.0
 
 
 def test_a_sandbox_killed_mid_turn_restarts_the_turn_from_the_snapshot(tmp_path: Path) -> None:
