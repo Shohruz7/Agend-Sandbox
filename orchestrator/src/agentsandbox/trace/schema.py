@@ -6,6 +6,9 @@ own fields. Extra fields are allowed, so events can carry detail without a schem
 Version 2 (M5): a task resumed after a crash appends to the same file, so `seq` is
 ordered within a `session` (one engine run of the task), and `resumed` and
 `step_restart` lines record where each session picked up and which steps re-ran.
+
+Version 3 (M6): `role` and `attempt` on model and tool calls; `check`, `attempt_end` and
+`submission` lines record what the orchestrator found and decided.
 """
 
 from __future__ import annotations
@@ -13,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 _NUM = (int, float)
 _OPT_STR = (str, type(None))
 
@@ -29,12 +32,29 @@ COMMON: Mapping[str, tuple[type, ...]] = {
 EVENTS: Mapping[str, Mapping[str, tuple[type, ...]]] = {
     "task_start": {
         "agent": (str,),
+        "pipeline": (dict,),
         "model": (str,),
         "prompt_version": (str,),
         "image": (str,),
         "limits": (dict,),
     },
+    "check": {
+        "attempt": (int,),
+        "kind": (str,),  # patch (the test check) | new_tests (the tester's)
+        "report": (dict,),
+    },
+    "attempt_end": {
+        "attempt": (int,),
+        "action": (str,),
+        "reasons": (list,),
+    },
+    "submission": {
+        "policy_case": (str,),
+        "attempt": (int, type(None)),
+    },
     "model_call": {
+        "role": (str,),
+        "attempt": (int,),
         "turn": (int,),
         "model_requested": (str,),
         "model_returned": _OPT_STR,
@@ -52,6 +72,8 @@ EVENTS: Mapping[str, Mapping[str, tuple[type, ...]]] = {
         "error": _OPT_STR,
     },
     "tool_call": {
+        "role": (str,),
+        "attempt": (int,),
         "turn": (int,),
         "call_id": (str,),
         "tool": (str,),

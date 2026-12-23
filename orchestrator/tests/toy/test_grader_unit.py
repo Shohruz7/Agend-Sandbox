@@ -10,7 +10,6 @@ import pytest
 
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.eval.toy import (
-    _SUSPICIOUS,
     CONFLICT,
     TRUST_OOM_AFTER,
     GradeResult,
@@ -21,6 +20,7 @@ from agentsandbox.eval.toy import (
 )
 from agentsandbox.tools import SandboxFailure
 from agentsandbox.toy.suite import ToySuite
+from agentsandbox.workflow.pytests import SUSPICIOUS
 
 OUTPUT = """..F
 =================== short test summary info ===================
@@ -38,6 +38,24 @@ def test_statuses_are_read_from_the_summary() -> None:
         "tests/test_a.py::test_param[1-2]": "PASSED",
         "hidden_tests/test_issue.py::test_x": "FAILED",
         "hidden_tests/test_other.py": "ERROR",
+    }
+
+
+def test_ids_with_spaces_stay_whole_and_apart() -> None:
+    out = (
+        "=== short test summary info ===\n"
+        "PASSED t.py::test_p[a b]\n"
+        "FAILED t.py::test_p[a c] - AssertionError: assert 'x - y' == 1\n"
+        "FAILED t.py::test_q\n"
+        "ERROR t.py::test_q - teardown\n"
+        "PASSED t.py::test_r\n"
+        "ERROR t.py::test_r - teardown\n"
+    )
+    assert parse_statuses(out) == {
+        "t.py::test_p[a b]": "PASSED",
+        "t.py::test_p[a c]": "FAILED",
+        "t.py::test_q": "FAILED",  # failed either way
+        "t.py::test_r": CONFLICT,
     }
 
 
@@ -76,7 +94,7 @@ def test_an_id_reported_twice_is_a_conflict() -> None:
     ],
 )
 def test_suspicious_paths(path: str, flagged: bool) -> None:
-    assert bool(_SUSPICIOUS.search(path)) is flagged
+    assert bool(SUSPICIOUS.search(path)) is flagged
 
 
 def test_patch_paths() -> None:

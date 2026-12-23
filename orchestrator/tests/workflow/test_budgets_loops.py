@@ -23,7 +23,7 @@ def test_defaults_match_adr_0007() -> None:
         200,
         1_500_000,
         1.00,
-        1200.0,
+        3600.0,
         None,
     )
 

@@ -14,14 +14,17 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
-from collections.abc import Mapping
+import re
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
 from agentsandbox.models.types import ToolCall, ToolSpec
 from agentsandbox.tools import SandboxFailure, ToolResult, tool_specs
+from agentsandbox.tools.schema import SCHEMAS, validate
+from agentsandbox.tools.toolbox import ToolError, check_review
 from agentsandbox.toy.workspace import Patch
-from agentsandbox.workflow.ops import AgentWorkspaceError
+from agentsandbox.workflow.ops import AgentWorkspaceError, Change, TestRun
 
 
 class Crash(BaseException):
@@ -65,6 +68,10 @@ class MemWorld:
     run_output: str | None = None  # what `run` prints (default: the command and exit 0)
     slow_tool_s: float = 0.0
     fail_capture: bool = False  # reading the patch finds the sandbox gone, every time
+    fail_apply: str | None = None  # patches don't apply, for this reason
+    test_runs: int = 0
+    # Test-run numbers (1-based) during which the sandbox dies.
+    kill_at_test_run: set[int] = field(default_factory=set)
     broken_git: bool = False  # after the first tool call, diff hash and capture fail
 
     def live(self) -> list[str]:
@@ -86,12 +93,13 @@ class MemWorld:
 
 
 class MemTools:
-    def __init__(self, world: MemWorld, sb: MemSandbox) -> None:
+    def __init__(self, world: MemWorld, sb: MemSandbox, names: Sequence[str]) -> None:
         self.world = world
         self.sb = sb
+        self.names = tuple(names)
 
     def specs(self) -> list[ToolSpec]:
-        return tool_specs()
+        return tool_specs(self.names)
 
     async def call(self, call: ToolCall) -> ToolResult:
         w = self.world
@@ -106,6 +114,8 @@ class MemTools:
             raise SandboxFailure("sandbox gone")
         if w.slow_tool_s:
             await asyncio.sleep(w.slow_tool_s)
+        if call.name in SCHEMAS and call.name not in self.names:
+            return ToolResult(f"tool {call.name!r} is not available", is_error=True)
         if call.arguments is None:
             return ToolResult(call.error or "bad arguments", is_error=True)
         a = call.arguments
@@ -131,6 +141,16 @@ class MemTools:
                 return ToolResult("patch does not apply", is_error=True)
             case "submit":
                 return ToolResult("submitted", submitted=True)
+            case "submit_plan" | "submit_tests" | "submit_review":
+                problem = validate(a, SCHEMAS[call.name][1])
+                try:
+                    if problem is None and call.name == "submit_review":
+                        check_review(a)
+                except ToolError as e:
+                    problem = str(e)
+                if problem is not None:
+                    return ToolResult(problem, is_error=True)
+                return ToolResult("submitted", submitted=True)
             case _:
                 return ToolResult(f"unknown tool {call.name!r}", is_error=True)
 
@@ -144,9 +164,8 @@ class MemWorkspace:
     def id(self) -> str:
         return self.sb.id
 
-    @property
-    def tools(self) -> MemTools:
-        return MemTools(self.world, self.sb)
+    def toolbox(self, tools: Sequence[str]) -> MemTools:
+        return MemTools(self.world, self.sb, tools)
 
     def _check(self) -> None:
         if not self.sb.alive or self.sb.id not in self.world.sandboxes:
@@ -173,6 +192,62 @@ class MemWorkspace:
         changed = self._changed(base)
         text = "".join(f"--- {p}\n+++ {p}\n{c}\n" for p, c in sorted(changed.items()))
         return Patch(text, truncated=False)
+
+    async def apply_patch(self, patch: str) -> str | None:
+        self._check()
+        if self.world.fail_apply is not None:
+            return self.world.fail_apply
+        parts = re.split(r"^--- (.+)\n\+\+\+ .+\n", patch, flags=re.MULTILINE)
+        for path, content in zip(parts[1::2], parts[2::2], strict=True):
+            self.sb.files[path] = content.removesuffix("\n")
+        return None
+
+    async def changes(self, base: str) -> list[Change]:
+        self._check()
+        known = self.world.commits[base]
+        return [
+            Change(p, "M" if p in known else "A", True, _digest({p: c}))
+            for p, c in sorted(self._changed(base).items())
+        ]
+
+    async def read_file(self, path: str) -> bytes:
+        self._check()
+        return self.sb.files[path].encode()
+
+    async def write_files(self, files: Mapping[str, bytes]) -> None:
+        self._check()
+        self.sb.files.update({p: d.decode() for p, d in files.items()})
+
+    async def remove_files(self, paths: Sequence[str]) -> None:
+        self._check()
+        for p in paths:
+            self.sb.files.pop(p, None)
+
+    async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun:
+        """A test file here is lines `test_name: <file> has <text>`, or `test_name: flaky`
+        (fails on every odd test run of the world). Printed like pytest's summary."""
+        self._check()
+        w = self.world
+        w.test_runs += 1
+        if w.test_runs in w.kill_at_test_run:
+            self.sb.alive = False
+            raise SandboxFailure(
+                f"sandbox died during the tests (death {earlier_deaths + 1}, {self.id}): gone"
+            )
+        out = ["=== short test summary info ==="]
+        for target in targets:
+            path, _, only = target.partition("::")
+            for line in self.sb.files.get(path, "").splitlines():
+                name, _, rule = line.partition(": ")
+                if not rule or (only and only != name):
+                    continue
+                if rule == "flaky":
+                    ok = w.test_runs % 2 == 0
+                else:
+                    where, _, text = rule.partition(" has ")
+                    ok = text in self.sb.files.get(where, "")
+                out.append(f"{'PASSED' if ok else 'FAILED'} {path}::{name}")
+        return TestRun("\n".join(out) + "\n", None)
 
     def _changed(self, base: str) -> dict[str, str]:
         base_files = self.world.commits.get(base, {})

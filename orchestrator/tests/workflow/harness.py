@@ -8,7 +8,7 @@ the task and resumes it from the store, exactly as a new worker would.
 from __future__ import annotations
 
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -23,6 +23,7 @@ from agentsandbox.toy.suite import AgentTask
 from agentsandbox.trace import TraceWriter
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import EngineConfig, TaskEngine, TaskOutcome
+from agentsandbox.workflow.pipeline import PipelineConfig
 from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
 
 RUN = "run-1"
@@ -73,6 +74,10 @@ def priced(steps: Sequence[FakeStep]) -> Callable[[], Model]:
 class Harness:
     tmp: Path
     script: Sequence[FakeStep] | None = None
+    # (role, attempt) -> script; what isn't here plays `script`.
+    scripts: Mapping[tuple[str, int], Sequence[FakeStep]] = field(default_factory=dict)
+    models: Mapping[tuple[str, int], Model] | None = None  # the same, as models
+    pipeline: PipelineConfig = field(default_factory=PipelineConfig)
     model_factory: Callable[[], Model] | None = None
     budgets: Budgets = field(default_factory=Budgets)
     world: MemWorld = field(default_factory=MemWorld)
@@ -89,19 +94,24 @@ class Harness:
         self.sync.add_tasks(RUN, [self.task.task_id])
         self.wall = 1.0
         self.requests: list[list[Message]] = []
+        self.role_requests: dict[tuple[str, int], list[list[Message]]] = {}
         self.sessions = 0
         self.crashes: list[str] = []
         self.trace_path = self.tmp / "trace.jsonl"
         self.traces: list[TraceWriter] = []
         self.engines: list[TaskEngine] = []
 
-    def _model(self) -> Model:
+    def _model(self, role: str, attempt: int) -> Model:
         if self.model_factory is not None:
             inner = self.model_factory()
+        elif self.models is not None:
+            inner = self.models[role, attempt]
         else:
-            assert self.script is not None
-            inner = FakeModel(self.script)
-        return Recording(inner, self.requests)
+            script = self.scripts.get((role, attempt), self.script)
+            assert script is not None, f"no script for {role} {attempt}"
+            inner = FakeModel(script)
+        own = self.role_requests.setdefault((role, attempt), [])
+        return Recording(Recording(inner, self.requests), own)
 
     async def run(self) -> TaskOutcome:
         while self.sessions < self.max_sessions:
@@ -117,10 +127,10 @@ class Harness:
                 self.store,
                 lease,
                 ops,
-                self._model(),
+                self._model,
                 self.grader or solved_grader(),
                 trace,
-                config=EngineConfig(budgets=self.budgets),
+                config=EngineConfig(budgets=self.budgets, pipeline=self.pipeline),
                 clock=self.clock,
                 wallclock=lambda: self.wall,
                 crash=self.injector,

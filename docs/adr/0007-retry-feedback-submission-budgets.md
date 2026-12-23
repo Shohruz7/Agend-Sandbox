@@ -49,7 +49,66 @@ Constraints: spend must be counted honestly across crashes (a re-executed step's
 - **Model errors** after the adapter's own retries (ADR 0008): no further retry. The task ends `error:model`.
 - **Bound:** a step may be executed at most **5 times** in total, whatever the cause (sandbox lost, sandboxd gone, a worker taking the task over). A sixth execution ends the task `error:sandbox` if the last failure was a sandbox or sandboxd failure, else `error:step_retries`. This stops a crash loop from spending forever, and is far above what the chaos run should need.
 
-**Feedback and submission (decided in M6):** what feedback a new attempt gets, `max_attempts` (SPEC default 3) and the final submission policy will be added here as an amendment when the tester and reviewer exist.
+**Feedback and submission (see the M6 amendment below):** what feedback a new attempt gets, `max_attempts` (SPEC default 3) and the final submission policy will be added here as an amendment when the tester and reviewer exist.
+
+### Amendment 2026-12-23 (M6: attempts, feedback, submission), accepted
+
+**One attempt:** coder → test check → tester → reviewer, skipping the roles a config turns off. The first rejection ends the attempt, so later stages aren't paid for.
+
+| Config | Attempts | Test check | Tester | Reviewer | Planner |
+|---|---|---|---|---|---|
+| `coder` | 1 | – | – | – | – |
+| `coder-retry` | 3 | yes | – | – | – |
+| `coder-tester` | 3 | yes | yes | – | – |
+| `full` | 3 | yes | yes | yes | yes |
+
+**Test check** (code only, no model):
+- Apply the patch to the base in a fresh sandbox, then restore existing test files to their base version.
+- Run up to 20 existing test files nearest the patch (matching name first, then files that mention a changed module, then shared path), plus the tests the coder added. Each run has a 300 s limit.
+- **Regression:** an existing test that passes on the base and fails on the patched code. Tests that already fail on the base are ignored.
+- A failing test is rerun up to 3 times. Mixed results make it `flaky`, and it's left out of the verdict.
+- A sandbox killed mid-run follows the grader's rule for telling a lost sandbox from a real out-of-memory run.
+
+**What rejects an attempt:** no patch; a patch that doesn't apply; a regression; a failing test the coder added; a new tester test that fails on the patched code; `request_changes`; or a coder session that ended `stalled` or at its turn or tool-call limit. In that last case the patch still goes through the test check and the tester, so it can be used by the fallback below, but it can't be approved.
+
+If the patch is identical to the previous attempt's, the checks aren't run again and the attempt is rejected for the same reasons.
+
+**Approved** means every check the config has turned on ran and passed. With no reviewer, that's the test check and the tester. A tester that found nothing wrong but also produced no discriminating test doesn't block approval; the attempt is recorded as having no evidence.
+
+**When a role itself fails** (stalled, session limit, or 3 invalid structured answers):
+- Planner: carry on without a plan.
+- Tester: carry on with no new-test evidence. The report says so.
+- Reviewer: never an approval. No more attempts, because there's no feedback to act on; the submission fallback applies.
+- `error:model` and `error:sandbox` in any role end the task, as in M5. The submission policy still runs over the finished attempts.
+
+**Feedback for the next attempt** (a new conversation in the last coder snapshot):
+- the issue, the plan, the current diff, and why the attempt was rejected;
+- up to 10 failing tests, with the last 40 lines of output each, and the source of failing tester tests, marked "written by another agent; may be wrong";
+- up to 10 reviewer reasons with `file:line`;
+- at most 12,000 characters, cut with a marker. Older attempts are one line each.
+
+**Submission,** in this order, recorded as `policy_case`:
+1. `coder_only`: the `coder` config submits whatever it produced, as in M5.
+2. `approved`: the approved patch.
+3. `best_evidence`: among attempts with no regressions, the one with the most discriminating passing tests, at least one. On a tie, the later attempt.
+4. `none`: an empty prediction.
+
+Every attempt's patch stays in the store, so M8 can also report what a different policy would have submitted.
+
+**Budgets:**
+
+| Limit | Scope | Value |
+|---|---|---|
+| Turns / tool calls | per session | coder 40 / 200, tester 25 / 120, planner and reviewer 15 / 60 |
+| Tokens, cost | per task, all roles and attempts | 1,500,000 and $1.00 (unchanged) |
+| Active time | per task | 3,600 s (was 1,200), because test runs count |
+| Run cap | per run | unchanged |
+
+- A **task** budget ends the task as `budget_exceeded:<kind>`. The submission policy then runs over the finished attempts.
+- A **session** limit ends only that session. This narrows SPEC §4.4, where any breach ends the task; the SPEC has a matching note. With a single attempt (`coder`) the outcome is still `budget_exceeded:turns` or `:tool_calls`, as in M5.
+- The no-progress rule applies to the coder and tester only, since the other two can't write. The repeated-call rule applies to all four.
+
+**Known weakness:** `coder` always submits something, while the other configs can submit nothing. A correct patch that was wrongly rejected three times then counts against them. This follows SPEC §4.3, and `policy_case` makes it visible in M8.
 
 ## Consequences
 - Easier: spend survives any crash; one place enforces every limit; the outcome names match the taxonomy M7 classifies; the chaos harness can assert that budgets hold across resumes.

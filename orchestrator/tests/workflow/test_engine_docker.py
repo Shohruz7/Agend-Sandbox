@@ -66,7 +66,7 @@ async def solve(
                 store,
                 lease,
                 ops,
-                FakeModel.from_file(SUITE.fake_script(TASK_ID)),
+                lambda role, attempt: FakeModel.from_file(SUITE.fake_script(TASK_ID)),
                 grader,
                 trace,
                 wallclock=lambda w=wall: w,

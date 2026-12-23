@@ -15,11 +15,19 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
-from agentsandbox.client import AsyncSandboxdClient, NotFound, SandboxdError
+from agentsandbox.client import (
+    AsyncSandboxdClient,
+    InvalidPath,
+    InvalidRequest,
+    LimitExceeded,
+    NotFound,
+    SandboxdError,
+)
 from agentsandbox.client import _common as c
 from agentsandbox.tools import SandboxFailure, ToolBox, Tools
 from agentsandbox.toy.workspace import (
@@ -27,8 +35,16 @@ from agentsandbox.toy.workspace import (
     WORKSPACE_ENV,
     Patch,
     WorkspaceError,
+    apply_patch,
     capture_patch,
     setup_repo,
+)
+from agentsandbox.workflow.pytests import (
+    OUTPUT_BYTES,
+    TEST_TIMEOUT_S,
+    TRUST_OOM_AFTER,
+    alive_or_raise,
+    command,
 )
 from agentsandbox.workflow.store import SnapshotRaced
 
@@ -52,18 +68,47 @@ class AgentWorkspaceError(Exception):
     replayed turn would only break it again."""
 
 
+@dataclass(frozen=True)
+class Change:
+    """One path that differs from the base commit."""
+
+    path: str
+    status: str  # git's letter: A, M, D, T
+    regular: bool  # a plain file now (not a symlink, a submodule or deleted)
+    blob: str  # git's id of its content now
+
+
+@dataclass(frozen=True)
+class TestRun:
+    output: str
+    killed: str | None  # timeout, oom, or how pytest crashed; its results are incomplete
+
+    __test__ = False  # not a pytest class
+
+
 class Workspace(Protocol):
     @property
     def id(self) -> str: ...
 
-    @property
-    def tools(self) -> Tools: ...
+    def toolbox(self, tools: Sequence[str]) -> Tools: ...
 
     async def snapshot(self) -> str: ...
 
     async def diff_hash(self, base: str) -> str: ...
 
     async def capture_patch(self, base: str) -> Patch: ...
+
+    async def apply_patch(self, patch: str) -> str | None: ...  # why it didn't apply
+
+    async def changes(self, base: str) -> list[Change]: ...
+
+    async def read_file(self, path: str) -> bytes: ...
+
+    async def write_files(self, files: Mapping[str, bytes]) -> None: ...
+
+    async def remove_files(self, paths: Sequence[str]) -> None: ...
+
+    async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun: ...
 
 
 class SandboxOps(Protocol):
@@ -104,6 +149,25 @@ _DIFF_HASH = (
 )
 
 
+# From a live sandbox these mean the agent's changes are in the way (a directory where a
+# file was, a link out of the workspace), not that infrastructure failed.
+_PATH_ERRORS = (InvalidPath, InvalidRequest, LimitExceeded, NotFound)
+# Ignored files too: a patch's .gitignore must not hide the tester's files.
+_CHANGES = STAGE_ASIDE + 'git add -A -f; git diff --cached --raw --no-abbrev --no-renames -z "$1"'
+_CACHES = re.compile(r"(^|/)(__pycache__|\.pytest_cache)/|\.pyc$")
+_REGULAR = ("100644", "100755")
+
+
+def parse_raw_diff(out: str) -> list[Change]:
+    """`git diff --raw -z`: `:<old mode> <new mode> <old> <new> <status>`, then the path."""
+    fields = out.split("\0")
+    return [
+        Change(path, meta.split()[4][0], meta.split()[1] in _REGULAR, meta.split()[3])
+        for meta, path in zip(fields[::2], fields[1::2], strict=False)
+        if not _CACHES.search(path)
+    ]
+
+
 @dataclass
 class DockerWorkspace:
     client: AsyncSandboxdClient
@@ -113,9 +177,8 @@ class DockerWorkspace:
     def id(self) -> str:
         return self.sandbox_id
 
-    @property
-    def tools(self) -> Tools:
-        return ToolBox(self.client, self.sandbox_id)
+    def toolbox(self, tools: Sequence[str]) -> Tools:
+        return ToolBox(self.client, self.sandbox_id, tools=tools)
 
     async def snapshot(self) -> str:
         return (await self.client.snapshot(self.sandbox_id)).snapshot_id
@@ -134,6 +197,63 @@ class DockerWorkspace:
         except WorkspaceError as e:
             await self._attribute(str(e))
             raise  # unreachable: _attribute always raises
+
+    async def apply_patch(self, patch: str) -> str | None:
+        r = await apply_patch(self.client, self.sandbox_id, patch)
+        if r.ok:
+            return None
+        try:
+            await self._attribute(r.stderr.strip()[:500] or f"git apply killed: {r.killed}")
+        except AgentWorkspaceError as e:
+            return str(e)
+        raise AssertionError("unreachable: _attribute always raises")
+
+    async def changes(self, base: str) -> list[Change]:
+        r = await self.client.exec(
+            self.sandbox_id, ["sh", "-c", _CHANGES, "sh", base], env=WORKSPACE_ENV, timeout_s=60
+        )
+        if not r.ok:
+            await self._attribute(f"git diff failed (exit {r.exit_code}): {r.stderr[:300]}")
+        if r.truncated:
+            raise AgentWorkspaceError("too many changed files to list")
+        return parse_raw_diff(r.stdout)
+
+    async def read_file(self, path: str) -> bytes:
+        try:
+            return await self.client.read_file(self.sandbox_id, path)
+        except _PATH_ERRORS as e:
+            await self._attribute(str(e))
+            raise  # unreachable: _attribute always raises
+
+    async def write_files(self, files: Mapping[str, bytes]) -> None:
+        try:
+            for path, data in files.items():
+                await self.client.write_file(self.sandbox_id, path, data)
+        except _PATH_ERRORS as e:
+            await self._attribute(str(e))
+
+    async def remove_files(self, paths: Sequence[str]) -> None:
+        if not paths:
+            return
+        r = await self.client.exec(
+            self.sandbox_id, ["rm", "-f", "--", *paths], env=WORKSPACE_ENV, timeout_s=60
+        )
+        if not r.ok:
+            await self._attribute(f"rm failed (exit {r.exit_code}): {r.stderr[:300]}")
+
+    async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun:
+        r = await self.client.exec(
+            self.sandbox_id,
+            command(targets),
+            env=WORKSPACE_ENV,
+            timeout_s=TEST_TIMEOUT_S,
+            max_output_bytes=OUTPUT_BYTES,
+        )
+        if r.killed == "oom" and earlier_deaths < TRUST_OOM_AFTER:
+            await alive_or_raise(self.client, self.sandbox_id, earlier_deaths)
+        # pytest itself exits with 0-5; anything else means the tests took it down.
+        crashed = None if r.exit_code in range(6) else f"exit code {r.exit_code}"
+        return TestRun(r.stdout, r.killed or crashed)
 
     async def _attribute(self, error: str) -> None:
         """Raise the right error for a failed git command: infrastructure if the sandbox

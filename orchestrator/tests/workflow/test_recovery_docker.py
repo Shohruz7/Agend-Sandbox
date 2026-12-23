@@ -31,6 +31,8 @@ from agentsandbox.devtools.sandboxd import (
 )
 from agentsandbox.toy.runner import RunHooks, RunSummary, run_tasks
 from agentsandbox.workflow.engine import TaskEngine
+from agentsandbox.workflow.ops import DockerWorkspace, TestRun
+from agentsandbox.workflow.pipeline import PipelineConfig
 from agentsandbox.workflow.sqlite import SQLiteStore
 
 pytestmark = pytest.mark.docker
@@ -171,6 +173,101 @@ def test_a_worker_killed_mid_task_is_taken_over(
     )
     assert info["sandbox"] and gone.returncode != 0
     assert summary.snapshots_left == 0 and _snapshot_files(daemon) == []
+
+
+def _pipeline(summary: RunSummary) -> dict[str, Any]:
+    record = summary.records[0].pipeline
+    assert record is not None
+    return {k: record[k] for k in ("policy_case", "submitted_attempt", "attempts")}
+
+
+@pytest.fixture(scope="module")
+def full_reference(tmp_path_factory: pytest.TempPathFactory) -> RunSummary:
+    """toy-01 through every agent: rejected once by the reviewer, then approved."""
+    d = _daemon()
+    try:
+        out = tmp_path_factory.mktemp("full")
+        summary = asyncio.run(_run(d, [TASK], out, pipeline=PipelineConfig.load("full")))
+        assert summary.solved == [TASK] and _pipeline(summary)["submitted_attempt"] == 2
+        return summary
+    finally:
+        _finish(d)
+
+
+def test_a_worker_killed_during_the_review_is_taken_over(
+    daemon: SandboxdProcess, tmp_path: Path, full_reference: RunSummary
+) -> None:
+    held = tmp_path / "held-w1.json"
+
+    async def go() -> RunSummary:
+        run = asyncio.create_task(
+            _run(
+                daemon,
+                [TASK],
+                tmp_path,
+                pipeline=PipelineConfig.load("full"),
+                workers=1,
+                sandboxd=f"unix://{daemon.socket}",
+                lease_ttl_s=2.0,
+                heartbeat_s=0.5,
+                hold_at={"w1": "after_started:review@2"},
+            )
+        )
+        deadline = time.monotonic() + 120
+        while not held.exists():
+            assert not run.done(), "the run ended without reaching the hold point"
+            assert time.monotonic() < deadline, "the worker never reached the hold point"
+            await asyncio.sleep(0.1)
+        os.kill(json.loads(held.read_text())["pid"], signal.SIGKILL)
+        return await asyncio.wait_for(run, 180)
+
+    summary = asyncio.run(go())
+    assert summary.solved == [TASK] and summary.worker_restarts == 1
+    assert _pipeline(summary) == _pipeline(full_reference)
+    assert summary.records[0].coder.patch == full_reference.records[0].coder.patch
+    _completed_once(SQLiteStore(tmp_path / "store.db"), summary.run_id, TASK)
+    assert summary.snapshots_left == 0 and _snapshot_files(daemon) == []
+
+
+@pytest.mark.parametrize("stage", ["check", "verify"])
+def test_a_sandbox_killed_while_code_runs_the_tests(
+    daemon: SandboxdProcess,
+    tmp_path: Path,
+    full_reference: RunSummary,
+    stage: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dead sandbox must not read as failing tests, whatever the runtime reports."""
+    killed: list[str] = []
+    current: list[str] = []
+    run_tests = DockerWorkspace.run_tests
+
+    async def at_point(point: str, engine: TaskEngine) -> None:
+        if point.startswith("after_started:"):
+            current[:] = [point.split(":")[1]]
+
+    async def kill_during(ws: DockerWorkspace, *args: Any) -> TestRun:
+        if current == [stage] and not killed:
+            killed.append(ws.id)
+            cmd = ["docker", "kill", ws.id]
+            threading.Timer(0.1, subprocess.run, [cmd], {"capture_output": True}).start()
+        return await run_tests(ws, *args)
+
+    monkeypatch.setattr(DockerWorkspace, "run_tests", kill_during)
+    summary = asyncio.run(
+        _run(
+            daemon,
+            [TASK],
+            tmp_path,
+            pipeline=PipelineConfig.load("full"),
+            hooks=RunHooks(at_point=at_point),
+        )
+    )
+    assert killed and summary.solved == [TASK]
+    assert _pipeline(summary) == _pipeline(full_reference)
+    restarts = _events(tmp_path, TASK, "step_restart")
+    assert [r["step"].split("/")[0] for r in restarts] == [stage]
+    _completed_once(SQLiteStore(tmp_path / "store.db"), summary.run_id, TASK)
 
 
 def test_sandboxd_killed_mid_turn_and_started_again(

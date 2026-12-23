@@ -1,7 +1,9 @@
 """Per-task and per-run budgets (ADR 0007). The engine checks them; the model never sees them.
 
-A breach ends the task as `budget_exceeded:<kind>`. A call's cost is known only after it
-returns, so a task can overshoot by one model call; results record actual spend.
+A breach ends as `budget_exceeded:<kind>`: turns and tool calls count per agent session and
+end only that session when a task has several attempts; the rest count per task and end it.
+A call's cost is known only after it returns, so a task can overshoot by one model call;
+results record actual spend.
 """
 
 from __future__ import annotations
@@ -14,11 +16,11 @@ KINDS = ("turns", "tool_calls", "tokens", "cost", "time", "run_cost")
 
 @dataclass(frozen=True)
 class Budgets:
-    turns: int = 40
+    turns: int = 40  # per coder session; the other roles have their own (agents/roles.py)
     tool_calls: int = 200
     tokens: int = 1_500_000
     cost_usd: float = 1.00
-    time_s: float = 1200.0  # active time only (ADR 0007)
+    time_s: float = 3600.0  # active time only (ADR 0007); test runs count
     run_cost_usd: float | None = None  # required for paid runs; checked by the runner
 
     def to_json(self) -> dict[str, Any]:
@@ -75,6 +77,9 @@ def before_tool(b: Budgets, u: Used) -> str | None:
     if u.active_s >= b.time_s:
         return "time"
     return None
+
+
+SESSION_KINDS = ("turns", "tool_calls")
 
 
 def outcome(kind: str) -> str:

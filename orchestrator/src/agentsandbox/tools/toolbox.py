@@ -1,19 +1,19 @@
-"""The seven agent tools over a sandboxd sandbox (SPEC §6.8).
+"""The agent tools over a sandboxd sandbox (SPEC §6.8, ADR 0006).
 
 Mistakes go back to the model as tool errors: bad or unknown arguments, a path outside the
 workspace, a missing file, a patch that doesn't apply, a command that fails or times out.
 Only infrastructure failures (the sandbox is gone, sandboxd unreachable) raise
 `SandboxFailure`, which ends the task.
 
-The read-only subset is enforced here, not by the prompt: a `ToolBox(readonly=True)` never
-offers a write tool and refuses one without touching the sandbox.
+Each role gets a fixed set of tools, enforced here and not by the prompt: a `ToolBox` never
+offers a tool outside its set, and refuses one without touching the sandbox.
 """
 
 from __future__ import annotations
 
 import json
 import posixpath
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -33,7 +33,7 @@ from agentsandbox.tools.truncate import DEFAULT_BUDGET_CHARS, truncate
 from agentsandbox.toy.workspace import WORKSPACE_ENV, apply_patch
 
 ALL_TOOLS = ("read_file", "write_file", "apply_patch", "run", "search", "list_dir", "submit")
-READ_ONLY_TOOLS = frozenset({"read_file", "search", "list_dir"})
+READ_ONLY_TOOLS = ("read_file", "search", "list_dir")
 _WORKSPACE = "/workspace"
 _EXEC_OUTPUT_BYTES = 256 * 1024
 _DEFAULT_RUN_TIMEOUT_S = 120
@@ -61,10 +61,9 @@ class Tools(Protocol):
     async def call(self, call: ToolCall) -> ToolResult: ...
 
 
-def tool_specs(*, readonly: bool = False) -> list[ToolSpec]:
-    """The tools offered to the model, in a fixed order (recorded requests depend on it)."""
-    allowed = READ_ONLY_TOOLS if readonly else frozenset(ALL_TOOLS)
-    return [ToolSpec(n, SCHEMAS[n][0], SCHEMAS[n][1]) for n in ALL_TOOLS if n in allowed]
+def tool_specs(names: Sequence[str] = ALL_TOOLS) -> list[ToolSpec]:
+    """The tools offered to the model, in the order given (recorded requests depend on it)."""
+    return [ToolSpec(n, SCHEMAS[n][0], SCHEMAS[n][1]) for n in names]
 
 
 def workspace_path(path: str) -> str:
@@ -87,18 +86,18 @@ class ToolBox:
         client: AsyncSandboxdClient,
         sandbox_id: str,
         *,
-        readonly: bool = False,
+        tools: Sequence[str] = ALL_TOOLS,
         budget_chars: int = DEFAULT_BUDGET_CHARS,
         env: Mapping[str, str] = WORKSPACE_ENV,
     ) -> None:
         self._client = client
         self._sid = sandbox_id
-        self._allowed = READ_ONLY_TOOLS if readonly else frozenset(ALL_TOOLS)
+        self._allowed = tuple(tools)
         self._budget = budget_chars
         self._env = dict(env)
 
     def specs(self) -> list[ToolSpec]:
-        return tool_specs(readonly=self._allowed == READ_ONLY_TOOLS)
+        return tool_specs(self._allowed)
 
     async def call(self, call: ToolCall) -> ToolResult:
         result = await self._dispatch(call)
@@ -108,10 +107,11 @@ class ToolBox:
         return ToolResult(text, result.is_error, cut, result.submitted)
 
     async def _dispatch(self, call: ToolCall) -> ToolResult:
-        if call.name not in ALL_TOOLS:
-            return _error(f"unknown tool {call.name!r}; available: {', '.join(self._names())}")
         if call.name not in self._allowed:
-            return _error(f"tool {call.name!r} is not available to this agent (read-only)")
+            available = f"available: {', '.join(self._allowed)}"
+            if call.name in SCHEMAS:
+                return _error(f"tool {call.name!r} is not available to this agent; {available}")
+            return _error(f"unknown tool {call.name!r}; {available}")
         if call.arguments is None:
             return _error(call.error or "arguments are not valid JSON")
         if not _encodable(call.arguments):
@@ -134,9 +134,6 @@ class ToolBox:
         except SandboxdError as e:
             raise SandboxFailure(f"{call.name}: {e}") from e
         return result
-
-    def _names(self) -> list[str]:
-        return [n for n in ALL_TOOLS if n in self._allowed]
 
     async def _alive(self) -> None:
         try:
@@ -261,6 +258,22 @@ class ToolBox:
 
     async def _submit(self, a: Mapping[str, Any]) -> ToolResult:
         return ToolResult("submitted", submitted=True)
+
+    async def _submit_plan(self, a: Mapping[str, Any]) -> ToolResult:
+        return ToolResult("submitted", submitted=True)
+
+    async def _submit_tests(self, a: Mapping[str, Any]) -> ToolResult:
+        return ToolResult("submitted", submitted=True)
+
+    async def _submit_review(self, a: Mapping[str, Any]) -> ToolResult:
+        check_review(a)
+        return ToolResult("submitted", submitted=True)
+
+
+def check_review(a: Mapping[str, Any]) -> None:
+    """What the schema can't say about a verdict."""
+    if a["verdict"] == "request_changes" and not a["reasons"]:
+        raise ToolError("submit_review: request_changes needs at least one reason")
 
 
 def _encodable(value: Any) -> bool:

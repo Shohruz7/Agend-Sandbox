@@ -36,7 +36,7 @@ from agentsandbox.workflow.store import (
     TaskStatus,
 )
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3  # 3: several roles and attempts (ADR 0003, M6); older runs can't resume
 BUSY_TIMEOUT_MS = 5000
 
 _SCHEMA = """

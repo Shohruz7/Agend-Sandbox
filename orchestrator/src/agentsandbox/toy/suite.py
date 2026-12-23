@@ -7,11 +7,14 @@ are only reachable through `GraderTask`, which the grader uses.
 
 from __future__ import annotations
 
+import json
 import tomllib
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+
+from agentsandbox.models.fake import FakeModel, parse_script
 
 TOY_ROOT = Path(__file__).resolve().parents[4] / "tasks" / "toy"
 COPY_SEP = "~"  # `toy-01-pagination~2`: the second copy of a task in one run (chaos runs)
@@ -133,3 +136,14 @@ class ToySuite:
     def fake_script(self, task_id: str) -> Path:
         """The fake model's scripted solution (plumbing tests only; never in a sandbox)."""
         return self._dir(task_id) / "fake_script.json"
+
+    def fake_model(self, task_id: str, role: str, attempt: int) -> FakeModel:
+        """The scripted model for one session: `fake_script.json` is the coder's first
+        attempt, `fake_roles.json` holds the rest by `<role>/<attempt>`."""
+        if (role, attempt) == ("coder", 1):
+            return FakeModel.from_file(self.fake_script(task_id))
+        path, key = self._dir(task_id) / "fake_roles.json", f"{role}/{attempt}"
+        scripts = json.loads(path.read_text()) if path.is_file() else {}
+        if key not in scripts:
+            raise ToyTaskError(f"{path}: no script for {key}")
+        return FakeModel(parse_script(scripts[key]), label=f"{path} {key}")

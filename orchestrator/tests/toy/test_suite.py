@@ -29,7 +29,12 @@ def test_agent_view_holds_only_the_issue_and_the_repo(task_id: str) -> None:
     assert task.issue.strip() and task.files
     for path in task.files:
         assert not path.startswith(("hidden_tests", "/")) and ".." not in path
-        assert Path(path).name not in {"gold.diff", "meta.toml", "fake_script.json"}
+        assert Path(path).name not in {
+            "gold.diff",
+            "meta.toml",
+            "fake_script.json",
+            "fake_roles.json",
+        }
     grader = SUITE.grader_task(task_id)
     assert task.files == grader.repo_files
     for hidden in grader.hidden_files.values():
@@ -81,6 +86,28 @@ def test_fake_script_is_valid_and_not_the_gold_patch(task_id: str) -> None:
         c.arguments["patch"] for st in steps for c in st.tool_calls if c.name == "apply_patch"
     ]
     assert all(p != gold for p in patches)
+
+
+@pytest.mark.parametrize("task_id", IDS)
+def test_fake_roles_cover_the_first_attempt_of_every_role(task_id: str) -> None:
+    for role in ("planner", "tester", "reviewer"):
+        SUITE.fake_model(task_id, role, 1)
+    # Written from the issue: a line shared with the hidden tests would look like a leak.
+    g = SUITE.grader_task(task_id)
+    issue = (SUITE.root / task_id / "issue.md").read_text()
+    seen = issue + "\n".join(d.decode() for d in g.repo_files.values())
+    data = json.loads((SUITE.root / task_id / "fake_roles.json").read_text())
+    written = "\n".join(
+        c.arguments.get("content", "")
+        for script in data.values()
+        for step in parse_script(script)
+        for c in step.tool_calls
+    )
+    hidden = {ln.strip() for d in g.hidden_files.values() for ln in d.decode().splitlines()}
+    assert not [ln for ln in hidden if len(ln) >= 12 and ln not in seen and ln in written]
+    assert not any(t.split("::")[1] in written for t in g.fail_to_pass)
+    with pytest.raises(ToyTaskError, match="no script for reviewer/9"):
+        SUITE.fake_model(task_id, "reviewer", 9)
 
 
 def test_unknown_task_and_bad_meta_are_errors(tmp_path: Path) -> None:

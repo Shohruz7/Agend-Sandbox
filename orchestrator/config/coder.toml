@@ -1,0 +1,7 @@
+# Pipeline config `coder` (SPEC §12.1, ADR 0007). Budgets are the same in every config.
+[pipeline]
+max_attempts = 1
+planner = false
+check = false
+tester = false
+reviewer = false

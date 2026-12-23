@@ -1,0 +1,109 @@
+{
+ "planner/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_plan",
+      "arguments": {
+       "suspected_files": [
+        "units/table.py"
+       ],
+       "root_cause": "wrong mile factor and Fahrenheit formula",
+       "steps": [
+        "Fix it at the source."
+       ],
+       "test_strategy": "The issue's examples and the values next to them."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "tester/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "write_file",
+      "arguments": {
+       "path": "tests/test_issue_new.py",
+       "content": "from units import convert\n\n\ndef test_from_issue_miles():\n    assert abs(convert(1, \"mi\", \"km\") - 1.609344) < 1e-9\n\n\ndef test_from_issue_fahrenheit():\n    assert abs(convert(212, \"F\", \"C\") - 100.0) < 1e-9\n"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "run",
+      "arguments": {
+       "command": "python -m pytest -q tests/test_issue_new.py"
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_tests",
+      "arguments": {
+       "summary": "The issue's examples."
+      }
+     }
+    ]
+   }
+  ]
+ },
+ "reviewer/1": {
+  "version": 1,
+  "steps": [
+   {
+    "tool_calls": [
+     {
+      "name": "list_dir",
+      "arguments": {
+       "path": ".",
+       "depth": 2
+      }
+     }
+    ]
+   },
+   {
+    "tool_calls": [
+     {
+      "name": "submit_review",
+      "arguments": {
+       "verdict": "approve",
+       "reasons": []
+      }
+     }
+    ]
+   }
+  ]
+ }
+}

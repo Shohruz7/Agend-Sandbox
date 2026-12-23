@@ -3,3 +3,12 @@
 # results record the version, so a run can always be tied to the exact prompt (SPEC §6.8).
 [coder]
 "coder-v1" = "0aadc4de1b8fb80f85b1e86e3a45dcbc9a27cea4ca87db026464d0a2b3377b2d"
+
+[planner]
+"planner-v1" = "9d158566372ae065080204c79f9478cec0cb78cbca7e72619f6fbec332ecbc6d"
+
+[tester]
+"tester-v1" = "25ea8fdaf9e66d56603428be58bcef678bc645c8984b2a2f501ffc625c793f71"
+
+[reviewer]
+"reviewer-v1" = "6a889c4578dbaab85fc8462acbe4c5093d815de4293f2bdb620ded498e18f60f"
