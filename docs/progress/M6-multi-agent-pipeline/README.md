@@ -1,6 +1,6 @@
 # M6: Multi-agent pipeline
 
-**Status:** built 2026-12-23, PR #6; the paid real-model run is still open (it needs the human's OK). PR description: [pr-description.md](pr-description.md); evidence: [acceptance.md](acceptance.md).
+**Status:** built 2026-12-23, PR #6; paid toy run done the same day. PR description: [pr-description.md](pr-description.md); evidence: [acceptance.md](acceptance.md).
 
 Branch `task/M6-multi-agent-pipeline` · task file `docs/tasks/M6.md` · ADRs 0006 (roles and isolation), 0003 and 0007 (M6 amendments)
 
@@ -28,6 +28,11 @@ Run one with `python -m agentsandbox.toy --config full --spawn-sandboxd`.
 - `workflow/pipeline.py`: pure functions that decide, build feedback and choose the submission.
 - `workflow/checks.py`, `pytests.py`: the two steps where code runs tests.
 - `agents/roles.py`: what each role sees, its tools and limits.
+
+## The paid toy run
+`full` on `deepseek-flash` under gVisor solved 10/10 for $0.073817988 (price table; `bench/results/toy-full-deepseek-flash-20261223-62a6ac7.json` and `bench/results/toy-full-deepseek-flash-20261223-62a6ac7-2.json`). M4's coder-only run solved the same ten for $0.018204585, so `full` costs about four times as much here, with nothing to gain on tasks the coder already solves.
+- Every task was approved on its first attempt, so **the retry path has only run with scripted agents**.
+- The tester produced discriminating tests for all ten; none was flaky, broken or dropped, and no check found a regression.
 
 ## Bugs found while building
 - **A model call paid for twice after a crash** (property test): a replayed output had its keys in another order, so the next prompt missed the cache.

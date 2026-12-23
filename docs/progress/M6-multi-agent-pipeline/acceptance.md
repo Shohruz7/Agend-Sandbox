@@ -22,5 +22,5 @@ Local runs on 2026-12-23 at `6c4ea08` (only docs changed after it): `make lint` 
 | Sandbox killed in the test stage, worker killed in review | ✅ | `test_recovery_docker.py::test_a_sandbox_killed_while_code_runs_the_tests`, `::test_a_worker_killed_during_the_review_is_taken_over`, both runtimes |
 | Short chaos session with `full`, nothing left | ✅ | runsc, at `f0d98d5`: 20 of 20 recovered, 8 of 8 runs passed, 0 containers and volumes left. Kills every 8–15 s. An earlier session at 3–8 s with 16 tasks failed (README). Dev check only: its report isn't in `bench/results/` |
 | `make e2e` for `coder` and `full`, both runtimes; cassettes replay | ✅ | runsc 9 passed; runc 8 passed, 1 skipped (`test_toy_replay.py` included in the runsc run) |
-| Paid pilot and toy run | ⬜ | Not run. Needs the human's OK |
+| Paid pilot and toy run | ✅ | Approved by the human, $1.00 total cap. `full` on `deepseek-flash`, runsc: pilot 1/1 for $0.008630946 (`bench/results/toy-full-deepseek-flash-20261223-62a6ac7.json`), the other nine 9/9 for $0.065187042 (`bench/results/toy-full-deepseek-flash-20261223-62a6ac7-2.json`) |
 | `make lint` and `make test` in CI | ✅ | PR #6, run 51315125798: `lint-and-test` and `test-gvisor` passed |

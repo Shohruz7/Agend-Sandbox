@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. M6 is in PR #6, with a follow-up on `task/M6-adr-followups`; its paid toy run is still open.
+**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. M6 is in PR #6, with a follow-up in PR #7.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -17,11 +17,10 @@ No milestone or ADR changes.
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
 | M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
-| M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model. Paid run not done | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
+| M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 
 ## Next
-1. M6's paid toy run with `full` (ask first)
-2. M7 spike on a GitHub runner, then ADR 0009
+1. M7 spike on a GitHub runner, then ADR 0009
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -81,6 +80,7 @@ No milestone or ADR changes.
 | What | Result | Cost | Results file | Date |
 |---|---|---|---|---|
 | Toy suite, coder only, `deepseek-flash`, runsc | 10/10 solved | $0.018204585 (price table) | `bench/results/toy-coder-deepseek-flash-20261210-b342994.json` | 2026-12-10 |
+| Toy suite, `full`, `deepseek-flash`, runsc | 10/10 solved (pilot 1/1, then 9/9) | $0.073817988 (price table) | `bench/results/toy-full-deepseek-flash-20261223-62a6ac7.json` and `bench/results/toy-full-deepseek-flash-20261223-62a6ac7-2.json` | 2026-12-23 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.
