@@ -109,9 +109,11 @@ images:
 	cd orchestrator && uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
 	cd orchestrator && uv run python -m agentsandbox.eval.prepare images $(ARGS)
 
-# Costs money. Runs a 5-task pilot and prints projected cost before the full run.
+# Costs money with a real model: it runs a 5-task pilot, prints the projected cost and stops.
+# make eval CONFIG=full ARGS="--model deepseek-flash --max-usd 5 --sandboxd unix:///sock"
+# make eval ARGS="--resume RUN_ID --confirm --sandboxd unix:///sock"
 eval:
-	@echo "make eval: available from M7"; exit 1
+	cd orchestrator && uv run python -m agentsandbox.eval run $(if $(CONFIG),--config $(CONFIG)) $(ARGS)
 
 # ARGS go to the script, e.g. make bench NAME=sandbox_start RUNTIME=runsc ARGS='--pool --concurrency 16'
 bench:

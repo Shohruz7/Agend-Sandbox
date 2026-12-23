@@ -22,7 +22,7 @@ import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
@@ -462,19 +462,25 @@ def _sh(*cmd: str) -> str:
 
 
 def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | None = None) -> Path:
-    """Write `toy-<config>-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
+    return write_results_doc("toy", summary.to_json(), out_dir, prices=prices)
+
+
+def write_results_doc(
+    suite: str, summary: Mapping[str, Any], out_dir: Path, *, prices: PriceTable | None = None
+) -> Path:
+    """Write `<suite>-<config>-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
     the recording run). Never overwrites: a second run the same day gets a suffix."""
     prices = prices or PriceTable.load()
     sha = _sh("git", "rev-parse", "HEAD")
     day = time.strftime("%Y%m%d", time.gmtime())
-    kind = f"toy-{summary.config['name']}"
-    stem = f"{kind}-{summary.model}-{day}-{sha[:7] or 'nogit'}"
+    kind = f"{suite}-{summary['config']['name']}"
+    stem = f"{kind}-{summary['model']}-{day}-{sha[:7] or 'nogit'}"
     path = out_dir / f"{stem}.json"
     n = 1
     while path.exists():
         n += 1
         path = out_dir / f"{stem}-{n}.json"
-    entry = prices.as_dict().get("models", {}).get(summary.model, {})
+    entry = prices.as_dict().get("models", {}).get(summary["model"], {})
     doc = {
         "kind": kind,
         "environment": {
@@ -483,17 +489,17 @@ def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | No
             "python": platform.python_version(),
             "os": platform.system(),
             "arch": platform.machine(),
-            "runtime": summary.runtime,
-            "isolated": summary.isolated,
-            "image": summary.image,
+            "runtime": summary["runtime"],
+            "isolated": summary["isolated"],
+            "image": summary["image"],
             # Workspace storage (ADR 0005): replay needs the same one, since directory
             # listings the model asks for come back in the filesystem's own order.
             "workspace": os.environ.get("ASBX_WORKSPACE", "volume"),
-            "image_id": _sh("docker", "image", "inspect", summary.image, "--format", "{{.Id}}"),
+            "image_id": _sh("docker", "image", "inspect", summary["image"], "--format", "{{.Id}}"),
             "price_table_checked": entry.get("checked"),
             "price_note": entry.get("note"),
         },
-        **summary.to_json(),
+        **summary,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=1) + "\n")
@@ -516,4 +522,5 @@ __all__ = [
     "resume_run",
     "run_tasks",
     "write_results",
+    "write_results_doc",
 ]

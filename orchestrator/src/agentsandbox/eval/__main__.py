@@ -1,8 +1,12 @@
-"""Run SWE-bench tasks, then grade the patches.
+"""Run SWE-bench tasks, then grade the patches and write the report.
 
-    python -m agentsandbox.eval run --tasks ID,ID --spawn-sandboxd   # writes predictions.jsonl
-    python -m agentsandbox.eval run --resume RUN_ID --sandboxd unix:///sock
-    python -m agentsandbox.eval grade DIR                            # official harness
+    python -m agentsandbox.eval run --config full --sandboxd unix:///sock   # fake model, free
+    python -m agentsandbox.eval run --model deepseek-flash --max-usd 5 --sandboxd unix:///sock
+    python -m agentsandbox.eval run --resume RUN_ID --confirm --sandboxd unix:///sock
+    python -m agentsandbox.eval grade DIR                 # official harness; report.html
+
+A paid run starts with a pilot of 5 tasks, prints what the rest would cost, and stops. With
+`--confirm` the same run goes on to the rest of its tasks, under the cap it started with.
 
 `grade` runs untrusted patches outside the sandbox: only on a throwaway host (ADR 0009).
 """
@@ -13,17 +17,33 @@ import argparse
 import asyncio
 import json
 import os
+import subprocess
 import sys
 import time
 from collections.abc import Sequence
+from dataclasses import asdict
 from pathlib import Path
+from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient
-from agentsandbox.eval.grading import PREDICTIONS, grade, write_predictions
+from agentsandbox.devtools.sandboxd import SandboxdUnavailable
+from agentsandbox.eval.grading import HARNESS, PREDICTIONS, grade, write_predictions
+from agentsandbox.eval.report import html, results
 from agentsandbox.eval.swebench import SwebenchSuite, subset_ids
 from agentsandbox.toy.__main__ import REPO_ROOT, sandboxd_socket
-from agentsandbox.toy.runner import RunSummary, resume_run, run_tasks
+from agentsandbox.toy.runner import (
+    MODELS,
+    RunError,
+    RunSummary,
+    check_model_setup,
+    resume_run,
+    run_tasks,
+    write_results_doc,
+)
 from agentsandbox.workflow.pipeline import PipelineConfig, config_names
+from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
+
+PILOT, PLAN = 5, "plan.json"
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -32,8 +52,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     r = sub.add_parser("run", allow_abbrev=False)
     r.add_argument("--tasks", default="all", help="comma-separated ids; default: the subset")
     r.add_argument("--config", default="coder", choices=config_names())
-    # Paid models come with the cost guard (pilot, projection, --confirm).
-    r.add_argument("--model", default="fake", choices=("fake",))
+    r.add_argument("--model", default="fake", choices=MODELS)
+    r.add_argument("--max-usd", type=float, help="hard cap for the whole run; required if paid")
+    r.add_argument("--confirm", action="store_true", help="with --resume: go past the pilot")
     r.add_argument("--workers", type=int, default=1)
     r.add_argument("--run-dir", type=Path, help="default: .runs/<run id>/")
     r.add_argument("--resume", metavar="RUN_ID")
@@ -42,8 +63,48 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     where.add_argument("--spawn-sandboxd", action="store_true")
     g = sub.add_parser("grade", allow_abbrev=False)
     g.add_argument("dir", type=Path, help="holds predictions.jsonl")
+    g.add_argument("--out", type=Path, help="also write the results file here (bench/results)")
     g.add_argument("--expect-resolved", action="store_true", help="exit 1 unless all are")
     return p.parse_args(argv)
+
+
+def pilot_of(ids: Sequence[str]) -> list[str]:
+    """Spread over the sorted ids, so over the repos."""
+    return list(ids[:: max(1, len(ids) // PILOT)][:PILOT])
+
+
+def projection(spent: Sequence[float], tasks: int) -> tuple[float, float]:
+    """What `tasks` cost in all: at the pilot's mean, and if every task cost its maximum."""
+    return sum(spent) / len(spent) * tasks, max(spent) * tasks
+
+
+async def _confirm(run_dir: Path, run_id: str) -> None:
+    """Add the rest of the planned tasks to the run, once."""
+    if not (run_dir / "store.db").exists():
+        raise RunError(f"no run in {run_dir}")
+    store = AsyncStore(SQLiteStore(run_dir / "store.db"))
+    rows = await store.tasks(run_id)
+    left = [i for i in _plan(run_dir)["tasks"] if i not in {r.task_id for r in rows}]
+    if not left:
+        return
+    if any(r.status != "done" for r in rows):
+        raise RunError("the pilot isn't finished: resume it without --confirm first")
+    cap = (await store.run_config(run_id))["max_usd"]
+    mean, _ = projection([r.spend.usd for r in rows], len(rows) + len(left))
+    if cap is not None and mean > cap:
+        raise RunError(f"projected ${mean:.2f} is over the run's cap of ${cap:.2f}")
+    await store.add_tasks(run_id, left)
+
+
+def _head() -> str:
+    cmd = ["git", "rev-parse", "HEAD"]
+    r = subprocess.run(cmd, cwd=REPO_ROOT, capture_output=True, text=True, check=True)  # noqa: S603
+    return r.stdout.strip()
+
+
+def _plan(run_dir: Path) -> dict[str, Any]:
+    plan: dict[str, Any] = json.loads((run_dir / PLAN).read_text())
+    return plan
 
 
 async def _run(args: argparse.Namespace, socket: str) -> tuple[Path, RunSummary]:
@@ -52,24 +113,41 @@ async def _run(args: argparse.Namespace, socket: str) -> tuple[Path, RunSummary]
     url = f"unix://{socket}"
     async with AsyncSandboxdClient(socket, default_exec_timeout_s=120) as client:
         if args.resume:
+            if args.confirm:
+                await _confirm(run_dir, run_id)
             return run_dir, await resume_run(
                 client, run_dir / "store.db", run_id, workers=args.workers, sandboxd=url
             )
         ids = subset_ids() if args.tasks == "all" else args.tasks.split(",")
         for i in ids:
             SwebenchSuite().repo(i)  # an unknown id fails before anything starts
+        run_dir.mkdir(parents=True, exist_ok=True)
+        (run_dir / PLAN).write_text(json.dumps({"tasks": ids, "git_commit": _head()}))
         return run_dir, await run_tasks(
             client,
-            ids,
+            ids if args.model == "fake" else pilot_of(ids),
             image="agentsandbox/swebench",
             trace_dir=run_dir,
             model=args.model,
             pipeline=PipelineConfig.load(args.config),
+            max_usd=args.max_usd,
             run_id=run_id,
             workers=args.workers,
             sandboxd=url,
             suite_name="swebench",
         )
+
+
+def _report(run_dir: Path, grades: dict[str, dict[str, object]], out: Path | None) -> None:
+    summary = json.loads((run_dir / "summary.json").read_text())
+    res = results(summary, grades)
+    (run_dir / "report.html").write_text(html(summary, res))
+    print(f"report: {run_dir / 'report.html'}")
+    if out is not None:
+        doc = {**summary, "run_git_commit": _plan(run_dir)["git_commit"], "harness": HARNESS}
+        # `pipeline_records`: what the engine recorded. `records` is the official result.
+        doc |= {"pipeline_records": summary["records"], **res}
+        print(f"results: {write_results_doc('swebench', doc, out)}")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -82,9 +160,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             print(f"{i:36} {g.status:12} {g.reason or ''}")
         resolved = sum(g.status == "resolved" for g in grades.values())
         print(f"resolved {resolved}/{len(ids)}")
+        if (args.dir / "summary.json").exists():
+            _report(args.dir, {i: asdict(g) for i, g in grades.items()}, args.out)
         return 1 if args.expect_resolved and resolved < len(ids) else 0
-    with sandboxd_socket(args) as socket:
-        run_dir, summary = asyncio.run(_run(args, socket))
+    try:
+        if args.resume and args.spawn_sandboxd:
+            raise RunError("--resume needs the sandboxd that holds the run's snapshots")
+        if args.confirm and not args.resume:
+            raise RunError("--confirm goes with --resume: the pilot comes first")
+        if args.resume and args.max_usd is not None:
+            raise RunError("the cap is fixed when the run starts")
+        if not args.resume:
+            check_model_setup(args.model, "off", args.max_usd, args.config)
+        with sandboxd_socket(args) as socket:
+            run_dir, summary = asyncio.run(_run(args, socket))
+    except (RunError, SandboxdUnavailable, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 2
     # Every task gets a line: one without a patch is graded as a failure, not left out.
     patches = [(r.coder.task_id, r.coder.patch) for r in summary.records]
     write_predictions(run_dir, patches)
@@ -94,6 +186,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     if summary.unfinished:
         print(f"unfinished: {', '.join(summary.unfinished)}; use --resume", file=sys.stderr)
         return 1
+    total, done = len(_plan(run_dir)["tasks"]), len(summary.records)
+    if done < total:
+        mean, worst = projection([r.coder.cost_usd for r in summary.records], total)
+        print(f"pilot: {done} of {total} tasks, ${summary.cost_usd:.4f} of ${summary.max_usd:.2f}")
+        print(f"projected for all {total}: ${mean:.2f}; ${worst:.2f} if each cost the most so far")
+        print(f"to go on: --resume {summary.run_id} --confirm")
     return 0
 
 
