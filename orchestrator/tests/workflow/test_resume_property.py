@@ -254,9 +254,10 @@ role_scripts = st.fixed_dictionaries(
     scripts=role_scripts,
     b=st.builds(
         Budgets,
-        turns=st.sampled_from([40, 2]),
+        turns=st.sampled_from([40, 40, 2]),
+        tool_calls=st.sampled_from([200, 200, 2]),
         tokens=st.sampled_from([1_500_000] * 3 + [2000]),
-        cost_usd=st.just(1000.0),
+        cost_usd=st.sampled_from([1000.0] * 4 + [2.0]),
     ),
     data=st.data(),
 )

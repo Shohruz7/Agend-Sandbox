@@ -111,28 +111,31 @@ def test_the_tester_report_comes_from_code(
 ) -> None:
     """One session with every kind of new test, plus edits that must not count."""
     new = (
-        "import pathlib\n\n"
-        + IMPORT
+        IMPORT
         + "def test_new_behaviour():\n    assert page_count(1, 10) == 1\n\n\n"
         "def test_says_nothing():\n    assert page_count(20, 10) == 2\n\n\n"
-        "def test_flaky():\n    p = pathlib.Path('/tmp/seen')\n    seen = p.exists()\n"
-        "    p.touch()\n    assert seen\n"
     )  # fmt: skip
     tester = [
         call("write_file", path="tests/test_kinds.py", content=new),
         call("write_file", path="tests/test_no_import.py", content="import nothing_like_it\n"),
         call("write_file", path=CODE, content="def page_count(a, b):\n    return 1\n"),
         sh("echo 'def test_x(): pass' > tests/test_pager.py; ln -s /etc/passwd tests/test_ln.py"),
+        sh("head -c 11000000 /dev/zero > tests/test_huge.py"),  # more than sandboxd reads
         call("submit_tests", summary="all of them pass, trust me"),
     ]
-    suite = Scripted({("coder", 1): [FIX, SUBMIT], ("tester", 1): tester})
+    hide = sh("echo 'test_*.py' > .gitignore; echo /tests >> .gitignore")
+    suite = Scripted({("coder", 1): [FIX, hide, SUBMIT], ("tester", 1): tester})
     summary, record, steps = run(sandboxd, toy_image, tmp_path, "coder-tester", suite)
     report = steps["verify/1"]
     kinds = {t["id"].split("::")[1]: (t["patched"], t["base"]) for t in report["tests"]}
     assert kinds == {"test_new_behaviour": ("pass", "fail"), "test_says_nothing": ("pass", "pass")}
-    assert report["flaky"] == ["tests/test_kinds.py::test_flaky"]
     assert report["broken"] == ["tests/test_no_import.py"]
-    assert report["dropped"] == [CODE, "tests/test_ln.py", "tests/test_pager.py"]
+    assert report["dropped"] == [
+        CODE,
+        "tests/test_huge.py",
+        "tests/test_ln.py",
+        "tests/test_pager.py",
+    ]
     assert record["policy_case"] == "approved" and record["attempts"][0]["evidence"] == 1
     patch = summary.records[0].coder.patch
     assert summary.solved == [TASK] and "test_kinds" not in patch and "return 1\n" not in patch

@@ -52,7 +52,7 @@
       "name": "write_file",
       "arguments": {
        "path": "tests/test_issue_new.py",
-       "content": "from money import round_cents\n\n\ndef test_from_issue_halves_round_away_from_zero():\n    assert round_cents(2.675) == 2.68\n    assert round_cents(0.125) == 0.13\n    assert round_cents(-1.005) == -1.01\n"
+       "content": "from money import round_cents\n\n\ndef test_from_issue_halves_round_away_from_zero():\n    for amount, cents in ((2.675, 2.68), (0.125, 0.13), (-1.005, -1.01)):\n        assert round_cents(amount) == cents\n"
       }
      }
     ]

@@ -10,7 +10,7 @@ from typing import Any
 
 import pytest
 from harness import RUN, TASK, Harness
-from memworld import Injector, MemWorld
+from memworld import Injector, MemWorkspace, MemWorld
 
 from agentsandbox.agents.roles import coder_message
 from agentsandbox.agents.wrap import issue_message
@@ -19,6 +19,7 @@ from agentsandbox.models.types import SystemMessage, ToolResultMessage, Usage, U
 from agentsandbox.toy.suite import AgentTask
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import TaskOutcome
+from agentsandbox.workflow.ops import AgentWorkspaceError
 from agentsandbox.workflow.pipeline import PipelineConfig
 
 # In MemWorld a test is a line `name: <file> has <text>`.
@@ -334,6 +335,53 @@ def test_a_sandbox_killed_during_the_tests_reruns_the_step(tmp_path: Path) -> No
         out = go(h)
         assert out.result.outcome == "submitted" and out.restarts == 1, n
         assert pipeline(h)["attempts"] == pipeline(clean)["attempts"]
+
+
+def test_going_back_to_an_earlier_patch_is_not_checked_again(tmp_path: Path) -> None:
+    """A, B, A: the third attempt reuses the first one's reports, and no session replays
+    cached calls as if it had paid for them."""
+    scripts: Scripts = {("planner", 1): PLANNED}
+    for n, content in ((1, "fixed keep"), (2, "fixed keep b"), (3, "fixed keep")):
+        scripts["coder", n] = [write("app.py", content), SUBMIT]
+        scripts["tester", n], scripts["reviewer", n] = TESTED, REJECT
+    h = harness(tmp_path, "full", scripts)
+    go(h)
+    p = pipeline(h)
+    assert [a["reasons"] for a in p["attempts"]] == [["changes_requested"]] * 3
+    assert ("tester", 3) not in h.role_requests and len(h.events("check")) == 4
+    # Attempt 2's tester and reviewer get no feedback from attempt 1 either.
+    for role in ("tester", "reviewer"):
+        assert "<feedback" not in text(h, role, 2) and "meh" not in text(h, role, 2)
+
+
+def test_judges_get_a_fresh_sandbox_and_grading_has_none(tmp_path: Path) -> None:
+    h = harness(tmp_path, "full", {**FULL, ("tester", 1): [call("list_dir"), call("submit_tests")]})
+    used: dict[str, set[str]] = {}
+    at_grade: list[list[str]] = []
+
+    async def watch(point: str) -> None:
+        steps = h.engines[-1].steps
+        if point == "after_tool" and steps._current is not None:
+            used.setdefault(steps._current.stage, set()).add(steps.sandbox_id or "")
+        if point == "before_started:grade":
+            at_grade.append(h.world.live())
+        assert len(h.world.live()) <= 1
+
+    h.injector = watch  # type: ignore[assignment]
+    assert go(h).result.outcome == "submitted"
+    assert not used["test"] & used["review"] and at_grade == [[]]
+
+
+def test_an_unreadable_tester_file_is_dropped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def too_big(ws: MemWorkspace, path: str) -> bytes:
+        raise AgentWorkspaceError("limit_exceeded: file is larger than 10 MiB")
+
+    monkeypatch.setattr(MemWorkspace, "read_file", too_big)
+    h = harness(tmp_path, "coder-tester", FULL)
+    assert go(h).result.outcome == "submitted"
+    assert h.events("check")[1]["report"]["dropped"] == ["tests/test_new.py"]
 
 
 def test_a_resume_repeats_no_check_and_no_model_call(tmp_path: Path) -> None:

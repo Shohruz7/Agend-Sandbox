@@ -93,6 +93,7 @@ def test_a_bad_config_is_refused(tmp_path: Path) -> None:
         ({"check": {"applied": False, "error": "x"}}, "patch_apply_failed"),
         ({"check": REGRESSED}, "regression"),
         ({"check": OWN_FAILS}, "coder_test_failed"),
+        ({"check": check(error="base: timeout")}, "check_unfinished"),
         ({"new_tests": verified(("fail", "fail"))}, "new_test_failed"),
         ({"review": CHANGES}, "changes_requested"),
         ({"end": {"ended_by": "stalled", "kind": "stalled"}}, "stalled"),

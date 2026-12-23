@@ -52,7 +52,7 @@
       "name": "write_file",
       "arguments": {
        "path": "tests/test_issue_new.py",
-       "content": "from leaderboard import rank\n\n\ndef test_from_issue_ties_are_alphabetical():\n    assert rank({\"carol\": 5, \"bob\": 7, \"alice\": 7}) == [\n        (1, \"alice\", 7),\n        (1, \"bob\", 7),\n        (3, \"carol\", 5),\n    ]\n"
+       "content": "from leaderboard import rank\n\n\ndef test_from_issue_ties_are_alphabetical():\n    names = [name for _, name, _ in rank({\"zoe\": 1, \"dan\": 4, \"ann\": 4})]\n    assert names == [\"ann\", \"dan\", \"zoe\"]\n"
       }
      }
     ]

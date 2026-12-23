@@ -13,10 +13,26 @@ from pathlib import PurePosixPath
 from agentsandbox.client import AsyncSandboxdClient, NotFound
 from agentsandbox.tools import SandboxFailure
 
-_STATUS = re.compile(r"^(PASSED|FAILED|ERROR|SKIPPED|XFAIL|XPASS) (\S+)", re.MULTILINE)
+# `PASSED <id>`; the others may add ` - <message>`. Parametrized ids can hold spaces.
+_STATUS = re.compile(
+    r"^(?:(PASSED) (.+)|(FAILED|ERROR|SKIPPED|XFAIL|XPASS) (.+?)(?: - .*)?)$", re.MULTILINE
+)
 _SUMMARY = "short test summary info"
 CONFLICT = "CONFLICT"
+FAILING = ("FAILED", "ERROR")
 _PATHS = re.compile(r"^diff --git a/(\S+) b/(\S+)$", re.MULTILINE)
+
+SUSPICIOUS = re.compile(
+    r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|pytest\.py"
+    r"|sitecustomize\.py|usercustomize\.py|[^/]+\.pth)$"
+    r"|(^|/)_?pytest/|^hidden_tests/"
+    r"|^[^/]+\.py$"  # a new or changed top-level module: shadows imports from the cwd
+)
+# What pytest reads its settings from. A patch's version of these is not used in the checks:
+# it could deselect or rename away the tests that catch it.
+_PYTEST_CONFIG = re.compile(
+    r"(^|/)(\.?pytest\.(ini|toml)|tox\.ini|setup\.cfg|pyproject\.toml|conftest\.py)$"
+)
 
 MAX_TEST_FILES = 20
 TEST_TIMEOUT_S = 300
@@ -36,8 +52,9 @@ def parse_statuses(output: str) -> dict[str, str]:
         return {}
     out: dict[str, str] = {}
     for m in _STATUS.finditer(output, start):
-        status, test_id = m.group(1), m.group(2)
-        out[test_id] = CONFLICT if test_id in out else status
+        status, test_id = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        failed_twice = {status, out.get(test_id)} <= set(FAILING)
+        out[test_id] = "FAILED" if failed_twice else CONFLICT if test_id in out else status
     return out
 
 
@@ -56,6 +73,10 @@ def command(targets: Sequence[str]) -> list[str]:
 def is_test_file(path: str) -> bool:
     name = PurePosixPath(path).name
     return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+
+
+def is_pytest_config(path: str) -> bool:
+    return _PYTEST_CONFIG.search(path) is not None
 
 
 def in_test_dir(path: str) -> bool:

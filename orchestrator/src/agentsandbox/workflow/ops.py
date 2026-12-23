@@ -15,6 +15,7 @@ from __future__ import annotations
 import asyncio
 import copy
 import logging
+import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
@@ -105,6 +106,8 @@ class Workspace(Protocol):
 
     async def write_files(self, files: Mapping[str, bytes]) -> None: ...
 
+    async def remove_files(self, paths: Sequence[str]) -> None: ...
+
     async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun: ...
 
 
@@ -149,7 +152,9 @@ _DIFF_HASH = (
 # From a live sandbox these mean the agent's changes are in the way (a directory where a
 # file was, a link out of the workspace), not that infrastructure failed.
 _PATH_ERRORS = (InvalidPath, InvalidRequest, LimitExceeded, NotFound)
-_CHANGES = STAGE_ASIDE + 'git diff --cached --raw --no-abbrev --no-renames -z "$1"'
+# Ignored files too: a patch's .gitignore must not hide the tester's files.
+_CHANGES = STAGE_ASIDE + 'git add -A -f; git diff --cached --raw --no-abbrev --no-renames -z "$1"'
+_CACHES = re.compile(r"(^|/)(__pycache__|\.pytest_cache)/|\.pyc$")
 _REGULAR = ("100644", "100755")
 
 
@@ -159,6 +164,7 @@ def parse_raw_diff(out: str) -> list[Change]:
     return [
         Change(path, meta.split()[4][0], meta.split()[1] in _REGULAR, meta.split()[3])
         for meta, path in zip(fields[::2], fields[1::2], strict=False)
+        if not _CACHES.search(path)
     ]
 
 
@@ -225,6 +231,15 @@ class DockerWorkspace:
                 await self.client.write_file(self.sandbox_id, path, data)
         except _PATH_ERRORS as e:
             await self._attribute(str(e))
+
+    async def remove_files(self, paths: Sequence[str]) -> None:
+        if not paths:
+            return
+        r = await self.client.exec(
+            self.sandbox_id, ["rm", "-f", "--", *paths], env=WORKSPACE_ENV, timeout_s=60
+        )
+        if not r.ok:
+            await self._attribute(f"rm failed (exit {r.exit_code}): {r.stderr[:300]}")
 
     async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun:
         r = await self.client.exec(

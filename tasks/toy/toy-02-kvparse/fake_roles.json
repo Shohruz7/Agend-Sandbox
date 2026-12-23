@@ -52,7 +52,7 @@
       "name": "write_file",
       "arguments": {
        "path": "tests/test_issue_new.py",
-       "content": "from kvconf.parser import parse\n\n\ndef test_from_issue_only_the_first_equals_sign_separates():\n    assert parse(\"url = https://example.com/?a=1&b=2\") == {\"url\": \"https://example.com/?a=1&b=2\"}\n    assert parse(\"token = YWI==\") == {\"token\": \"YWI==\"}\n\n\ndef test_from_issue_a_wrong_expectation():\n    assert parse(\"a = b = c\") == {\"a = b\": \"c\"}\n"
+       "content": "from kvconf.parser import parse\n\n\ndef test_from_issue_only_the_first_equals_sign_separates():\n    got = parse(\"link = https://example.org/?x=1&y=2\")\n    assert got[\"link\"] == \"https://example.org/?x=1&y=2\"\n    assert parse(\"token = YWI==\") == {\"token\": \"YWI==\"}\n\n\ndef test_from_issue_a_wrong_expectation():\n    assert parse(\"a = b = c\") == {\"a = b\": \"c\"}\n"
       }
      }
     ]
@@ -115,7 +115,7 @@
       "name": "write_file",
       "arguments": {
        "path": "tests/test_regression.py",
-       "content": "from kvconf.parser import parse\n\n\ndef test_from_issue_only_the_first_equals_sign_separates():\n    assert parse(\"url = https://example.com/?a=1&b=2\") == {\"url\": \"https://example.com/?a=1&b=2\"}\n    assert parse(\"token = YWI==\") == {\"token\": \"YWI==\"}\n"
+       "content": "from kvconf.parser import parse\n\n\ndef test_from_issue_only_the_first_equals_sign_separates():\n    got = parse(\"link = https://example.org/?x=1&y=2\")\n    assert got[\"link\"] == \"https://example.org/?x=1&y=2\"\n    assert parse(\"token = YWI==\") == {\"token\": \"YWI==\"}\n"
       }
      }
     ]
@@ -152,7 +152,7 @@
       "name": "write_file",
       "arguments": {
        "path": "tests/test_issue_new.py",
-       "content": "from kvconf.parser import parse\n\n\ndef test_from_issue_only_the_first_equals_sign_separates():\n    assert parse(\"url = https://example.com/?a=1&b=2\") == {\"url\": \"https://example.com/?a=1&b=2\"}\n    assert parse(\"token = YWI==\") == {\"token\": \"YWI==\"}\n"
+       "content": "from kvconf.parser import parse\n\n\ndef test_from_issue_only_the_first_equals_sign_separates():\n    got = parse(\"link = https://example.org/?x=1&y=2\")\n    assert got[\"link\"] == \"https://example.org/?x=1&y=2\"\n    assert parse(\"token = YWI==\") == {\"token\": \"YWI==\"}\n"
       }
      }
     ]

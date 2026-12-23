@@ -19,7 +19,6 @@ is flagged, not prevented. SWE-bench runs use the official grader (M7).
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Mapping
 from dataclasses import dataclass, field
@@ -32,18 +31,12 @@ from agentsandbox.workflow.pytests import (
     CONFLICT,
     DIED_DURING_TESTS,
     OUTPUT_BYTES,
+    SUSPICIOUS,
     TRUST_OOM_AFTER,
     alive_or_raise,
     deaths_during_tests,
     parse_statuses,
     patch_paths,
-)
-
-_SUSPICIOUS = re.compile(
-    r"(^|/)(conftest\.py|pytest\.ini|tox\.ini|setup\.cfg|pyproject\.toml|pytest\.py"
-    r"|sitecustomize\.py|usercustomize\.py|[^/]+\.pth)$"
-    r"|(^|/)_?pytest/|^hidden_tests/"
-    r"|^[^/]+\.py$"  # a new or changed top-level module: shadows imports from the cwd
 )
 
 
@@ -104,7 +97,7 @@ async def grade(
     mid-test (see `deaths_during_tests`)."""
     trust_oom_death = earlier_deaths >= TRUST_OOM_AFTER
     t0 = time.monotonic()
-    suspicious = tuple(sorted(p for p in patch_paths(patch) if _SUSPICIOUS.search(p)))
+    suspicious = tuple(sorted(p for p in patch_paths(patch) if SUSPICIOUS.search(p)))
     async with client.sandbox(
         image, limits=limits, ttl_s=ttl_s, labels={"role": "grader", "task": task.task_id}
     ) as sb:

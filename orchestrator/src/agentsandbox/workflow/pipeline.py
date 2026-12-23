@@ -77,13 +77,18 @@ class Attempt:
     new_tests: Mapping[str, Any] | None = None
     review: Mapping[str, Any] | None = None  # {"verdict", "reasons"}, or {"failed": why}
     error: str | None = None  # reading the patch failed
-    # The patch is the previous attempt's: the reports are too, and so are its reasons.
+    # The patch is an earlier attempt's: the reports are too, and so are its reasons.
     repeats: tuple[str, ...] = ()
 
     @property
     def cut_short(self) -> bool:
         """The coder was stopped (stalled, or out of turns): never approved."""
         return self.end.get("kind") in _SESSION_ENDS
+
+    @property
+    def unfinished(self) -> bool:
+        """The test check was cut short: it says nothing for the patch, so no approval."""
+        return self.check is not None and self.check["applied"] and bool(self.check["error"])
 
     @property
     def tests_clean(self) -> bool:
@@ -125,6 +130,8 @@ def reasons(a: Attempt) -> list[str]:
             out.append("review_failed")
         elif a.review["verdict"] != "approve":
             out.append("changes_requested")
+    if a.unfinished:
+        out.append("check_unfinished")
     if a.cut_short:
         out.append(str(a.end["kind"]))
     return out + [r for r in a.repeats if r not in out]
@@ -166,6 +173,7 @@ _WHY = {
     "patch_too_large": "The patch was too large to use.",
     "patch_apply_failed": "The patch does not apply to the original code.",
     "regression": "Existing tests that passed before the patch fail with it.",
+    "check_unfinished": "The test run was cut short, so it can't confirm the patch.",
     "coder_test_failed": "Tests you added fail.",
     "new_test_failed": "New tests, written by another agent, fail with the patch. "
     "They may be wrong: check them against the issue.",
@@ -182,7 +190,7 @@ def feedback(cfg: PipelineConfig, attempts: Sequence[Attempt]) -> str:
     lines = [f"Attempt {last.number} of {cfg.max_attempts} was not accepted:"]
     lines += [f"- {_WHY.get(r, r)}" for r in reasons(last)]
     if last.repeats:
-        lines.append("- The patch is the same as in the attempt before it.")
+        lines.append("- The patch is the same as in an earlier attempt.")
     for a in attempts[:-1]:
         lines.append(f"Attempt {a.number} was not accepted either: {', '.join(reasons(a))}.")
     check = last.check or {}
@@ -225,6 +233,7 @@ def review_report(a: Attempt) -> dict[str, Any]:
     if new is not None:
         report["new_tests"] = new["tests"]
         report["new_tests_that_could_not_run"] = new["broken"]
+        report["other_edits_by_the_tester_dropped"] = new["dropped"]
         n = a.evidence
         report["summary"] = (
             f"{n} new test(s) fail on the original code and pass with the patch"

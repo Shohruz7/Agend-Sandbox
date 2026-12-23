@@ -218,6 +218,11 @@ class MemWorkspace:
         self._check()
         self.sb.files.update({p: d.decode() for p, d in files.items()})
 
+    async def remove_files(self, paths: Sequence[str]) -> None:
+        self._check()
+        for p in paths:
+            self.sb.files.pop(p, None)
+
     async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun:
         """A test file here is lines `test_name: <file> has <text>`, or `test_name: flaky`
         (fails on every odd test run of the world). Printed like pytest's summary."""

@@ -52,7 +52,7 @@
       "name": "write_file",
       "arguments": {
        "path": "tests/test_issue_new.py",
-       "content": "import pytest\n\nfrom appconfig import ConfigError, load_config\n\n\ndef test_from_issue_a_broken_file_names_the_line(tmp_path):\n    p = tmp_path / \"app.json\"\n    p.write_text('{\\n  \"workers\": 8,\\n  \"debug\": tru\\n}\\n')\n    with pytest.raises(ConfigError, match=\"3\"):\n        load_config(str(p))\n"
+       "content": "import pytest\n\nfrom appconfig import ConfigError, load_config\n\n\ndef test_from_issue_a_broken_file_names_the_line(tmp_path):\n    broken = tmp_path / \"broken.json\"\n    broken.write_text('{\\n\"a\": 1,\\n\"b\": oops\\n}')\n    with pytest.raises(ConfigError, match=\"3\"):\n        load_config(str(broken))\n"
       }
      }
     ]

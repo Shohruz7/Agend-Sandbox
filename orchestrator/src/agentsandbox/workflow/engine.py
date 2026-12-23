@@ -191,6 +191,7 @@ class TaskEngine:
 
         # `stop` is what ended the task early (a budget, a failure); None if nothing did.
         end, stop = await self._attempts(task)
+        await self.steps.drop_sandbox()  # the grader creates its own; one at a time per task
         policy_case, chosen = await self._select()
         patch = chosen.patch if chosen else ""
         truncated = chosen.truncated if chosen else False
@@ -361,7 +362,8 @@ class TaskEngine:
         session.base_sha = self._setup_out["base_sha"]
         session.last_diff = diff
         session.detector = LoopDetector(diff)
-        if self.steps.last_snapshot != start:
+        # Judges always get a fresh sandbox: the tester may have left something running.
+        if role.name != "coder" or self.steps.last_snapshot != start:
             await self.steps.restart_from(start)
         done = self.steps.done(StepKey(f"{role.stage}_end", attempt, 0))
         stop: dict[str, Any] | None = None
@@ -427,8 +429,8 @@ class TaskEngine:
         self, task: AgentTask, plan: dict[str, Any] | None, attempt: pl.Attempt
     ) -> pl.Attempt:
         """Run the enabled checks in order; the first rejection skips the rest."""
-        previous = self.attempts[-1] if self.attempts else None
-        if previous is not None and attempt.patch == previous.patch:
+        previous = next((a for a in reversed(self.attempts) if a.patch == attempt.patch), None)
+        if previous is not None:
             return replace(
                 attempt,
                 check=previous.check,
@@ -452,8 +454,8 @@ class TaskEngine:
             message = roles.tester_message(task.issue, plan, patch)
             end = await self._role(TESTER, n, message, check["snapshot_id"], check["diff_hash"])
             written = self.steps.last_snapshot or ""
-            if "kind" in end:  # the tester failed: no evidence, and the report says so
-                tests = no_new_tests(failed=end["kind"])
+            if end["ended_by"] != "submit":  # no evidence, and the report says so
+                tests = no_new_tests(failed=end.get("kind") or end["ended_by"])
             else:
                 tests = await self._check_step(
                     StepKey("verify", n, 0),
@@ -461,6 +463,7 @@ class TaskEngine:
                     written,
                     lambda: verify_tests(
                         self.steps,
+                        task.files,
                         written,
                         check["snapshot_id"],
                         setup["snapshot_id"],
@@ -469,7 +472,11 @@ class TaskEngine:
                     ),
                 )
             attempt = replace(attempt, new_tests=tests)
-        if self.pipeline.reviewer and attempt.tests_clean and not attempt.cut_short:
+        if (
+            self.pipeline.reviewer
+            and attempt.tests_clean
+            and not (attempt.cut_short or attempt.unfinished)
+        ):
             message = roles.reviewer_message(task.issue, patch, pl.review_report(attempt))
             end = await self._role(REVIEWER, n, message, check["snapshot_id"], check["diff_hash"])
             attempt = replace(attempt, review=end.get("answer") or {"failed": end["ended_by"]})

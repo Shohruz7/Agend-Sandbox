@@ -5,63 +5,78 @@
 - `verify_tests`: collect the tester's new test files and run them on the patched and the
   base code. Nothing the tester claimed is used.
 
-Each side runs in its own fresh sandbox, one after the other. Both return plain JSON, which
-becomes the step's output.
+Every pytest run gets its own fresh sandbox, one after the other. The code under test is
+untrusted, so a result that is missing or unreadable is never read as a pass. It can still
+forge pytest's output from inside the process; the reports list `suspicious` paths, as the
+toy grader does. Both steps return plain JSON, which becomes the step's output.
 """
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from typing import Any
 
-from agentsandbox.workflow.ops import AgentWorkspaceError, Change, Workspace
+from agentsandbox.workflow.ops import AgentWorkspaceError, Change, TestRun, Workspace
 from agentsandbox.workflow.pytests import (
     CONFLICT,
+    FAILING,
+    MAX_TEST_FILES,
+    SUSPICIOUS,
     deaths_during_tests,
     failure_excerpt,
     in_test_dir,
+    is_pytest_config,
     is_test_file,
     nearest_tests,
     parse_statuses,
 )
 from agentsandbox.workflow.steps import StepRunner
 
+_BAD = (*FAILING, CONFLICT)
+Prepare = Callable[[Workspace], Awaitable[None]]
 RERUNS = 3
-MAX_RERUN_TESTS = 20
+# A new test that fails on the base is the normal case, so one more run confirms it.
+BASE_RERUNS = 1
 MAX_FAILURES = 10  # with output; feedback shows no more
 MAX_NEW_FILES = 10
 MAX_NEW_FILE_BYTES = 64 * 1024
-_BAD = ("FAILED", "ERROR")
+MAX_CODER_FILES = 100
 
 
-async def _run(
-    ws: Workspace, targets: Sequence[str], deaths: int
-) -> tuple[dict[str, str], set[str], str, str | None]:
-    """(statuses, flaky ids, output, killed). A test that failed and then passed in one of
-    up to `RERUNS` reruns is flaky."""
-    if not targets:
-        return {}, set(), "", None
-    first = await ws.run_tests(targets, deaths)
-    statuses = parse_statuses(first.output)
-    failing = sorted(t for t, s in statuses.items() if s in _BAD)[:MAX_RERUN_TESTS]
-    flaky: set[str] = set()
-    for _ in range(RERUNS if first.killed is None else 0):
-        if not failing:
-            break
-        again = await ws.run_tests(failing, deaths)
-        if again.killed is not None:
-            break
-        now = parse_statuses(again.output)
-        # A file that failed to import shows up under its own path, and as tests once it does.
-        passed = {
-            t
-            for t in failing
-            if now.get(t) == "PASSED"
-            or ("::" not in t and t not in now and any(k.startswith(t + "::") for k in now))
-        }
-        flaky |= passed
-        failing = [t for t in failing if t not in passed]
-    return statuses, flaky, first.output, first.killed
+class _Runner:
+    """Runs a list of test files from a snapshot, after `prepare` has readied the files."""
+
+    def __init__(self, steps: StepRunner) -> None:
+        self.steps = steps
+        self.deaths = deaths_during_tests(steps.previous_error)
+
+    async def run(self, start: str, prepare: Prepare, targets: Sequence[str]) -> TestRun:
+        if not targets:
+            return TestRun("", None)
+        await self.steps.restart_from(start)
+        ws = await self.steps.sandbox()
+        await prepare(ws)
+        return await ws.run_tests(targets, self.deaths)
+
+    async def flaky(
+        self, start: str, prepare: Prepare, targets: Sequence[str], failing: set[str], reruns: int
+    ) -> set[str]:
+        """Which of `failing` pass in a rerun. The whole list runs again, from the start: a
+        test that fails only after another one, every time, is not flaky."""
+        out: set[str] = set()
+        for _ in range(reruns):
+            if not failing - out:
+                break
+            now = parse_statuses((await self.run(start, prepare, targets)).output)
+            out |= {t for t in failing if _passed(t, now)}
+        return out
+
+
+def _passed(test_id: str, statuses: Mapping[str, str]) -> bool:
+    if "::" in test_id:
+        return statuses.get(test_id) == "PASSED"
+    # A file that failed to import: fine now if it isn't listed and its tests are.
+    return test_id not in statuses and any(_file_of(t) == test_id for t in statuses)
 
 
 def _counts(statuses: Mapping[str, str]) -> dict[str, int]:
@@ -69,6 +84,16 @@ def _counts(statuses: Mapping[str, str]) -> dict[str, int]:
         "passed": sum(s == "PASSED" for s in statuses.values()),
         "failed": sum(s in _BAD for s in statuses.values()),
     }
+
+
+def _killed(**runs: TestRun) -> str | None:
+    """Which runs were cut short, if any."""
+    cut = [f"{name}: {r.killed}" for name, r in runs.items() if r.killed]
+    return f"test run cut short ({'; '.join(cut)})" if cut else None
+
+
+async def _nothing(ws: Workspace) -> None:
+    return None
 
 
 def _file_of(test_id: str) -> str:
@@ -96,7 +121,6 @@ async def _check_patch(
     base_snapshot: str,
     base_sha: str,
 ) -> dict[str, Any]:
-    deaths = deaths_during_tests(steps.previous_error)
     await steps.restart_from(base_snapshot)
     ws = await steps.sandbox()
     error = await ws.apply_patch(patch)
@@ -108,49 +132,68 @@ async def _check_patch(
     changed = {c.path: c.blob for c in changes}
     diff_hash = await ws.diff_hash(base_sha)
 
-    # The base version of every test file the patch touched, so editing or deleting a test
-    # can't make it pass.
-    existing = nearest_tests(files, changed)
-    restored = sorted(
-        p for p in files if p in changed and (in_test_dir(p) or p.endswith("conftest.py"))
-    )
-    await ws.write_files({p: files[p] for p in restored})
-    added = sorted(
-        c.path for c in changes if c.status == "A" and c.regular and is_test_file(c.path)
-    )
-    after, flaky, output, killed = await _run(ws, [*existing, *added], deaths)
+    # Existing tests run in their base version, so editing or deleting one can't make it
+    # pass. The edited files run too, for the tests the coder added to them.
+    edited = [c.path for c in changes if c.status == "M" and c.regular and is_test_file(c.path)]
+    existing = [*edited, *(p for p in nearest_tests(files, changed) if p not in edited)]
+    existing = existing[:MAX_TEST_FILES]
+    added = [c.path for c in changes if c.status == "A" and c.regular and is_test_file(c.path)]
+    own_files = [*(p for p in edited if p in existing), *added[:MAX_CODER_FILES]]
+    restored = sorted(p for p in files if p in changed and in_test_dir(p))
+    configured = pytest_config(files, changed)
 
-    await steps.restart_from(base_snapshot)
-    before: dict[str, str] = {}
-    if existing:
-        ws = await steps.sandbox()
-        before = parse_statuses((await ws.run_tests(existing, deaths)).output)
+    async def original_tests(ws: Workspace) -> None:
+        await configured(ws)
+        await ws.write_files({p: files[p] for p in restored})
 
+    tests = _Runner(steps)
+    patched = await tests.run(snapshot, original_tests, existing)
+    base = await tests.run(base_snapshot, _nothing, existing)
+    after, before = parse_statuses(patched.output), parse_statuses(base.output)
     # A test that passed on the base and is missing now counts too: the run was cut short,
     # or the patch stopped it from being collected.
-    regressions = sorted(t for t, s in before.items() if s == "PASSED" and after.get(t) != "PASSED")
-    regressions = [t for t in regressions if t not in flaky]
-    own = {t: s for t, s in after.items() if _file_of(t) in added}
-    coder_failed = sorted(t for t, s in own.items() if s in _BAD and t not in flaky)
-    if killed is not None:  # a file whose tests never got to report
-        reported = {_file_of(t) for t in own}
-        coder_failed += [p for p in added if p not in reported]
+    regressed = {t for t, s in before.items() if s == "PASSED" and after.get(t) != "PASSED"}
+    flaky = await tests.flaky(
+        snapshot, original_tests, existing, regressed, 0 if patched.killed else RERUNS
+    )
+
+    mine = await tests.run(snapshot, configured, own_files)
+    own = {
+        t: s
+        for t, s in parse_statuses(mine.output).items()
+        if _file_of(t) in added or (t not in before and _file_of(t) not in before)
+    }
+    own_failing = {t for t, s in own.items() if s in _BAD}
+    if mine.killed:  # files whose tests never got to report
+        own_failing |= set(own_files) - {_file_of(t) for t in own}
+    else:
+        flaky |= await tests.flaky(snapshot, configured, own_files, own_failing, RERUNS)
+    regressions, own_failed = sorted(regressed - flaky), sorted(own_failing - flaky)
     return {
         "applied": True,
-        "error": f"tests killed: {killed}" if killed else None,
+        "error": _killed(patched=patched, base=base, added=mine),
         "snapshot_id": snapshot,
         "diff_hash": diff_hash,
         "changed": changed,
-        "existing": {
-            **_counts({t: s for t, s in after.items() if _file_of(t) in existing}),
-            "regressions": regressions,
-        },
-        "coder_tests": {**_counts(own), "failing": coder_failed},
+        "existing": {**_counts(after), "regressions": regressions},
+        "coder_tests": {**_counts(own), "failing": own_failed},
         "flaky": sorted(flaky),
         "restored": restored,
-        "failures": _failures(output, regressions, "existing test", {})
-        + _failures(output, coder_failed, "test you added", {}),
+        "suspicious": sorted(p for p in changed if SUSPICIOUS.search(p)),
+        "failures": _failures(patched.output, regressions, "existing test", {})
+        + _failures(mine.output, own_failed, "test you added", {}),
     }
+
+
+def pytest_config(files: Mapping[str, bytes], changed: Collection[str]) -> Prepare:
+    """Put pytest's settings back to the base repo's."""
+    ours = [p for p in changed if is_pytest_config(p)]
+
+    async def prepare(ws: Workspace) -> None:
+        await ws.remove_files(sorted(p for p in ours if p not in files))
+        await ws.write_files({p: files[p] for p in ours if p in files})
+
+    return prepare
 
 
 def _failures(
@@ -193,7 +236,10 @@ async def _collect(
 async def _new_test(ws: Workspace, c: Change) -> str | None:
     if c.status != "A" or not c.regular or not is_test_file(c.path) or "\ufffd" in c.path:
         return None
-    data = await ws.read_file(c.path)
+    try:
+        data = await ws.read_file(c.path)
+    except AgentWorkspaceError:  # e.g. larger than sandboxd reads
+        return None
     if len(data) > MAX_NEW_FILE_BYTES:
         return None
     try:
@@ -217,54 +263,75 @@ def no_new_tests(**fields: Any) -> dict[str, Any]:
 
 async def verify_tests(
     steps: StepRunner,
+    files: Mapping[str, bytes],
     tester_snapshot: str,
     patched_snapshot: str,
     base_snapshot: str,
     base_sha: str,
     coder_files: Mapping[str, str],
 ) -> dict[str, Any]:
-    deaths = deaths_during_tests(steps.previous_error)
+    tests = _Runner(steps)
     code: dict[str, str] = {}
     dropped: list[str] = []
     if tester_snapshot != patched_snapshot:
         await steps.restart_from(tester_snapshot)
         code, dropped = await _collect(await steps.sandbox(), base_sha, coder_files)
-    paths = sorted(code)
-    data = {p: t.encode() for p, t in code.items()}
-    runs = []
-    for snapshot in (patched_snapshot, base_snapshot) if paths else ():
-        await steps.restart_from(snapshot)
-        ws = await steps.sandbox()
-        try:
-            await ws.write_files(data)
-        except AgentWorkspaceError as e:  # e.g. a directory that is a file on this side
-            return no_new_tests(broken=paths, dropped=dropped, error=str(e))
-        runs.append(await _run(ws, paths, deaths))
-    if not runs:
+    if not code:
         return no_new_tests(dropped=dropped)
-    (after, flaky_after, output, killed), (before, flaky_before, _, _) = runs
-    flaky = flaky_after | flaky_before
-    # A file that can't be imported says nothing about the patch, and an id printed twice
-    # can't be trusted: neither is evidence, and neither rejects the patch.
-    broken = sorted(t for t, s in after.items() if "::" not in t or s == CONFLICT)
-    if killed is not None:
-        broken += [p for p in paths if p not in {_file_of(t) for t in after}]
-    tests = [
+    paths = sorted(code)
+    configured = pytest_config(files, coder_files)
+
+    async def on_base(ws: Workspace) -> None:
+        await ws.write_files({p: t.encode() for p, t in code.items()})
+
+    async def on_patched(ws: Workspace) -> None:
+        await configured(ws)
+        await on_base(ws)
+
+    try:
+        patched = await tests.run(patched_snapshot, on_patched, paths)
+        base = await tests.run(base_snapshot, on_base, paths)
+        after, before = parse_statuses(patched.output), parse_statuses(base.output)
+        # An id that both passed and failed can't be trusted either way.
+        ids = {t: s for t, s in after.items() if "::" in t and s in ("PASSED", *FAILING)}
+        failing = {t for t, s in ids.items() if s != "PASSED"}
+        flaky = await tests.flaky(
+            patched_snapshot, on_patched, paths, failing, 0 if patched.killed else RERUNS
+        )
+        # Failing on the base has to be seen: a test missing from a run that was cut short
+        # is no evidence. A file that can't be imported there fails as a whole.
+        base_failed = {
+            t for t in ids if before.get(t) in FAILING or before.get(_file_of(t)) in FAILING
+        }
+        on_both = {t if t in before else _file_of(t) for t in base_failed - failing}
+        now_pass = await tests.flaky(base_snapshot, on_base, paths, on_both, BASE_RERUNS)
+        flaky |= {t for t in base_failed if t in now_pass or _file_of(t) in now_pass}
+    except AgentWorkspaceError as e:  # e.g. a directory that is a file on one side
+        return no_new_tests(broken=paths, dropped=dropped, error=str(e))
+    rows = [
         {
             "id": t,
-            "patched": "pass" if s == "PASSED" else "fail",
-            "base": "pass" if before.get(t) == "PASSED" else "fail",
-            "discriminating": s == "PASSED" and before.get(t) != "PASSED",
+            "patched": "fail" if t in failing else "pass",
+            "base": "fail"
+            if t in base_failed
+            else ("pass" if before.get(t) == "PASSED" else "missing"),
+            "discriminating": t in base_failed and t not in failing,
         }
-        for t, s in sorted(after.items())
-        if s in ("PASSED", "FAILED", "ERROR") and t not in flaky and t not in broken
+        for t in sorted(ids)
+        if t not in flaky
     ]
-    failing = [str(t["id"]) for t in tests if t["patched"] == "fail"]
+    reported = {_file_of(t) for t in ids}
     return {
-        "tests": tests,
+        "tests": rows,
         "flaky": sorted(flaky),
-        "broken": broken,
+        # Neither evidence nor a rejection: unimportable, no test in it, or contradictory.
+        "broken": sorted(
+            {p for p in paths if p not in reported}
+            | {t for t in after if "::" in t and after[t] == CONFLICT}
+        ),
         "dropped": dropped,
-        "error": f"tests killed: {killed}" if killed else None,
-        "failures": _failures(output, failing, "test by the tester agent", code),
+        "error": _killed(patched=patched, base=base),
+        "failures": _failures(
+            patched.output, sorted(failing - flaky), "test by the tester agent", code
+        ),
     }
