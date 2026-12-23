@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. M5 is done and waiting for review and merge (PR #5); M6 next.
+**Current task:** [M6 multi-agent pipeline](tasks/M6.md), branch `task/M6-multi-agent-pipeline`, done as one task and one PR. Current step: 1 of 5, the ADRs (0006; amendments to 0007 and 0003). No code yet.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -19,8 +19,7 @@ No milestone or ADR changes.
 | M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
 
 ## Next
-1. Review and merge PR #5 (M5 durable orchestrator): [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md)
-2. `/task M6`: multi-agent pipeline (planner, tester, reviewer, feedback loop, submission policy; ADR 0007's M6 part)
+1. `/milestone M6`: plan and implement, starting with the ADRs for approval
 
 ## Decisions log
 | Date | Decision | ADR |
