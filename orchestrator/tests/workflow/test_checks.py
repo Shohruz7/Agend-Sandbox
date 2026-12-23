@@ -209,6 +209,18 @@ def test_a_base_run_cut_short_is_no_evidence(tmp_path: Path) -> None:
     assert "base: timeout" in report["error"]
 
 
+def test_a_tester_test_that_hangs_on_the_patch_is_unfinished(tmp_path: Path) -> None:
+    new = T + "def test_n():\n    assert f() == 1\n"
+    hang = "def f():\n    while True:\n        pass\n"
+    _, report = judge(tmp_path, {"m.py": F0}, {"m.py": hang}, {"tests/test_new.py": new})
+    assert report["unfinished"] and "patched: timeout" in report["error"]
+    # The other way round, the patch fixed the hang: no evidence, but nothing against it.
+    (tmp_path / "2").mkdir()
+    fixed = {"m.py": "def f():\n    return 1\n"}
+    _, report = judge(tmp_path / "2", {"m.py": hang}, fixed, {"tests/test_new.py": new})
+    assert not report["unfinished"] and "base: timeout" in report["error"]
+
+
 def test_a_check_that_could_not_finish_says_so(tmp_path: Path) -> None:
     slow = T.replace("\n\n\n", "\nimport time\n\n\n") + "def test_s():\n    time.sleep(60)\n"
     check, _ = judge(tmp_path, {"m.py": F0, "tests/test_m.py": slow}, {"m.py": F9})

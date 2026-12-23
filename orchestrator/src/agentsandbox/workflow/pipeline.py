@@ -87,8 +87,9 @@ class Attempt:
 
     @property
     def unfinished(self) -> bool:
-        """The test check was cut short: it says nothing for the patch, so no approval."""
-        return self.check is not None and self.check["applied"] and bool(self.check["error"])
+        """A test run that has to finish was cut short: a missing result is not a pass."""
+        check = self.check is not None and self.check["applied"] and bool(self.check["error"])
+        return check or bool((self.new_tests or {}).get("unfinished"))
 
     @property
     def tests_clean(self) -> bool:
@@ -194,7 +195,7 @@ def feedback(cfg: PipelineConfig, attempts: Sequence[Attempt]) -> str:
     for a in attempts[:-1]:
         lines.append(f"Attempt {a.number} was not accepted either: {', '.join(reasons(a))}.")
     check = last.check or {}
-    for error in (last.error, check.get("error")):
+    for error in (last.error, check.get("error"), (last.new_tests or {}).get("error")):
         if error:
             lines.append(f"Reading the patch, applying it or running the tests reported: {error}")
     failures = [*check.get("failures", []), *(last.new_tests or {}).get("failures", [])]
@@ -229,6 +230,9 @@ def review_report(a: Attempt) -> dict[str, Any]:
         "tests_added_by_the_coder": check.get("coder_tests"),
         "test_files_restored_to_their_original_version": check.get("restored", []),
         "flaky": sorted({*check.get("flaky", []), *(new or {}).get("flaky", [])}),
+        "test_runs_cut_short": [
+            e for e in (check.get("error"), (new or {}).get("error")) if e is not None
+        ],
     }
     if new is not None:
         report["new_tests"] = new["tests"]

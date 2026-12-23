@@ -95,6 +95,7 @@ def test_a_bad_config_is_refused(tmp_path: Path) -> None:
         ({"check": OWN_FAILS}, "coder_test_failed"),
         ({"check": check(error="base: timeout")}, "check_unfinished"),
         ({"new_tests": verified(("fail", "fail"))}, "new_test_failed"),
+        ({"new_tests": verified(("pass", "fail"), unfinished=True)}, "check_unfinished"),
         ({"review": CHANGES}, "changes_requested"),
         ({"end": {"ended_by": "stalled", "kind": "stalled"}}, "stalled"),
         ({"end": {"ended_by": "budget", "kind": "budget_exceeded:turns"}}, "budget_exceeded:turns"),
@@ -189,3 +190,10 @@ def test_the_reviewers_report_says_when_there_is_no_evidence() -> None:
     none = replace(CLEAN, new_tests=verified(failed="stalled"))
     assert "no evidence" in review_report(none)["summary"]
     assert "stalled" in review_report(none)["summary"]
+
+
+def test_the_reviewer_sees_which_runs_were_cut_short() -> None:
+    assert review_report(CLEAN)["test_runs_cut_short"] == []
+    base_hung = replace(CLEAN, new_tests=verified(("pass", "missing"), error="base: timeout"))
+    assert review_report(base_hung)["test_runs_cut_short"] == ["base: timeout"]
+    assert decide(FULL, base_hung)["action"] == "approve"  # the bug itself may be a hang

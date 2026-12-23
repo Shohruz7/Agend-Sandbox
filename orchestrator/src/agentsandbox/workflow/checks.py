@@ -331,6 +331,8 @@ async def verify_tests(
         ),
         "dropped": dropped,
         "error": _killed(patched=patched, base=base),
+        # The base side may hang because of the bug itself; the patched side may not.
+        "unfinished": patched.killed is not None,
         "failures": _failures(
             patched.output, sorted(failing - flaky), "test by the tester agent", code
         ),
