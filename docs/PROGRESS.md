@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. [M6](tasks/M6.md) is built and in review (branch `task/M6-multi-agent-pipeline`); its paid toy run is still open.
+**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. M6 is in PR #6, with a follow-up in PR #7.
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -17,11 +17,10 @@ No milestone or ADR changes.
 | M3 warm pool, snapshots, leases | 2026-12-10 | Leases + reaper + instance-scoped reconciliation, capacity; warm pools; XFS-quota workspace volumes; content-addressed snapshots; E3 dev numbers (warm-pool gVisor p50 10.9 ms vs 135.0 ms cold) | [docs/progress/M3-pool-snapshots-leases/](progress/M3-pool-snapshots-leases/README.md) |
 | M4 single-agent loop | 2026-12-10 | Model layer (DeepSeek adapter, price table, fake model, cassettes); 7 tools; coder loop; 10 toy tasks + hardened grader; JSONL traces; `make e2e`/`make dev`; real run 10/10 on `deepseek-flash` for $0.018204585, replayed in CI | [docs/progress/M4-single-agent-loop/](progress/M4-single-agent-loop/README.md) |
 | M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
-| M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model. Paid run not done | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
+| M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 
 ## Next
-1. M6's paid toy run with `full` (ask first)
-2. `/task M7`: the SWE-bench eval harness
+1. M7 spike on a GitHub runner, then ADR 0009
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -56,9 +55,9 @@ No milestone or ADR changes.
 | 2026-12-23 | Roles get separate conversations built by code from fixed inputs; the tester only writes tests, code runs them | [0006](adr/0006-agent-roles-and-information-isolation.md) |
 | 2026-12-23 | Up to 3 attempts, each a fresh conversation in the last coder snapshot; a code-run test check in every multi-attempt config; submit approved, else best evidence, else nothing; turn and tool-call limits per session, tokens, cost and time per task | [0007](adr/0007-retry-feedback-submission-budgets.md) M6 amendment |
 | 2026-12-23 | One live sandbox per task still; `check`, `verify`, `decide` and `select` are durable steps; old stores are refused | [0003](adr/0003-orchestrator-engine.md) M6 amendment |
+| 2026-12-23 | M7 keeps SWE-bench Verified despite its known flaws, disclosed next to every number; the spike runs on a GitHub runner, no paid host yet | [M7 task](tasks/M7.md) |
 
 ## Open questions for the human
-- M6: confirm the rules that go further than the ADR text ([decisions](progress/M6-multi-agent-pipeline/decisions.md)), and whether an unchanged patch may be approved after a cut-short session ([follow-ups](progress/M6-multi-agent-pipeline/followups.md)).
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
@@ -81,6 +80,7 @@ No milestone or ADR changes.
 | What | Result | Cost | Results file | Date |
 |---|---|---|---|---|
 | Toy suite, coder only, `deepseek-flash`, runsc | 10/10 solved | $0.018204585 (price table) | `bench/results/toy-coder-deepseek-flash-20261210-b342994.json` | 2026-12-10 |
+| Toy suite, `full`, `deepseek-flash`, runsc | 10/10 solved (pilot 1/1, then 9/9) | $0.073817988 (price table) | `bench/results/toy-full-deepseek-flash-20261223-62a6ac7.json` and `bench/results/toy-full-deepseek-flash-20261223-62a6ac7-2.json` | 2026-12-23 |
 
 ## Resume numbers
 Placeholders on the resume until measured. Fill from results files only.

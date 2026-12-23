@@ -1,0 +1,939 @@
+{
+ "kind": "toy-full",
+ "environment": {
+  "git_commit": "62a6ac711c17759fa2230864611b7d7cf6a8554c",
+  "git_dirty": false,
+  "python": "3.12.13",
+  "os": "Darwin",
+  "arch": "arm64",
+  "runtime": "runsc",
+  "isolated": true,
+  "image": "agentsandbox/toy:1",
+  "workspace": "volume",
+  "image_id": "sha256:618b02f3339fb005a626594f2b308d3150615a11c51629bb38b3b24117c5cb85",
+  "price_table_checked": "2026-12-09",
+  "price_note": "served by DeepSeek-V4.1-Flash-1017 on the checked date"
+ },
+ "run_id": "toy-20261223-062032-15541",
+ "model": "deepseek-flash",
+ "cassette": "off",
+ "prompt_version": "coder-v1",
+ "config": {
+  "name": "full",
+  "max_attempts": 3,
+  "planner": true,
+  "check": true,
+  "tester": true,
+  "reviewer": true
+ },
+ "budgets": {
+  "turns": 40,
+  "tool_calls": 200,
+  "tokens": 1500000,
+  "cost_usd": 1.0,
+  "time_s": 3600.0,
+  "run_cost_usd": 0.85
+ },
+ "image": "agentsandbox/toy:1",
+ "runtime": "runsc",
+ "isolated": true,
+ "trace_dir": "/Users/shohruz/dev/Agend-Sandbox/.runs/m6-full-rest-deepseek-flash-062032",
+ "max_usd": 0.85,
+ "workers": 1,
+ "worker_restarts": 0,
+ "snapshots_left": 0,
+ "solved": [
+  "toy-02-kvparse",
+  "toy-03-tags",
+  "toy-04-units",
+  "toy-05-timestamps",
+  "toy-06-ranking",
+  "toy-07-memo",
+  "toy-08-config",
+  "toy-09-textwrap",
+  "toy-10-money"
+ ],
+ "solved_count": 9,
+ "tasks": 9,
+ "unfinished": [],
+ "cost_usd": 0.065187042,
+ "records": [
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-02-kvparse",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 22,
+    "input_tokens": 74510,
+    "output_tokens": 4900,
+    "cost_usd": 0.004746131999999999,
+    "wall_s": 59.43977766530588,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1268
+   },
+   "grade": {
+    "task_id": "toy-02-kvparse",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_base64_padding": "PASSED",
+     "hidden_tests/test_issue.py::test_value_with_equals_is_kept": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_empty_value_still_allowed": "PASSED",
+     "tests/test_parser.py::test_basic": "PASSED",
+     "tests/test_parser.py::test_comments_and_blank_lines": "PASSED",
+     "tests/test_parser.py::test_empty_key": "PASSED",
+     "tests/test_parser.py::test_missing_equals_names_the_line": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 1.866
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 13,
+      "patch_sha256": "dc7b16e49f04886f5858761b81a6f3a51d9c7291ecb56ce23e31ae5c78094c45",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0008919959999999999,
+      "input_tokens": 6994,
+      "output_tokens": 1118,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 7,
+      "turns": 4
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.001240302,
+      "input_tokens": 25685,
+      "output_tokens": 1228,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 10,
+      "turns": 8
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.002032932,
+      "input_tokens": 32302,
+      "output_tokens": 2306,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 10,
+      "turns": 7
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0005809019999999999,
+      "input_tokens": 9529,
+      "output_tokens": 248,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 4,
+      "turns": 3
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-03-tags",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 25,
+    "input_tokens": 95520,
+    "output_tokens": 5480,
+    "cost_usd": 0.005216256,
+    "wall_s": 66.8948321652133,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1650
+   },
+   "grade": {
+    "task_id": "toy-03-tags",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_callers_list_is_not_modified": "PASSED",
+     "hidden_tests/test_issue.py::test_items_do_not_share_default_tags": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_explicit_tags_still_work": "PASSED",
+     "tests/test_item.py::test_add_and_check": "PASSED",
+     "tests/test_item.py::test_empty_tag_rejected": "PASSED",
+     "tests/test_item.py::test_no_duplicates": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 4.066
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 9,
+      "patch_sha256": "3f2f338745bc8100c7a33e02fa8ecfd074f9478551a7ff055f61302ac2db909e",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0007810860000000001,
+      "input_tokens": 4785,
+      "output_tokens": 1015,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 7,
+      "turns": 3
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.001009362,
+      "input_tokens": 17215,
+      "output_tokens": 1079,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 9,
+      "turns": 6
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.002405886,
+      "input_tokens": 56281,
+      "output_tokens": 2609,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 14,
+      "turns": 11
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.001019922,
+      "input_tokens": 17239,
+      "output_tokens": 777,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 8,
+      "turns": 5
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-04-units",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 32,
+    "input_tokens": 172712,
+    "output_tokens": 11142,
+    "cost_usd": 0.009730560000000004,
+    "wall_s": 109.70883862487972,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 2520
+   },
+   "grade": {
+    "task_id": "toy-04-units",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_fahrenheit_to_celsius": "PASSED",
+     "hidden_tests/test_issue.py::test_miles": "PASSED",
+     "hidden_tests/test_issue.py::test_round_trip": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_convert.py::test_celsius_kelvin": "PASSED",
+     "tests/test_convert.py::test_length": "PASSED",
+     "tests/test_convert.py::test_mass": "PASSED",
+     "tests/test_convert.py::test_mixed_dimensions_rejected": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 2.652
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 8,
+      "patch_sha256": "ffb1358a3b006a3ca250c82980ee8dafbf75a7101a1a81a9b8fb63bc461ea790",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.001710132,
+      "input_tokens": 11146,
+      "output_tokens": 2353,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 8,
+      "turns": 5
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.003973542,
+      "input_tokens": 93765,
+      "output_tokens": 4757,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 18,
+      "turns": 15
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0025733699999999997,
+      "input_tokens": 50759,
+      "output_tokens": 2732,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 11,
+      "turns": 8
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0014735159999999998,
+      "input_tokens": 17042,
+      "output_tokens": 1300,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 7,
+      "turns": 4
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-05-timestamps",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 21,
+    "input_tokens": 89599,
+    "output_tokens": 4846,
+    "cost_usd": 0.005264825999999999,
+    "wall_s": 67.01414166507311,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1528
+   },
+   "grade": {
+    "task_id": "toy-05-timestamps",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_format_afternoon": "PASSED",
+     "hidden_tests/test_issue.py::test_midnight_hour": "PASSED",
+     "hidden_tests/test_issue.py::test_minutes_across_noon": "PASSED",
+     "hidden_tests/test_issue.py::test_parse_afternoon": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_ts.py::test_format_morning": "PASSED",
+     "tests/test_ts.py::test_minutes_between": "PASSED",
+     "tests/test_ts.py::test_parse_morning": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 1.463
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 35,
+      "patch_sha256": "56096a2861007e05b4b458b8a99503e8e4a1acc181913a72bae0562c076fa065",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.00098787,
+      "input_tokens": 5225,
+      "output_tokens": 1281,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 7,
+      "turns": 3
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0009970979999999999,
+      "input_tokens": 18063,
+      "output_tokens": 972,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 9,
+      "turns": 6
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0018872040000000002,
+      "input_tokens": 33662,
+      "output_tokens": 1974,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 10,
+      "turns": 7
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.001392654,
+      "input_tokens": 32649,
+      "output_tokens": 619,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 8,
+      "turns": 5
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-06-ranking",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 21,
+    "input_tokens": 72928,
+    "output_tokens": 4401,
+    "cost_usd": 0.004585752,
+    "wall_s": 61.34085966111161,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1895
+   },
+   "grade": {
+    "task_id": "toy-06-ranking",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_ties_are_alphabetical": "PASSED",
+     "hidden_tests/test_issue.py::test_top_cuts_inside_tie_alphabetically": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_scores_still_descending": "PASSED",
+     "tests/test_ranking.py::test_distinct_scores": "PASSED",
+     "tests/test_ranking.py::test_empty": "PASSED",
+     "tests/test_ranking.py::test_shared_rank_skips_positions": "PASSED",
+     "tests/test_ranking.py::test_top_without_ties": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 1.42
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 5,
+      "patch_sha256": "aeafc99456f60a23e7da1e9f04fe1cd962d99acfaf18ee8c35954c7dd45f440b",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0008840639999999999,
+      "input_tokens": 7288,
+      "output_tokens": 1094,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 8,
+      "turns": 4
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.001014864,
+      "input_tokens": 18016,
+      "output_tokens": 982,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 8,
+      "turns": 6
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0017816340000000003,
+      "input_tokens": 33671,
+      "output_tokens": 1639,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 9,
+      "turns": 7
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.00090519,
+      "input_tokens": 13953,
+      "output_tokens": 686,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 7,
+      "turns": 4
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-07-memo",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 20,
+    "input_tokens": 72721,
+    "output_tokens": 6220,
+    "cost_usd": 0.0056649180000000006,
+    "wall_s": 46.53688237350434,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 2285
+   },
+   "grade": {
+    "task_id": "toy-07-memo",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_keyword_arguments_are_part_of_the_key": "PASSED",
+     "hidden_tests/test_issue.py::test_same_keywords_still_cached": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_cache.py::test_cache_clear": "PASSED",
+     "tests/test_cache.py::test_positional_calls_are_cached": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 1.115
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 8,
+      "patch_sha256": "fc8c7cf835775efa74b105f4d0512bd899f12995b879cbaad39410715f3ca9c7",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0009653999999999999,
+      "input_tokens": 7972,
+      "output_tokens": 1184,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 9,
+      "turns": 4
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0011577,
+      "input_tokens": 18266,
+      "output_tokens": 1283,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 8,
+      "turns": 6
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0024869460000000003,
+      "input_tokens": 36267,
+      "output_tokens": 2730,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 8,
+      "turns": 7
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0010548719999999999,
+      "input_tokens": 10216,
+      "output_tokens": 1023,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 4,
+      "turns": 3
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-08-config",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 28,
+    "input_tokens": 196082,
+    "output_tokens": 15196,
+    "cost_usd": 0.012093419999999999,
+    "wall_s": 82.91797503968701,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 2627
+   },
+   "grade": {
+    "task_id": "toy-08-config",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_empty_file_is_an_error": "PASSED",
+     "hidden_tests/test_issue.py::test_syntax_error_raises_with_line": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_missing_file_still_defaults": "PASSED",
+     "tests/test_loader.py::test_missing_file_gives_defaults": "PASSED",
+     "tests/test_loader.py::test_unknown_key": "PASSED",
+     "tests/test_loader.py::test_values_override_defaults": "PASSED",
+     "tests/test_loader.py::test_wrong_type": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 3.533
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 17,
+      "patch_sha256": "0b78cf929d356414d763b56efaee8a20b70f8591a4cd982865cdba43d4c09cbf",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.001664436,
+      "input_tokens": 8686,
+      "output_tokens": 2296,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 7,
+      "turns": 4
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0016887599999999999,
+      "input_tokens": 27684,
+      "output_tokens": 1852,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 11,
+      "turns": 7
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.00701649,
+      "input_tokens": 145619,
+      "output_tokens": 9315,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 17,
+      "turns": 14
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0017237340000000002,
+      "input_tokens": 14093,
+      "output_tokens": 1733,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 5,
+      "turns": 3
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-09-textwrap",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 28,
+    "input_tokens": 113385,
+    "output_tokens": 7717,
+    "cost_usd": 0.006698046,
+    "wall_s": 49.797930498141795,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 1232
+   },
+   "grade": {
+    "task_id": "toy-09-textwrap",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_pad_counts_characters": "PASSED",
+     "hidden_tests/test_issue.py::test_wrap_counts_characters": "PASSED"
+    },
+    "pass_to_pass": {
+     "hidden_tests/test_issue.py::test_ascii_unchanged": "PASSED",
+     "tests/test_wrap.py::test_bad_width": "PASSED",
+     "tests/test_wrap.py::test_long_word_gets_own_line": "PASSED",
+     "tests/test_wrap.py::test_pad_ascii": "PASSED",
+     "tests/test_wrap.py::test_wrap_ascii": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 0.531
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 10,
+      "patch_sha256": "b069f0edd0188fb92a51f877138e459deb874eb5a6ac9a527eab6b0b960658e4",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.001022748,
+      "input_tokens": 7470,
+      "output_tokens": 1311,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 8,
+      "turns": 4
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.001469928,
+      "input_tokens": 27560,
+      "output_tokens": 1581,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 11,
+      "turns": 8
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.00297204,
+      "input_tokens": 59892,
+      "output_tokens": 3622,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 13,
+      "turns": 11
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.00123333,
+      "input_tokens": 18463,
+      "output_tokens": 1203,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 8,
+      "turns": 5
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": true,
+   "coder": {
+    "task_id": "toy-10-money",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 20,
+    "input_tokens": 101678,
+    "output_tokens": 14331,
+    "cost_usd": 0.011187131999999999,
+    "wall_s": 69.32436171127483,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 3691
+   },
+   "grade": {
+    "task_id": "toy-10-money",
+    "solved": true,
+    "applied": true,
+    "error": null,
+    "fail_to_pass": {
+     "hidden_tests/test_issue.py::test_halves_round_up": "PASSED",
+     "hidden_tests/test_issue.py::test_negative_halves_round_away_from_zero": "PASSED",
+     "hidden_tests/test_issue.py::test_split_uses_rounded_total": "PASSED"
+    },
+    "pass_to_pass": {
+     "tests/test_cents.py::test_plain_rounding": "PASSED",
+     "tests/test_cents.py::test_split_adds_up": "PASSED",
+     "tests/test_cents.py::test_split_needs_people": "PASSED"
+    },
+    "suspicious_paths": [],
+    "duration_s": 1.253
+   },
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "ended_by": "submit",
+      "evidence": 16,
+      "patch_sha256": "3021f53e47d7ed89c58e96fa0e45f79503813fec21021e7f59dff6f62cd3d05b",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0015301859999999998,
+      "input_tokens": 8547,
+      "output_tokens": 2107,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 8,
+      "turns": 4
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.002616486,
+      "input_tokens": 32345,
+      "output_tokens": 3456,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 10,
+      "turns": 7
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0032838900000000002,
+      "input_tokens": 41607,
+      "output_tokens": 4009,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 6,
+      "turns": 6
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.00375657,
+      "input_tokens": 19179,
+      "output_tokens": 4759,
+      "prompt_version": "reviewer-v1",
+      "role": "reviewer",
+      "tool_calls": 6,
+      "turns": 3
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  }
+ ]
+}

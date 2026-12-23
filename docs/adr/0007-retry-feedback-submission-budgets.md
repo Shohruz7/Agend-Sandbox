@@ -71,7 +71,7 @@ Constraints: spend must be counted honestly across crashes (a re-executed step's
 
 **What rejects an attempt:** no patch; a patch that doesn't apply; a regression; a failing test the coder added; a new tester test that fails on the patched code; `request_changes`; or a coder session that ended `stalled` or at its turn or tool-call limit. In that last case the patch still goes through the test check and the tester, so it can be used by the fallback below, but it can't be approved.
 
-If the patch is identical to the previous attempt's, the checks aren't run again and the attempt is rejected for the same reasons.
+If the patch is identical to an earlier attempt's, its reports are reused. If the checks rejected it then, the attempt is rejected for the same reasons. How that earlier coder session ended doesn't carry over: a patch rejected only because its session was cut short can still be approved, once the reviewer (skipped then) has run.
 
 **Approved** means every check the config has turned on ran and passed. With no reviewer, that's the test check and the tester. A tester that found nothing wrong but also produced no discriminating test doesn't block approval; the attempt is recorded as having no evidence.
 
@@ -107,6 +107,12 @@ Every attempt's patch stays in the store, so M8 can also report what a different
 - A **task** budget ends the task as `budget_exceeded:<kind>`. The submission policy then runs over the finished attempts.
 - A **session** limit ends only that session. This narrows SPEC §4.4, where any breach ends the task; the SPEC has a matching note. With a single attempt (`coder`) the outcome is still `budget_exceeded:turns` or `:tool_calls`, as in M5.
 - The no-progress rule applies to the coder and tester only, since the other two can't write. The repeated-call rule applies to all four.
+
+**Test rules added after the M6 review** (accepted 2026-12-23), so a missing result never looks like a pass:
+- A rerun repeats the whole list of files in a fresh sandbox, so a test that fails only after another one isn't called flaky. Patched code gets up to 3 reruns; a tester test that fails on the base gets 1.
+- "Tests the coder added" includes new tests in an existing file: the edited file runs too, and only test ids that don't exist on the base count.
+- pytest's config files (`pytest.ini`, `tox.ini`, `setup.cfg`, `pyproject.toml`, `conftest.py`) go back to their base version for the checks.
+- A run that is cut short rejects the attempt as `check_unfinished`. The exception is the tester's tests on the base code, where the bug itself may be a hang: that is only missing evidence.
 
 **Known weakness:** `coder` always submits something, while the other configs can submit nothing. A correct patch that was wrongly rejected three times then counts against them. This follows SPEC §4.3, and `policy_case` makes it visible in M8.
 

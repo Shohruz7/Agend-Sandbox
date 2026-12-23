@@ -77,7 +77,7 @@ class Attempt:
     new_tests: Mapping[str, Any] | None = None
     review: Mapping[str, Any] | None = None  # {"verdict", "reasons"}, or {"failed": why}
     error: str | None = None  # reading the patch failed
-    # The patch is an earlier attempt's: the reports are too, and so are its reasons.
+    # The patch is an earlier attempt's: the reports are too, and so are the checks' reasons.
     repeats: tuple[str, ...] = ()
 
     @property
@@ -136,6 +136,11 @@ def reasons(a: Attempt) -> list[str]:
     if a.cut_short:
         out.append(str(a.end["kind"]))
     return out + [r for r in a.repeats if r not in out]
+
+
+def check_reasons(a: Attempt) -> tuple[str, ...]:
+    """The reasons that are about the patch, not about how the coder's session ended."""
+    return tuple(r for r in reasons(a) if r not in _SESSION_ENDS)
 
 
 def decide(cfg: PipelineConfig, a: Attempt) -> dict[str, Any]:

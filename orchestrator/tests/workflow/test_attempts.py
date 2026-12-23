@@ -243,13 +243,27 @@ def test_a_cut_short_coder_is_tested_but_never_approved(tmp_path: Path) -> None:
     looks = [call("list_dir", depth=d) for d in (1, 2, 1, 2)]
     scripts: Scripts = {("coder", 1): [GOOD, *looks], ("tester", 1): TESTED}
     for n in (2, 3):
-        scripts["coder", n] = [SUBMIT]
+        scripts["coder", n] = looks
     h = harness(tmp_path, "coder-tester", scripts, budgets=Budgets(turns=3))
     out = go(h)
     p = pipeline(h)
     assert p["attempts"][0]["reasons"] == ["budget_exceeded:turns"]
     assert p["attempts"][0]["evidence"] == 1 and p["policy_case"] == "best_evidence"
     assert out.result.outcome == "attempts_exhausted" and "fixed" in out.result.patch
+
+
+def test_an_unchanged_patch_can_be_approved_after_a_cut_short_session(tmp_path: Path) -> None:
+    """Its test reports are reused; the reviewer, skipped the first time, now runs."""
+    looks = [call("list_dir", depth=d) for d in (1, 2)]
+    scripts = {**FULL, ("coder", 1): [GOOD, *looks], ("coder", 2): [SUBMIT]}
+    scripts["reviewer", 2] = APPROVE
+    h = harness(tmp_path, "full", scripts, budgets=Budgets(turns=3))
+    assert go(h).result.outcome == "submitted"
+    p = pipeline(h)
+    assert [a["reasons"] for a in p["attempts"]] == [["budget_exceeded:turns"], []]
+    assert p["submitted_attempt"] == 2 and p["policy_case"] == "approved"
+    assert ("reviewer", 1) not in h.role_requests and ("tester", 2) not in h.role_requests
+    assert "check/2/0" not in stages(h)
 
 
 def test_a_task_budget_ends_the_task_and_submits_a_finished_attempt(tmp_path: Path) -> None:
