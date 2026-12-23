@@ -20,7 +20,7 @@ from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import spawn_sandboxd
-from agentsandbox.eval.subset import sample
+from agentsandbox.eval.subset import UNUSABLE, sample
 from agentsandbox.eval.swebench import (
     CACHE,
     REPO_DIR,
@@ -64,9 +64,9 @@ def fetch(cache: Path) -> None:
             (cache / part / f"{row['instance_id']}.json").write_text(json.dumps(data))
 
 
-def write_subset(cache: Path, unusable: Sequence[str]) -> None:
+def write_subset(cache: Path) -> None:
     rows = [json.loads(p.read_text()) for p in sorted((cache / "agent").glob("*.json"))]
-    ids = sample({r["task_id"]: r["repo"] for r in rows}, 50, unusable=unusable)
+    ids = sample({r["task_id"]: r["repo"] for r in rows}, 50, unusable=UNUSABLE)
     SUBSET.write_text("\n".join(ids) + "\n")
 
 
@@ -152,12 +152,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="agentsandbox.eval.prepare")
     p.add_argument("what", choices=("fetch", "subset", "images", "check"))
     p.add_argument("--ids", help="comma-separated task ids; default: the subset")
-    p.add_argument("--unusable", default="", help="subset: ids to replace")
     args = p.parse_args(argv)
     if args.what == "fetch":
         fetch(CACHE)
     elif args.what == "subset":
-        write_subset(CACHE, args.unusable.split(","))
+        write_subset(CACHE)
     else:
         ids = args.ids.split(",") if args.ids else subset_ids()
         if args.what == "check":

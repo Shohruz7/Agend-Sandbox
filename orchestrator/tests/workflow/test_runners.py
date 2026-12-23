@@ -75,3 +75,24 @@ def test_commands() -> None:
     assert RUNNERS["django"].command(["django/test_x.py"]) == ["true"]
     assert RUNNERS["sympy"].command(["-x/test_a.py"]) == ["true"]
     assert RUNNERS["pytest"].command(["-k.py"])[-1] == "./-k.py"
+
+
+def test_old_pytest() -> None:
+    """pytest 3.3 (astropy-7166) says FAIL and SKIP, and prints the summary first."""
+    out = (OUT / "pytest-3.3.txt").read_text()
+    assert RUNNERS["pytest"].parse(out) == {
+        "test_o.py::test_bad": "FAILED",
+        "test_brk.py": "ERROR",
+        "test_o.py::test_err": "ERROR",
+        "[1] test_o.py:9: why": "SKIPPED",
+        "test_o.py::test_x": "XFAIL",
+        "test_o.py::test_ok": "PASSED",
+        "test_o.py::test_p[a b]": "PASSED",
+        "test_o.py::test_p[c]": "PASSED",
+    }
+    assert "assert 1 == 2" in RUNNERS["pytest"].excerpt(out, "test_o.py::test_bad")
+
+
+def test_pytest_command_overrides_a_repos_colour_setting() -> None:
+    cmd = RUNNERS["pytest"].command(["test_a.py"])
+    assert "--color=no" in cmd and "-rA" not in cmd  # `A` is unknown to old versions

@@ -20,7 +20,7 @@ No milestone or ADR changes.
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 
 ## Next
-1. M7 step 3: loader, sampler, derived image and test runners are written; run `swebench-check` (all 50 tasks, gVisor, GitHub runners) and replace the tasks that fail it
+1. M7 step 3: `swebench-check` passed 46 of 50 tasks (run 51455574657); three failures were our pytest command (fixed), `psf__requests-1724` needs the network and is replaced by `psf__requests-1142`. Re-run the check, then freeze the list
 2. M7 step 3, rest: predictions, the official grader, and wiring the suite into the runner
 
 ## Decisions log

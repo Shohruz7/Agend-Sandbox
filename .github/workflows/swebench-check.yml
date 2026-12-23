@@ -61,6 +61,12 @@ jobs:
         working-directory: orchestrator
         run: uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
 
+      - name: The committed list is what the seed gives
+        working-directory: orchestrator
+        run: |
+          uv run python -m agentsandbox.eval.prepare subset
+          git diff --exit-code src/agentsandbox/eval/subsets
+
       - name: Check each task, then drop its images
         working-directory: orchestrator
         env:

@@ -6,6 +6,10 @@ import hashlib
 from collections.abc import Collection, Mapping
 
 SEED = "verified-50"
+# Failed `eval.prepare check` for a reason that isn't ours, before any model ran.
+UNUSABLE: Mapping[str, str] = {
+    "psf__requests-1724": "its hidden test needs httpbin.org; sandboxes have no network",
+}
 
 
 def quotas(sizes: Mapping[str, int], n: int) -> dict[str, int]:

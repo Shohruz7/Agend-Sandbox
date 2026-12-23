@@ -23,9 +23,10 @@ class Runner:
 
 def _pytest(targets: Sequence[str]) -> list[str]:
     """The repo's own way: its conftest and settings count (the checks restore their base
-    version). `python -m` puts the workspace first on the import path."""
+    version). `python -m` puts the workspace first on the import path. `-rA` is spelled out
+    for old versions, and `--color=no` overrides repos that turn colour on."""
     return [
-        *("python", "-m", "pytest", "-rA", "-p", "no:cacheprovider"),
+        *("python", "-m", "pytest", "-rfEsxXp", "--color=no", "-p", "no:cacheprovider"),
         *("--continue-on-collection-errors", *(f"./{t}" for t in targets)),
     ]
 

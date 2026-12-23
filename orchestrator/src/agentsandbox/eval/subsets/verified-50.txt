@@ -27,7 +27,7 @@ matplotlib__matplotlib-20676
 matplotlib__matplotlib-24570
 matplotlib__matplotlib-24627
 matplotlib__matplotlib-25775
-psf__requests-1724
+psf__requests-1142
 pydata__xarray-6461
 pydata__xarray-7233
 pylint-dev__pylint-8898
