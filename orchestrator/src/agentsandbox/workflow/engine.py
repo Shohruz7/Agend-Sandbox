@@ -492,6 +492,9 @@ class TaskEngine:
         out = self.steps.done(key)
         if out is None:
             out = await self.steps.step(key, input_hash, body)
+            # The check wrote test files into its sandbox: no session may start in it, even
+            # one whose snapshot is the one it was restored from.
+            await self.steps.drop_sandbox()
             self.steps.trace.emit("check", attempt=key.attempt, kind=kind, report=clip(out))
         return out
 

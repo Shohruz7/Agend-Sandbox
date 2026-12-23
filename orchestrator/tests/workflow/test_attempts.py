@@ -354,6 +354,18 @@ def test_going_back_to_an_earlier_patch_is_not_checked_again(tmp_path: Path) -> 
         assert "<feedback" not in text(h, role, 2) and "meh" not in text(h, role, 2)
 
 
+def test_the_testers_files_never_reach_the_next_attempt(tmp_path: Path) -> None:
+    """Attempt 2's coder snapshot equals base plus patch here, which is where code last ran
+    the tester's failing test. Found by the property test."""
+    wrong = [write("tests/test_new.py", "test_n: app.py has nothing\n"), call("submit_tests")]
+    scripts: Scripts = {("coder", 1): [GOOD, SUBMIT], ("tester", 1): wrong}
+    scripts["coder", 2] = [write("app.py", "fixed keep 2"), SUBMIT]
+    scripts["tester", 2] = TESTED
+    h = harness(tmp_path, "coder-tester", scripts)
+    out = go(h)
+    assert out.result.outcome == "submitted" and "test_new" not in out.result.patch
+
+
 def test_judges_get_a_fresh_sandbox_and_grading_has_none(tmp_path: Path) -> None:
     h = harness(tmp_path, "full", {**FULL, ("tester", 1): [call("list_dir"), call("submit_tests")]})
     used: dict[str, set[str]] = {}
