@@ -35,6 +35,7 @@ Constraints: all roles use the same model in M6, so independence can only come f
 
 **Code runs the tests; the tester only writes them.**
 - When the tester submits, code lists what changed in its sandbox against the state it started from. It keeps only **new, regular files named `test_*.py` or `*_test.py`**, at most 10 files and 64 KiB each. Edits to existing files, `conftest.py`, config files and anything else are dropped and listed in the report.
+- Files that `.gitignore` hides count too, so a patch can't hide the tester's tests. A tester that stops without `submit_tests` gives no evidence. (Added after the M6 review, accepted 2026-12-23.)
 - Code runs the kept files itself, on base plus patch and on base alone, in fresh sandboxes. Nothing the tester says about results is used.
 - The tester's files are never part of the submitted patch.
 - Tests are run by one plain pytest function. SWE-bench repos need other commands; an interface comes with the second implementation (M7).

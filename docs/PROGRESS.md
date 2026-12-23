@@ -58,7 +58,6 @@ No milestone or ADR changes.
 | 2026-12-23 | One live sandbox per task still; `check`, `verify`, `decide` and `select` are durable steps; old stores are refused | [0003](adr/0003-orchestrator-engine.md) M6 amendment |
 
 ## Open questions for the human
-- M6: confirm the rules that go further than the ADR text ([decisions](progress/M6-multi-agent-pipeline/decisions.md)), and whether an unchanged patch may be approved after a cut-short session ([follow-ups](progress/M6-multi-agent-pipeline/followups.md)).
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?

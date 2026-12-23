@@ -6,8 +6,8 @@ Branch `task/M6-multi-agent-pipeline` · task file `docs/tasks/M6.md` · ADRs 00
 
 | File | What's in it |
 |---|---|
-| [decisions.md](decisions.md) | Decisions made while building, and where the code goes further than the ADRs |
-| [followups.md](followups.md) | Questions for the human and known limits |
+| [decisions.md](decisions.md) | Decisions made while building, and the rules added after the review |
+| [followups.md](followups.md) | Known limits |
 | [acceptance.md](acceptance.md) | Each acceptance criterion and its evidence |
 | [pr-description.md](pr-description.md) | The PR description |
 

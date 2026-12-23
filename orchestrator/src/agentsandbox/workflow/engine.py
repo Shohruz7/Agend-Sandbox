@@ -431,17 +431,19 @@ class TaskEngine:
         """Run the enabled checks in order; the first rejection skips the rest."""
         previous = next((a for a in reversed(self.attempts) if a.patch == attempt.patch), None)
         if previous is not None:
-            return replace(
+            attempt = replace(
                 attempt,
                 check=previous.check,
                 new_tests=previous.new_tests,
                 review=previous.review,
-                repeats=tuple(pl.reasons(previous)),
+                repeats=pl.check_reasons(previous),
             )
+            if attempt.repeats:
+                return attempt
         if not attempt.tests_clean:  # nothing to check: no patch, or one too large
             return attempt
         n, patch, setup = attempt.number, attempt.patch, self._setup_out
-        check = await self._check_step(
+        check = attempt.check or await self._check_step(
             StepKey("check", n, 0),
             "patch",
             sha256(patch),
@@ -450,7 +452,7 @@ class TaskEngine:
             ),
         )
         attempt = replace(attempt, check=check)
-        if self.pipeline.tester and attempt.tests_clean:
+        if self.pipeline.tester and attempt.new_tests is None and attempt.tests_clean:
             message = roles.tester_message(task.issue, plan, patch)
             end = await self._role(TESTER, n, message, check["snapshot_id"], check["diff_hash"])
             written = self.steps.last_snapshot or ""
@@ -474,6 +476,7 @@ class TaskEngine:
             attempt = replace(attempt, new_tests=tests)
         if (
             self.pipeline.reviewer
+            and attempt.review is None
             and attempt.tests_clean
             and not (attempt.cut_short or attempt.unfinished)
         ):
