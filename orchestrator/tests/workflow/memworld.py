@@ -206,7 +206,8 @@ class MemWorkspace:
         self._check()
         known = self.world.commits[base]
         return [
-            Change(p, "M" if p in known else "A", regular=True) for p in sorted(self._changed(base))
+            Change(p, "M" if p in known else "A", True, _digest({p: c}))
+            for p, c in sorted(self._changed(base).items())
         ]
 
     async def read_file(self, path: str) -> bytes:

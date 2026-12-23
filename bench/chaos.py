@@ -62,6 +62,7 @@ from agentsandbox.client import AsyncSandboxdClient, RetryPolicy
 from agentsandbox.devtools.sandboxd import DEFAULT_BINARY, SandboxdProcess, leftovers
 from agentsandbox.toy.runner import RunSummary, run_tasks
 from agentsandbox.toy.suite import ToySuite
+from agentsandbox.workflow.pipeline import PipelineConfig, config_names
 from agentsandbox.workflow.scheduler import Scheduler
 from agentsandbox.workflow.sqlite import SQLiteStore
 
@@ -86,6 +87,7 @@ class Config:
     max_runs: int = 100
     capacity_sandboxes: int | None = None  # None: sandboxd's default
     run_timeout_s: float = 900.0  # a run still going after this has failed (it is stopped)
+    pipeline: str = "coder"  # which agents run: orchestrator/config/<name>.toml
 
     @property
     def heartbeat_s(self) -> float:
@@ -720,6 +722,7 @@ async def one_run(
                     image=cfg.image,
                     trace_dir=trace_dir,
                     suite=suite,
+                    pipeline=PipelineConfig.load(cfg.pipeline),
                     workers=cfg.workers,
                     concurrency=cfg.concurrency,
                     sandboxd=f"unix://{daemon.socket}",
@@ -912,6 +915,7 @@ def main(argv: Sequence[str] | None = None) -> int:
     ap.add_argument(
         "--runtime", choices=["runsc", "runc"], default=os.environ.get("ASBX_TEST_RUNTIME", "runc")
     )
+    ap.add_argument("--config", default="coder", choices=config_names(), help="pipeline config")
     ap.add_argument("--image", default=os.environ.get("ASBX_TOY_IMAGE", "agentsandbox/toy:1"))
     ap.add_argument("--injections", type=int, default=200)
     ap.add_argument("--tasks", type=int, default=32)
@@ -947,6 +951,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         max_runs=args.max_runs,
         capacity_sandboxes=args.capacity_sandboxes,
         run_timeout_s=args.run_timeout_s,
+        pipeline=args.config,
     )
     env = environment(cfg.image, args.host_label) | {
         "runtime": cfg.runtime,

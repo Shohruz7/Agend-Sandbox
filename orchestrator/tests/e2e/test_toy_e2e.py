@@ -24,6 +24,7 @@ from agentsandbox.toy.runner import RunHooks, RunSummary, run_tasks
 from agentsandbox.toy.suite import ToySuite
 from agentsandbox.trace import validate_line
 from agentsandbox.workflow.engine import TaskEngine
+from agentsandbox.workflow.pipeline import PipelineConfig
 
 pytestmark = [pytest.mark.e2e, pytest.mark.docker]
 SUITE = ToySuite()
@@ -106,6 +107,41 @@ def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: 
         for s in forbidden(task_id):
             assert s not in text, f"{task_id}: {s[:60]!r} in the coder trace"
     assert json.loads((tmp_path / "summary.json").read_text())["solved_count"] == 10
+
+
+def test_all_four_agents_solve_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: Path) -> None:
+    async def go() -> RunSummary:
+        async with AsyncSandboxdClient(sandboxd.socket) as c:
+            return await run_tasks(
+                c,
+                SUITE.ids(),
+                image=toy_image,
+                trace_dir=tmp_path,
+                pipeline=PipelineConfig.load("full"),
+                concurrency=2,
+            )
+
+    summary = asyncio.run(go())
+    assert summary.solved == SUITE.ids(), summary.table()
+    tries = {}
+    for rec in summary.records:
+        task_id, p = rec.coder.task_id, rec.pipeline
+        assert p is not None and p["policy_case"] == "approved"
+        assert p["attempts"][-1]["evidence"] >= 1  # its new tests fail on the original code
+        tries[task_id] = len(p["attempts"])
+        lines = read_trace(tmp_path / f"{task_id}.jsonl")
+        assert all(validate_line(x) == [] for x in lines)
+        assert {x["role"] for x in lines if x["event"] == "model_call"} == {
+            "planner",
+            "coder",
+            "tester",
+            "reviewer",
+        }
+        # No hidden test and no gold patch in any agent's session or any code-run check.
+        text = "\n".join(x for line in lines for x in strings(line))
+        for s in forbidden(task_id):
+            assert s not in text, f"{task_id}: {s[:60]!r} in the agents' trace"
+    assert [t for t, n in tries.items() if n > 1] == ["toy-01-pagination", "toy-02-kvparse"]
 
 
 class Recording:

@@ -193,7 +193,12 @@ def test_only_new_test_files_of_the_tester_count(tmp_path: Path) -> None:
     out = go(h)
     assert out.result.outcome == "submitted" and "sabotaged" not in out.result.patch
     report = h.events("check")[1]["report"]
-    assert report["dropped"] == ["tests/helper.py", "tests/test_app.py", "tests/test_big.py"]
+    assert report["dropped"] == [
+        "app.py",
+        "tests/helper.py",
+        "tests/test_app.py",
+        "tests/test_big.py",
+    ]
     assert [t["discriminating"] for t in report["tests"]] == [True]
 
 

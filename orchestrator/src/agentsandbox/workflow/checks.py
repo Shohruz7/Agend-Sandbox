@@ -11,7 +11,7 @@ becomes the step's output.
 
 from __future__ import annotations
 
-from collections.abc import Collection, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from agentsandbox.workflow.ops import AgentWorkspaceError, Change, Workspace
@@ -105,7 +105,7 @@ async def _check_patch(
     snapshot = await steps.snapshot(ws)
     await steps.crash("after_snapshot")
     changes = await ws.changes(base_sha)
-    changed = {c.path for c in changes}
+    changed = {c.path: c.blob for c in changes}
     diff_hash = await ws.diff_hash(base_sha)
 
     # The base version of every test file the patch touched, so editing or deleting a test
@@ -140,7 +140,7 @@ async def _check_patch(
         "error": f"tests killed: {killed}" if killed else None,
         "snapshot_id": snapshot,
         "diff_hash": diff_hash,
-        "changed": sorted(changed),
+        "changed": changed,
         "existing": {
             **_counts({t: s for t, s in after.items() if _file_of(t) in existing}),
             "regressions": regressions,
@@ -168,24 +168,26 @@ def _failures(
 
 
 async def _collect(
-    ws: Workspace, base_sha: str, coder_paths: Collection[str]
+    ws: Workspace, base_sha: str, coder_files: Mapping[str, str]
 ) -> tuple[dict[str, str], list[str]]:
-    """The tester's new test files as text, and every other path it changed (dropped)."""
+    """The tester's new test files as text, and every other path it changed (dropped).
+    `coder_files` is the patch: path to git's id of the content."""
     try:
         changes = await ws.changes(base_sha)
     except AgentWorkspaceError:
         return {}, ["(the tester broke the repository; nothing could be read)"]
     kept: dict[str, str] = {}
-    dropped: list[str] = []
+    dropped = sorted(set(coder_files) - {c.path for c in changes})  # reverted
     for c in changes:
-        if c.path in coder_paths:
-            continue  # part of the patch
-        data = await _new_test(ws, c) if len(kept) < MAX_NEW_FILES else None
+        if coder_files.get(c.path) == c.blob:
+            continue  # the patch itself
+        new = c.path not in coder_files and len(kept) < MAX_NEW_FILES
+        data = await _new_test(ws, c) if new else None
         if data is None:
             dropped.append(c.path)
         else:
             kept[c.path] = data
-    return kept, dropped
+    return kept, sorted(dropped)
 
 
 async def _new_test(ws: Workspace, c: Change) -> str | None:
@@ -219,14 +221,14 @@ async def verify_tests(
     patched_snapshot: str,
     base_snapshot: str,
     base_sha: str,
-    coder_paths: Collection[str],
+    coder_files: Mapping[str, str],
 ) -> dict[str, Any]:
     deaths = deaths_during_tests(steps.previous_error)
     code: dict[str, str] = {}
     dropped: list[str] = []
     if tester_snapshot != patched_snapshot:
         await steps.restart_from(tester_snapshot)
-        code, dropped = await _collect(await steps.sandbox(), base_sha, coder_paths)
+        code, dropped = await _collect(await steps.sandbox(), base_sha, coder_files)
     paths = sorted(code)
     data = {p: t.encode() for p, t in code.items()}
     runs = []

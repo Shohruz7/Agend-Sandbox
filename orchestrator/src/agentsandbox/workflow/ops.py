@@ -74,12 +74,13 @@ class Change:
     path: str
     status: str  # git's letter: A, M, D, T
     regular: bool  # a plain file now (not a symlink, a submodule or deleted)
+    blob: str  # git's id of its content now
 
 
 @dataclass(frozen=True)
 class TestRun:
     output: str
-    killed: str | None  # timeout | oom
+    killed: str | None  # timeout, oom, or how pytest crashed; its results are incomplete
 
     __test__ = False  # not a pytest class
 
@@ -148,7 +149,7 @@ _DIFF_HASH = (
 # From a live sandbox these mean the agent's changes are in the way (a directory where a
 # file was, a link out of the workspace), not that infrastructure failed.
 _PATH_ERRORS = (InvalidPath, InvalidRequest, LimitExceeded, NotFound)
-_CHANGES = STAGE_ASIDE + 'git diff --cached --raw --no-renames -z "$1"'
+_CHANGES = STAGE_ASIDE + 'git diff --cached --raw --no-abbrev --no-renames -z "$1"'
 _REGULAR = ("100644", "100755")
 
 
@@ -156,7 +157,7 @@ def parse_raw_diff(out: str) -> list[Change]:
     """`git diff --raw -z`: `:<old mode> <new mode> <old> <new> <status>`, then the path."""
     fields = out.split("\0")
     return [
-        Change(path, meta.split()[4][0], meta.split()[1] in _REGULAR)
+        Change(path, meta.split()[4][0], meta.split()[1] in _REGULAR, meta.split()[3])
         for meta, path in zip(fields[::2], fields[1::2], strict=False)
     ]
 
@@ -235,7 +236,9 @@ class DockerWorkspace:
         )
         if r.killed == "oom" and earlier_deaths < TRUST_OOM_AFTER:
             await alive_or_raise(self.client, self.sandbox_id, earlier_deaths)
-        return TestRun(r.stdout, r.killed)
+        # pytest itself exits with 0-5; anything else means the tests took it down.
+        crashed = None if r.exit_code in range(6) else f"exit code {r.exit_code}"
+        return TestRun(r.stdout, r.killed or crashed)
 
     async def _attribute(self, error: str) -> None:
         """Raise the right error for a failed git command: infrastructure if the sandbox

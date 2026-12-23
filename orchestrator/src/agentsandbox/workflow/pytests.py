@@ -44,10 +44,11 @@ def parse_statuses(output: str) -> dict[str, str]:
 def command(targets: Sequence[str]) -> list[str]:
     """pytest on `targets` (files or test ids), hardened like the toy grader's command: no
     conftest, nothing imported from the working directory before pytest itself. `./` keeps
-    a path an agent named `-something` from being read as an option."""
+    a path an agent named `-something` from being read as an option. One file that can't be
+    imported must not stop the others from running."""
     return [
         *("pytest", "-q", "-rA", "-p", "no:cacheprovider", "--noconftest"),
-        *("--import-mode=importlib", "-o", "pythonpath=."),
+        *("--import-mode=importlib", "--continue-on-collection-errors", "-o", "pythonpath=."),
         *(f"./{t}" for t in targets),
     ]
 

@@ -73,8 +73,8 @@ def test_raw_diff_keeps_status_and_file_kind() -> None:
         ":100644 000000 abc 0000000 D\0gone.py\0"
     )
     assert parse_raw_diff(raw) == [
-        Change("new file.py", "A", regular=True),
-        Change("link.py", "T", regular=False),
-        Change("gone.py", "D", regular=False),
+        Change("new file.py", "A", regular=True, blob="abc"),
+        Change("link.py", "T", regular=False, blob="def"),
+        Change("gone.py", "D", regular=False, blob="0000000"),
     ]
     assert parse_raw_diff("") == []
