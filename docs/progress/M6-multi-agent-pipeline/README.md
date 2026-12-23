@@ -1,6 +1,6 @@
 # M6: Multi-agent pipeline
 
-**Status:** built 2026-12-23; the paid real-model run is still open (it needs the human's OK). PR description: [pr-description.md](pr-description.md); evidence: [acceptance.md](acceptance.md).
+**Status:** built 2026-12-23, PR #6; the paid real-model run is still open (it needs the human's OK). PR description: [pr-description.md](pr-description.md); evidence: [acceptance.md](acceptance.md).
 
 Branch `task/M6-multi-agent-pipeline` · task file `docs/tasks/M6.md` · ADRs 0006 (roles and isolation), 0003 and 0007 (M6 amendments)
 
