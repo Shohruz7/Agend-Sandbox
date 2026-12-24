@@ -22,7 +22,7 @@ No milestone or ADR changes.
 ## Next
 1. M7 step 3 is done: all 50 tasks pass our check and the official grading of their gold patches (GitHub run 51459516151). **The task list is frozen**
 2. M7 step 4 (cost guard, taxonomy, report) is built and its review findings are fixed: re-run `swebench-check` (the images changed), then merge PR #8
-3. M7 step 5: paid 5-task pilot, only with the human's OK
+3. M8's first step: the paid 5-task pilot moved from M7 (needs an x86 host and the human's OK)
 
 ## Decisions log
 | Date | Decision | ADR |
