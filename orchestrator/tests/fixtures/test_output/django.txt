@@ -1,0 +1,68 @@
+test_broken (unittest.loader._FailedTest.test_broken) ... ERROR
+test_compress_sequence (utils_tests.test_text.TestUtilsText.test_compress_sequence) ... ok
+test_format_lazy (utils_tests.test_text.TestUtilsText.test_format_lazy) ... ok
+test_get_text_list (utils_tests.test_text.TestUtilsText.test_get_text_list) ... ok
+test_get_valid_filename (utils_tests.test_text.TestUtilsText.test_get_valid_filename) ... ok
+test_normalize_newlines (utils_tests.test_text.TestUtilsText.test_normalize_newlines) ... ok
+test_phone2numeric (utils_tests.test_text.TestUtilsText.test_phone2numeric) ... ok
+test_slugify (utils_tests.test_text.TestUtilsText.test_slugify) ... ok
+test_smart_split (utils_tests.test_text.TestUtilsText.test_smart_split) ... ok
+test_truncate_chars (utils_tests.test_text.TestUtilsText.test_truncate_chars) ... ok
+test_truncate_chars_html (utils_tests.test_text.TestUtilsText.test_truncate_chars_html) ... ok
+test_truncate_html_words (utils_tests.test_text.TestUtilsText.test_truncate_html_words) ... ok
+test_truncate_words (utils_tests.test_text.TestUtilsText.test_truncate_words) ... ok
+test_unescape_string_literal (utils_tests.test_text.TestUtilsText.test_unescape_string_literal) ... ok
+test_unescape_string_literal_invalid_value (utils_tests.test_text.TestUtilsText.test_unescape_string_literal_invalid_value) ... ok
+test_wrap (utils_tests.test_text.TestUtilsText.test_wrap) ... ok
+test_doc_ok (utils_tests.test_text.Zed.test_doc_ok)
+Another one. ... ok
+test_err (utils_tests.test_text.Zed.test_err)
+Has a docstring. ... ERROR
+test_fail (utils_tests.test_text.Zed.test_fail) ... FAIL
+test_skip (utils_tests.test_text.Zed.test_skip) ... skipped 'why'
+test_sub (utils_tests.test_text.Zed.test_sub) ... 
+  test_sub (utils_tests.test_text.Zed.test_sub) (i=1) ... FAIL
+test_xf (utils_tests.test_text.Zed.test_xf) ... expected failure
+
+======================================================================
+ERROR: test_broken (unittest.loader._FailedTest.test_broken)
+----------------------------------------------------------------------
+ImportError: Failed to import test module: test_broken
+Traceback (most recent call last):
+  File "/usr/lib/python3.11/unittest/loader.py", line 162, in loadTestsFromName
+    module = __import__(module_name)
+             ^^^^^^^^^^^^^^^^^^^^^^^
+  File "/workspace/tests/utils_tests/test_broken.py", line 1, in <module>
+    import nope
+ModuleNotFoundError: No module named 'nope'
+
+
+======================================================================
+ERROR: test_err (utils_tests.test_text.Zed.test_err)
+Has a docstring.
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/tests/utils_tests/test_text.py", line 324, in test_err
+    raise ValueError("x")
+ValueError: x
+
+======================================================================
+FAIL: test_fail (utils_tests.test_text.Zed.test_fail)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/tests/utils_tests/test_text.py", line 320, in test_fail
+    self.assertEqual(1, 2)
+AssertionError: 1 != 2
+
+======================================================================
+FAIL: test_sub (utils_tests.test_text.Zed.test_sub) (i=1)
+----------------------------------------------------------------------
+Traceback (most recent call last):
+  File "/workspace/tests/utils_tests/test_text.py", line 332, in test_sub
+    self.assertEqual(i, 0)
+AssertionError: 1 != 0
+
+----------------------------------------------------------------------
+Ran 22 tests in 0.006s
+
+FAILED (failures=2, errors=2, skipped=1, expected failures=1)

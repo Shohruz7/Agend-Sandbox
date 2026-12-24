@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5: the one-instance spike. M6 is in PR #6, with a follow-up in PR #7.
+**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5 (spike) is [done](progress/M7-eval-harness/spike.md), step 2 (ADR 0009) is accepted. Steps 3 and 4 are built and reviewed; PR #8 is open. Branch `task/M7-eval-harness`. M6 is merged (PRs #6 and #7).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -20,7 +20,9 @@ No milestone or ADR changes.
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 
 ## Next
-1. M7 spike on a GitHub runner, then ADR 0009
+1. M7 step 3 is done: all 50 tasks pass our check and the official grading of their gold patches (GitHub run 51459516151). **The task list is frozen**
+2. M7 step 4 (cost guard, taxonomy, report) is built and its review findings are fixed: re-run `swebench-check` (the images changed), then merge PR #8
+3. M8's first step: the paid 5-task pilot moved from M7 (needs an x86 host and the human's OK)
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -56,6 +58,7 @@ No milestone or ADR changes.
 | 2026-12-23 | Up to 3 attempts, each a fresh conversation in the last coder snapshot; a code-run test check in every multi-attempt config; submit approved, else best evidence, else nothing; turn and tool-call limits per session, tokens, cost and time per task | [0007](adr/0007-retry-feedback-submission-budgets.md) M6 amendment |
 | 2026-12-23 | One live sandbox per task still; `check`, `verify`, `decide` and `select` are durable steps; old stores are refused | [0003](adr/0003-orchestrator-engine.md) M6 amendment |
 | 2026-12-23 | M7 keeps SWE-bench Verified despite its known flaws, disclosed next to every number; the spike runs on a GitHub runner, no paid host yet | [M7 task](tasks/M7.md) |
+| 2026-12-23 | SWE-bench Verified, 50 tasks; derived images link `/testbed` to `/workspace`; official harness `swebench==5.0.2` on a throwaway host; resolved out of 50; main comparison `coder-retry` vs `full` | [0009](adr/0009-eval-dataset-grading-and-statistics.md) |
 
 ## Open questions for the human
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.

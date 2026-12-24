@@ -14,6 +14,7 @@ toy grader does. Both steps return plain JSON, which becomes the step's output.
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
+from pathlib import PurePosixPath
 from typing import Any
 
 from agentsandbox.workflow.ops import AgentWorkspaceError, Change, TestRun, Workspace
@@ -23,12 +24,10 @@ from agentsandbox.workflow.pytests import (
     MAX_TEST_FILES,
     SUSPICIOUS,
     deaths_during_tests,
-    failure_excerpt,
     in_test_dir,
     is_pytest_config,
     is_test_file,
     nearest_tests,
-    parse_statuses,
 )
 from agentsandbox.workflow.steps import StepRunner
 
@@ -67,7 +66,7 @@ class _Runner:
         for _ in range(reruns):
             if not failing - out:
                 break
-            now = parse_statuses((await self.run(start, prepare, targets)).output)
+            now = (await self.run(start, prepare, targets)).statuses
             out |= {t for t in failing if _passed(t, now)}
         return out
 
@@ -149,7 +148,7 @@ async def _check_patch(
     tests = _Runner(steps)
     patched = await tests.run(snapshot, original_tests, existing)
     base = await tests.run(base_snapshot, _nothing, existing)
-    after, before = parse_statuses(patched.output), parse_statuses(base.output)
+    after, before = patched.statuses, base.statuses
     # A test that passed on the base and is missing now counts too: the run was cut short,
     # or the patch stopped it from being collected.
     regressed = {t for t, s in before.items() if s == "PASSED" and after.get(t) != "PASSED"}
@@ -160,7 +159,7 @@ async def _check_patch(
     mine = await tests.run(snapshot, configured, own_files)
     own = {
         t: s
-        for t, s in parse_statuses(mine.output).items()
+        for t, s in mine.statuses.items()
         if _file_of(t) in added or (t not in before and _file_of(t) not in before)
     }
     own_failing = {t for t, s in own.items() if s in _BAD}
@@ -175,13 +174,17 @@ async def _check_patch(
         "snapshot_id": snapshot,
         "diff_hash": diff_hash,
         "changed": changed,
-        "existing": {**_counts(after), "regressions": regressions},
+        "existing": {
+            **_counts(after),
+            "regressions": regressions,
+            "passed_before": sum(s == "PASSED" for s in before.values()),
+        },
         "coder_tests": {**_counts(own), "failing": own_failed},
         "flaky": sorted(flaky),
         "restored": restored,
         "suspicious": sorted(p for p in changed if SUSPICIOUS.search(p)),
-        "failures": _failures(patched.output, regressions, "existing test", {})
-        + _failures(mine.output, own_failed, "test you added", {}),
+        "failures": _failures(patched, regressions, "existing test", {})
+        + _failures(mine, own_failed, "test you added", {}),
     }
 
 
@@ -197,13 +200,13 @@ def pytest_config(files: Mapping[str, bytes], changed: Collection[str]) -> Prepa
 
 
 def _failures(
-    output: str, ids: Sequence[str], source: str, code: Mapping[str, str]
+    run: TestRun, ids: Sequence[str], source: str, code: Mapping[str, str]
 ) -> list[dict[str, Any]]:
     return [
         {
             "id": t,
             "source": source,
-            "output": failure_excerpt(output, t),
+            "output": run.excerpt(t),
             "code": code.get(_file_of(t)),
         }
         for t in ids[:MAX_FAILURES]
@@ -235,6 +238,8 @@ async def _collect(
 
 async def _new_test(ws: Workspace, c: Change) -> str | None:
     if c.status != "A" or not c.regular or not is_test_file(c.path) or "\ufffd" in c.path:
+        return None
+    if PurePosixPath(c.path).name == "tests.py":  # ADR 0006 allows only `test_*.py` and `*_test.py`
         return None
     try:
         data = await ws.read_file(c.path)
@@ -291,7 +296,7 @@ async def verify_tests(
     try:
         patched = await tests.run(patched_snapshot, on_patched, paths)
         base = await tests.run(base_snapshot, on_base, paths)
-        after, before = parse_statuses(patched.output), parse_statuses(base.output)
+        after, before = patched.statuses, base.statuses
         # An id that both passed and failed can't be trusted either way.
         ids = {t: s for t, s in after.items() if "::" in t and s in ("PASSED", *FAILING)}
         failing = {t for t, s in ids.items() if s != "PASSED"}
@@ -333,7 +338,5 @@ async def verify_tests(
         "error": _killed(patched=patched, base=base),
         # The base side may hang because of the bug itself; the patched side may not.
         "unfinished": patched.killed is not None,
-        "failures": _failures(
-            patched.output, sorted(failing - flaky), "test by the tester agent", code
-        ),
+        "failures": _failures(patched, sorted(failing - flaky), "test by the tester agent", code),
     }

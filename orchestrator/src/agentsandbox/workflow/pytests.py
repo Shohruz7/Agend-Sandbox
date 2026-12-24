@@ -15,8 +15,10 @@ from agentsandbox.tools import SandboxFailure
 
 # `PASSED <id>`; the others may add ` - <message>`. Parametrized ids can hold spaces.
 _STATUS = re.compile(
-    r"^(?:(PASSED) (.+)|(FAILED|ERROR|SKIPPED|XFAIL|XPASS) (.+?)(?: - .*)?)$", re.MULTILINE
+    r"^(?:(PASSED) (.+)|(FAILED|FAIL|ERROR|SKIPPED|SKIP|XFAIL|XPASS) (.+?)(?: - .*)?)$",
+    re.MULTILINE,
 )
+_OLD_NAMES = {"FAIL": "FAILED", "SKIP": "SKIPPED"}  # before pytest 4
 _SUMMARY = "short test summary info"
 CONFLICT = "CONFLICT"
 FAILING = ("FAILED", "ERROR")
@@ -53,6 +55,7 @@ def parse_statuses(output: str) -> dict[str, str]:
     out: dict[str, str] = {}
     for m in _STATUS.finditer(output, start):
         status, test_id = (m.group(1), m.group(2)) if m.group(1) else (m.group(3), m.group(4))
+        status = _OLD_NAMES.get(status, status)
         failed_twice = {status, out.get(test_id)} <= set(FAILING)
         out[test_id] = "FAILED" if failed_twice else CONFLICT if test_id in out else status
     return out
@@ -72,7 +75,9 @@ def command(targets: Sequence[str]) -> list[str]:
 
 def is_test_file(path: str) -> bool:
     name = PurePosixPath(path).name
-    return name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+    return name == "tests.py" or (  # Django's own suite keeps an app's tests in `tests.py`
+        name.endswith(".py") and (name.startswith("test_") or name.endswith("_test.py"))
+    )
 
 
 def is_pytest_config(path: str) -> bool:

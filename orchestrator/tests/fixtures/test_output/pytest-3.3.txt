@@ -1,0 +1,39 @@
+============================= test session starts ==============================
+platform darwin -- Python 3.8.20, pytest-3.3.1, py-1.11.0, pluggy-0.6.0
+rootdir: /workspace, inifile: pytest.ini
+collected 7 items / 1 errors
+
+test_o.py .F..Esx                                                        [100%]
+=========================== short test summary info ============================
+FAIL test_o.py::test_bad
+ERROR test_brk.py
+ERROR test_o.py::test_err
+SKIP [1] test_o.py:9: why
+XFAIL test_o.py::test_x
+PASSED test_o.py::test_ok
+PASSED test_o.py::test_p[a b]
+PASSED test_o.py::test_p[c]
+
+==================================== ERRORS ====================================
+_________________________ ERROR collecting test_brk.py _________________________
+ImportError while importing test module '/workspace/test_brk.py'.
+Hint: make sure your test modules/packages have valid Python names.
+Traceback:
+test_brk.py:1: in <module>
+    import nope
+E   ModuleNotFoundError: No module named 'nope'
+__________________________ ERROR at setup of test_err __________________________
+
+    @pytest.fixture
+>   def boom(): raise ValueError
+E   ValueError
+
+test_o.py:7: ValueError
+=================================== FAILURES ===================================
+___________________________________ test_bad ___________________________________
+
+>   def test_bad(): assert 1 == 2
+E   AssertionError
+
+test_o.py:3: AssertionError
+====== 1 failed, 3 passed, 1 skipped, 1 xfailed, 2 error in 0.02 seconds =======

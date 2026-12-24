@@ -6,7 +6,7 @@ This file is the single source of truth for any coding agent (Claude Code, Codex
 
 ## Read first, every session
 
-1. `docs/PROGRESS.md`: current task, what's done, what's next, open questions.
+1. `docs/PROGRESS.md`: current task (in a parallel session, your branch names it), what's done, what's next, open questions.
 2. The active task file in `docs/tasks/` (named at the top of PROGRESS.md).
 3. The `SPEC.md` sections that task references, plus any ADRs in `docs/adr/` it lists.
 
@@ -62,7 +62,11 @@ docs/                SPEC, ADRs, tasks, progress, prompts
 
 ## How we work
 
-- **One task at a time.** Work only on the task named in PROGRESS.md. Don't build ahead; put ideas under "Later" in PROGRESS.md.
+- **One task per session.** Work only on your branch's task (`task/<id>-<slug>`); on any other branch, the task named in PROGRESS.md. Don't build ahead; put ideas under "Later" in PROGRESS.md.
+- **Parallel sessions** each have their own git worktree and branch. Three rules:
+  - Docker, gVisor and benchmark runs share one machine, and leak checks see every session's sandboxes. Only one session runs them at a time: ask the human first if another session may be active.
+  - Until your PR, write progress only in `docs/progress/<milestone>/`. Update `docs/PROGRESS.md` when you wrap, after merging `main` into your branch.
+  - Don't edit files another active task owns. If you need to, stop and ask.
 - **Plan before code.** Propose a plan (files to touch, approach, tests, risks) and wait for approval, unless the human says "go".
 - **Accepted ADRs are binding.** If the code seems to need a different decision, stop and say so. Never silently diverge.
 - **Small commits** with clear messages, e.g. `feat(pool): refill warm pool in background task`. Work on a branch `task/<id>-<slug>`. **Never push**; the human pushes.

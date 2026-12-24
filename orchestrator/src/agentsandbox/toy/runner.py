@@ -16,16 +16,17 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import math
 import os
 import platform
 import subprocess
 import sys
 import time
 import uuid
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from agentsandbox.agents.coder import CoderResult
 from agentsandbox.agents.prompt import load_prompt
@@ -99,6 +100,7 @@ class RunSummary:
     isolated: bool | None = None
     workers: int = 0  # worker processes; 0: in this process
     worker_restarts: int = 0
+    spent_usd: float | None = None  # the store's total, with spend no task record has
     snapshots_left: int = 0  # snapshots the end-of-run sweep could not delete
 
     @property
@@ -107,6 +109,8 @@ class RunSummary:
 
     @property
     def cost_usd(self) -> float:
+        if self.spent_usd is not None:
+            return self.spent_usd
         return sum(r.coder.cost_usd for r in self.records)
 
     def to_json(self) -> dict[str, Any]:
@@ -167,7 +171,7 @@ def check_model_setup(
             raise RunError("the fake model needs no cassette; use --cassette off")
         return
     if cassette != "replay":
-        if max_usd is None or max_usd <= 0:
+        if max_usd is None or not 0 < max_usd < math.inf:
             raise RunError("a paid run needs a hard cap: pass --max-usd")
         var = REAL_MODELS[model].api_key_env
         if not os.environ.get(var):  # presence only; the value is never read here
@@ -212,6 +216,7 @@ async def run_tasks(
     sandbox_ttl_s: int | None = None,
     max_worker_restarts: int = 10,
     on_scheduler: Callable[[Scheduler], None] | None = None,
+    suite_name: Literal["toy", "swebench"] = "toy",
 ) -> RunSummary:
     """Start a run of `pipeline` (default: the coder alone) on `task_ids` through the
     durable engine (ADR 0003): each task's steps go to the event store, so a crashed task
@@ -241,6 +246,7 @@ async def run_tasks(
         heartbeat_s=heartbeat_s,
         outage_window_s=outage_window_s,
         sandbox_ttl_s=sandbox_ttl_s,
+        suite=suite_name,
     )
     run_id = run_id or f"toy-{uuid.uuid4().hex[:12]}"
     os.makedirs(trace_dir, exist_ok=True)
@@ -321,7 +327,7 @@ async def _execute(
         if all(t.status == "done" for t in await store.tasks(run_id)):
             await store.set_run_status(run_id, "done", time.time())
     finally:
-        await _summarise(store, run_id, summary)
+        await _summarise(store, run_id, summary, graded=spec.suite == "toy")
         _write_summary(trace_dir, summary)
     return summary
 
@@ -405,7 +411,7 @@ def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord
     if "coder" not in result:
         error = result.get("internal_error") or row.final_reason or "no result recorded"
         reason = row.final_reason or INTERNAL_ERROR
-        return TaskRecord(_internal_error(row.task_id, prompt_version, reason, error), None)
+        return TaskRecord(_internal_error(row, prompt_version, reason, error), None)
     stored = result.get("grade")
     grade_result = GradeResult.from_record(stored) if stored is not None else None
     return TaskRecord(
@@ -417,14 +423,17 @@ def record_from_row(row: TaskRow, patch: str, prompt_version: str) -> TaskRecord
     )
 
 
-async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary) -> None:
+async def _summarise(store: AsyncStore, run_id: str, summary: RunSummary, *, graded: bool) -> None:
     patches = {p.task_id: p.patch for p in await store.predictions(run_id)}
     summary.records, summary.unfinished = [], []
+    summary.spent_usd = await store.run_spent(run_id)
     for row in await store.tasks(run_id):
         record = record_from_row(row, patches.get(row.task_id, ""), summary.prompt_version)
         if record is None:
             summary.unfinished.append(row.task_id)
         else:
+            if not graded and "coder" in (row.result or {}):
+                record.grade_error = None  # graded later, not failed
             summary.records.append(record)
 
 
@@ -432,19 +441,18 @@ def _write_summary(trace_dir: Path, summary: RunSummary) -> None:
     (trace_dir / "summary.json").write_text(json.dumps(summary.to_json(), indent=1) + "\n")
 
 
-def _internal_error(task_id: str, prompt_version: str, outcome: str, error: str) -> CoderResult:
-    """A task the orchestrator itself failed on. Its spend, if any, is unknown here: the
-    trace's model_call lines up to the failure hold what was recorded."""
+def _internal_error(row: TaskRow, prompt_version: str, outcome: str, error: str) -> CoderResult:
+    """A task the orchestrator itself failed on, with what it had spent by then."""
     return CoderResult(
-        task_id=task_id,
+        task_id=row.task_id,
         outcome=outcome,
         ended_by="error",
         patch="",
         patch_truncated=False,
         turns=0,
-        input_tokens=0,
-        output_tokens=0,
-        cost_usd=0.0,
+        input_tokens=row.spend.tokens_in,
+        output_tokens=row.spend.tokens_out,
+        cost_usd=row.spend.usd,
         wall_s=0.0,
         prompt_version=prompt_version,
         models_returned=(),
@@ -458,19 +466,25 @@ def _sh(*cmd: str) -> str:
 
 
 def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | None = None) -> Path:
-    """Write `toy-<config>-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
+    return write_results_doc("toy", summary.to_json(), out_dir, prices=prices)
+
+
+def write_results_doc(
+    suite: str, summary: Mapping[str, Any], out_dir: Path, *, prices: PriceTable | None = None
+) -> Path:
+    """Write `<suite>-<config>-<model>-<YYYYMMDD>-<shortsha>.json` into out_dir (bench/results/ for
     the recording run). Never overwrites: a second run the same day gets a suffix."""
     prices = prices or PriceTable.load()
     sha = _sh("git", "rev-parse", "HEAD")
     day = time.strftime("%Y%m%d", time.gmtime())
-    kind = f"toy-{summary.config['name']}"
-    stem = f"{kind}-{summary.model}-{day}-{sha[:7] or 'nogit'}"
+    kind = f"{suite}-{summary['config']['name']}"
+    stem = f"{kind}-{summary['model']}-{day}-{sha[:7] or 'nogit'}"
     path = out_dir / f"{stem}.json"
     n = 1
     while path.exists():
         n += 1
         path = out_dir / f"{stem}-{n}.json"
-    entry = prices.as_dict().get("models", {}).get(summary.model, {})
+    entry = prices.as_dict().get("models", {}).get(summary["model"], {})
     doc = {
         "kind": kind,
         "environment": {
@@ -479,17 +493,17 @@ def write_results(summary: RunSummary, out_dir: Path, *, prices: PriceTable | No
             "python": platform.python_version(),
             "os": platform.system(),
             "arch": platform.machine(),
-            "runtime": summary.runtime,
-            "isolated": summary.isolated,
-            "image": summary.image,
+            "runtime": summary["runtime"],
+            "isolated": summary["isolated"],
+            "image": summary["image"],
             # Workspace storage (ADR 0005): replay needs the same one, since directory
             # listings the model asks for come back in the filesystem's own order.
             "workspace": os.environ.get("ASBX_WORKSPACE", "volume"),
-            "image_id": _sh("docker", "image", "inspect", summary.image, "--format", "{{.Id}}"),
+            "image_id": _sh("docker", "image", "inspect", summary["image"], "--format", "{{.Id}}"),
             "price_table_checked": entry.get("checked"),
             "price_note": entry.get("note"),
         },
-        **summary.to_json(),
+        **summary,
     }
     out_dir.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(doc, indent=1) + "\n")
@@ -512,4 +526,5 @@ __all__ = [
     "resume_run",
     "run_tasks",
     "write_results",
+    "write_results_doc",
 ]

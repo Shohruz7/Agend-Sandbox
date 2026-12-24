@@ -17,7 +17,7 @@ import copy
 import logging
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol
 
 from agentsandbox.client import (
@@ -25,6 +25,7 @@ from agentsandbox.client import (
     InvalidPath,
     InvalidRequest,
     LimitExceeded,
+    Limits,
     NotFound,
     SandboxdError,
 )
@@ -37,6 +38,7 @@ from agentsandbox.toy.workspace import (
     WorkspaceError,
     apply_patch,
     capture_patch,
+    copy_repo,
     setup_repo,
 )
 from agentsandbox.workflow.pytests import (
@@ -44,8 +46,8 @@ from agentsandbox.workflow.pytests import (
     TEST_TIMEOUT_S,
     TRUST_OOM_AFTER,
     alive_or_raise,
-    command,
 )
+from agentsandbox.workflow.runners import RUNNERS
 from agentsandbox.workflow.store import SnapshotRaced
 
 log = logging.getLogger(__name__)
@@ -58,8 +60,9 @@ INFRA_ERRORS: tuple[type[BaseException], ...] = (
     SnapshotRaced,
 )
 
-# (patch, the error the grade step's previous execution failed with, if any) -> grade JSON
-Grader = Callable[[str, str | None], Awaitable[dict[str, Any]]]
+# (patch, the error the grade step's previous execution failed with, if any) -> grade JSON, or
+# None if the run is graded later
+Grader = Callable[[str, str | None], Awaitable[dict[str, Any] | None]]
 
 
 class AgentWorkspaceError(Exception):
@@ -82,8 +85,27 @@ class Change:
 class TestRun:
     output: str
     killed: str | None  # timeout, oom, or how pytest crashed; its results are incomplete
+    runner: str = "toy"  # whose output it is (`runners.RUNNERS`)
 
     __test__ = False  # not a pytest class
+
+    @property
+    def statuses(self) -> dict[str, str]:
+        return RUNNERS[self.runner].parse(self.output)
+
+    def excerpt(self, test_id: str) -> str:
+        return RUNNERS[self.runner].excerpt(self.output, test_id)
+
+
+def cut_short(killed: str | None, exit_code: int | None, truncated: bool) -> str | None:
+    """Why a test run's results are incomplete; None if they aren't. pytest exits with 1 for
+    failures, 2 if interrupted, 5 for no tests; 3 and 4 are its own errors, and anything
+    else means the tests took it down."""
+    if killed:
+        return killed
+    if exit_code not in (0, 1, 2, 5):
+        return f"exit code {exit_code}"
+    return "output too long" if truncated else None
 
 
 class Workspace(Protocol):
@@ -172,13 +194,15 @@ def parse_raw_diff(out: str) -> list[Change]:
 class DockerWorkspace:
     client: AsyncSandboxdClient
     sandbox_id: str
+    env: Mapping[str, str] = field(default_factory=lambda: WORKSPACE_ENV)
+    runner: str = "toy"
 
     @property
     def id(self) -> str:
         return self.sandbox_id
 
     def toolbox(self, tools: Sequence[str]) -> Tools:
-        return ToolBox(self.client, self.sandbox_id, tools=tools)
+        return ToolBox(self.client, self.sandbox_id, tools=tools, env=self.env)
 
     async def snapshot(self) -> str:
         return (await self.client.snapshot(self.sandbox_id)).snapshot_id
@@ -244,16 +268,14 @@ class DockerWorkspace:
     async def run_tests(self, targets: Sequence[str], earlier_deaths: int) -> TestRun:
         r = await self.client.exec(
             self.sandbox_id,
-            command(targets),
-            env=WORKSPACE_ENV,
+            RUNNERS[self.runner].command(targets),
+            env=self.env,
             timeout_s=TEST_TIMEOUT_S,
             max_output_bytes=OUTPUT_BYTES,
         )
         if r.killed == "oom" and earlier_deaths < TRUST_OOM_AFTER:
             await alive_or_raise(self.client, self.sandbox_id, earlier_deaths)
-        # pytest itself exits with 0-5; anything else means the tests took it down.
-        crashed = None if r.exit_code in range(6) else f"exit code {r.exit_code}"
-        return TestRun(r.stdout, r.killed or crashed)
+        return TestRun(r.stdout, cut_short(r.killed, r.exit_code, r.truncated), self.runner)
 
     async def _attribute(self, error: str) -> None:
         """Raise the right error for a failed git command: infrastructure if the sandbox
@@ -273,9 +295,22 @@ class DockerOps:
         *,
         labels: Mapping[str, str] | None = None,
         ttl_s: int | None = None,
+        limits: Limits | None = None,
+        env: Mapping[str, str] = WORKSPACE_ENV,
+        runner: str = "toy",
+        repo_dir: str | None = None,
+        tracked: str = "",
     ) -> None:
+        """`repo_dir`: where the image keeps the repo, copied into the workspace at setup.
+        `tracked`: the image's list of the files upstream tracks. Without them, setup
+        writes the task's files."""
         self.client = client
         self.image = image
+        self.limits = limits
+        self.env = env
+        self.runner = runner
+        self.repo_dir = repo_dir
+        self.tracked = tracked
         self.labels = dict(labels or {})
         self.ttl_s = ttl_s
         self._beats: dict[str, asyncio.Task[None]] = {}
@@ -283,6 +318,7 @@ class DockerOps:
     async def create(self, *, from_snapshot: str | None, key: str) -> Workspace:
         info = await self.client.create(
             self.image,
+            limits=self.limits,
             ttl_s=self.ttl_s,
             labels=self.labels,
             idempotency_key=key,
@@ -299,9 +335,11 @@ class DockerOps:
                 pass
             raise
         self._beats[info.id] = asyncio.create_task(self._heartbeat(info.id, ttl))
-        return DockerWorkspace(self.client, info.id)
+        return DockerWorkspace(self.client, info.id, self.env, self.runner)
 
     async def setup(self, ws: Workspace, files: Mapping[str, bytes]) -> str:
+        if self.repo_dir is not None:
+            return await copy_repo(self.client, ws.id, self.repo_dir, self.tracked)
         return await setup_repo(self.client, ws.id, files)
 
     async def destroy(self, sandbox_id: str) -> None:

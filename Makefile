@@ -104,12 +104,16 @@ ifeq ($(shell uname -s),Darwin)
 	else echo "Lima VM $(VM) not found: built for Docker Desktop only"; fi
 endif
 
+# Pulls SWE-bench images (tens of GB, x86). ARGS='--ids <id>,<id>' for some of the subset.
 images:
-	@echo "make images: available from M7 (pulls SWE-bench images; tens of GB)"; exit 1
+	cd orchestrator && uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
+	cd orchestrator && uv run python -m agentsandbox.eval.prepare images $(ARGS)
 
-# Costs money. Runs a 5-task pilot and prints projected cost before the full run.
+# Costs money with a real model: it runs a 5-task pilot, prints the projected cost and stops.
+# make eval CONFIG=full ARGS="--model deepseek-flash --max-usd 5 --sandboxd unix:///sock"
+# make eval ARGS="--resume RUN_ID --confirm --sandboxd unix:///sock"
 eval:
-	@echo "make eval: available from M7"; exit 1
+	cd orchestrator && uv run python -m agentsandbox.eval run $(if $(CONFIG),--config $(CONFIG)) $(ARGS)
 
 # ARGS go to the script, e.g. make bench NAME=sandbox_start RUNTIME=runsc ARGS='--pool --concurrency 16'
 bench:

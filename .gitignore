@@ -27,3 +27,6 @@ __pycache__/
 .claude/settings.local.json
 .claude/state/
 .codex/state/
+
+# SWE-bench tasks and repos (make images)
+.cache/

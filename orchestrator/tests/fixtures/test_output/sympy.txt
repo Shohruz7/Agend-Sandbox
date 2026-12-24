@@ -1,0 +1,52 @@
+============================= test process starts ==============================
+executable:         /env/bin/python  (3.9.6-final-0) [CPython]
+architecture:       64-bit
+cache:              no
+ground types:       python 
+numpy:              None
+random seed:        11284808
+hash randomization: on (PYTHONHASHSEED=3493855042)
+
+sympy/core/tests/test_brk.py[?]   Failed to import                        [FAIL]
+sympy/core/tests/test_cache.py[8] 
+test_cacheit_doc ok
+test_cacheit_unhashable ok
+test_cachit_exception ok
+test_cached_property ok
+test_zz_fail F
+test_zz_err E
+test_zz_xf f
+test_zz_xp X                                                              [FAIL]
+
+sympy/core/tests/test_truediv.py[3] 
+test_truediv ok
+test_basic ok
+test_ibasic ok                                                              [OK]
+
+
+________________________________ xpassed tests _________________________________
+sympy/core/tests/test_cache.py: test_zz_xp
+
+________________________________________________________________________________
+ /workspace/sympy/core/tests/test_brk.py 
+Traceback (most recent call last):
+  File "/workspace/sympy/core/tests/test_brk.py", line 1, in <module>
+    import nope
+ModuleNotFoundError: No module named 'nope'
+________________________________________________________________________________
+__________________ sympy/core/tests/test_cache.py:test_zz_err __________________
+Traceback (most recent call last):
+  File "/workspace/sympy/core/tests/test_cache.py", line 85, in test_zz_err
+    raise ValueError("x")
+ValueError: x
+
+________________________________________________________________________________
+_________________ sympy/core/tests/test_cache.py:test_zz_fail __________________
+Traceback (most recent call last):
+  File "/workspace/sympy/core/tests/test_cache.py", line 81, in test_zz_fail
+    assert 1 == 2
+AssertionError
+
+ tests finished: 7 passed, 1 failed, 1 expected to fail, 
+1 expected to fail but passed, 2 exceptions, in 0.16 seconds 
+DO *NOT* COMMIT!
