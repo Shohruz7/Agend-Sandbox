@@ -97,6 +97,14 @@ def job(
     return d
 
 
+def mark(root: Path, config: str, task: str, attempt: int) -> None:
+    d = root / "started" / f"{config}.{task}.{attempt}"
+    d.mkdir(parents=True)
+    (d / "started.json").write_text(
+        json.dumps({"config": config, "task": task, "attempt": attempt})
+    )
+
+
 def full_round(root: Path, **skip: Any) -> None:
     for config in CONFIGS:
         for task in (A, B):
@@ -142,19 +150,29 @@ def test_merge_refuses_a_job_that_appears_twice(tmp_path: Path) -> None:
         run_merge(tmp_path)
 
 
-def test_merge_refuses_a_second_result_after_a_final_one(tmp_path: Path) -> None:
+def test_a_later_run_never_replaces_a_final_result(tmp_path: Path) -> None:
     full_round(tmp_path)
-    job(tmp_path, "full", A, attempt=2)
-    with pytest.raises(RoundError, match="two final results"):
-        run_merge(tmp_path)
+    job(tmp_path, "full", A, attempt=2, status="unresolved", cost=0.1)
+    full = run_merge(tmp_path)["full"]
+    assert (full["resolved"], full["lost_spend_usd"]) == (2, 0.1)
 
 
-def test_merge_refuses_a_third_result(tmp_path: Path) -> None:
+def test_the_second_result_stands_and_a_third_does_not(tmp_path: Path) -> None:
     full_round(tmp_path, skip={("full", A)})
-    for n in (1, 2, 3):
-        job(tmp_path, "full", A, attempt=n, outcome="error:model")
-    with pytest.raises(RoundError, match="only one re-run"):
+    job(tmp_path, "full", A, outcome="error:model")
+    job(tmp_path, "full", A, attempt=2, outcome="error:model", status="unresolved")
+    job(tmp_path, "full", A, attempt=3)
+    assert run_merge(tmp_path)["full"]["resolved"] == 1
+
+
+def test_merge_waits_for_the_rerun_of_an_api_error(tmp_path: Path) -> None:
+    full_round(tmp_path, skip={("full", A)})
+    job(tmp_path, "full", A, outcome="error:model")
+    with pytest.raises(RoundError, match="re-run it once"):
         run_merge(tmp_path)
+    mark(tmp_path, "full", A, 2)  # the re-run died: the first result stands
+    full = run_merge(tmp_path, cap=0.4)["full"]
+    assert (full["resolved"], full["lost_spend_usd"]) == (2, 0.4)
 
 
 def test_a_rerun_after_an_api_error_stands_and_its_spend_is_counted(tmp_path: Path) -> None:
@@ -168,23 +186,66 @@ def test_a_rerun_after_an_api_error_stands_and_its_spend_is_counted(tmp_path: Pa
 
 def test_an_attempt_that_left_nothing_counts_as_its_cap(tmp_path: Path) -> None:
     full_round(tmp_path, skip={("full", A), ("full", B)})
-    job(tmp_path, "full", A, attempt=2)  # attempt 1 uploaded nothing
-    job(tmp_path, "full", B, result=False)  # attempt 1 uploaded no result
+    mark(tmp_path, "full", A, 1)  # died: nothing but the mark
+    job(tmp_path, "full", A, attempt=2)
+    job(tmp_path, "full", B, result=False)  # uploaded no result
     job(tmp_path, "full", B, attempt=2)
     full = run_merge(tmp_path, cap=1.0)["full"]
     assert (full["lost_spend_usd"], full["lost_spend_is_upper_bound"]) == (2.0, True)
 
 
 @pytest.mark.parametrize(
-    ("change", "what"), [({"commit": "def"}, "git_commit"), ({"image": "other"}, "images")]
+    ("file", "key", "value", "what"),
+    [
+        ("plan.json", "git_commit", "def", "git_commit"),
+        ("plan.json", "runtime", "runc", "runtime"),
+        ("plan.json", "prompts", {"coder": "coder-v2"}, "prompts"),
+        ("plan.json", "dataset", {"revision": "other"}, "dataset"),
+        ("plan.json", "images", {A: "img other-base"}, "images"),
+        ("summary.json", "model", "another", "model"),
+        ("summary.json", "budgets", {"cost_usd": 2.0}, "budgets"),
+    ],
 )
 def test_merge_refuses_jobs_of_another_setup(
-    tmp_path: Path, change: dict[str, str], what: str
+    tmp_path: Path, file: str, key: str, value: object, what: str
 ) -> None:
-    full_round(tmp_path, skip={("full", A)})
-    job(tmp_path, "full", A, **change)  # type: ignore[arg-type]
+    full_round(tmp_path)
+    path = tmp_path / "runs" / f"full.{A}.1" / file
+    path.write_text(json.dumps(json.loads(path.read_text()) | {key: value}))
     with pytest.raises(RoundError, match=what):
         run_merge(tmp_path)
+
+
+def test_merge_refuses_one_config_run_two_ways(tmp_path: Path) -> None:
+    full_round(tmp_path)
+    path = tmp_path / "runs" / f"full.{A}.1" / "summary.json"
+    doc = json.loads(path.read_text())
+    doc["config"]["reviewer"] = False
+    path.write_text(json.dumps(doc))
+    with pytest.raises(RoundError, match="differ in config"):
+        run_merge(tmp_path)
+
+
+def test_each_runners_own_image_id_is_no_mismatch(tmp_path: Path) -> None:
+    for i, config in enumerate(CONFIGS):
+        for task in (A, B):
+            job(tmp_path, config, task, image=f"sha256:{i}{task} official@sha256:abc")
+    assert run_merge(tmp_path)["full"]["images"][A].endswith("official@sha256:abc")
+
+
+def test_rounds_are_paired_by_their_run(tmp_path: Path) -> None:
+    full_round(tmp_path)
+    docs = run_merge(tmp_path)
+    second = [(f"{c}-2.json", d | {"run_id": "43"}) for c, d in docs.items()]
+    first = [(f"{c}-1.json", d) for c, d in docs.items()]
+    text = compare.markdown(second[::-1] + first)
+    assert "- full: mean 2.0/2, range 2 to 2." in text
+    assert "`coder-retry-2.json`, `full-2.json`" in text
+    assert "`coder-retry-1.json`, `full-1.json`" in text
+    with pytest.raises(ValueError, match="same runs"):
+        compare.markdown([first[0], second[1]])
+    with pytest.raises(ValueError, match="not a merged round"):
+        compare.markdown([("x.json", {"model": "m"})])
 
 
 def test_merge_refuses_an_ungraded_result(tmp_path: Path) -> None:
@@ -225,6 +286,11 @@ def test_matrix_refuses_a_round_that_could_cost_too_much() -> None:
             matrix("full", A, cap=cap)
 
 
+def test_matrix_refuses_a_limit_that_is_not_a_number() -> None:
+    with pytest.raises(RoundError, match="over the limit"):
+        matrix("all", "all", max_total=float("nan"))
+
+
 def test_fake_scripts_cover_every_role_and_attempt() -> None:
     for role in ("planner", "coder", "tester", "reviewer"):
         SwebenchSuite().fake_model(A, role, 3)
@@ -250,7 +316,9 @@ def test_check_fails_only_a_job_that_may_be_rerun(
 
 
 def test_scan_finds_the_key_and_key_shaped_text(tmp_path: Path) -> None:
-    (tmp_path / "clean").write_text("a task-runner and some sk-short text")
+    (tmp_path / "clean").write_text(
+        "a task-list-item-checkbox, flask-sqlalchemyintegration and some sk-short text"
+    )
     assert scan(tmp_path, "s3cret-value") == []
     (tmp_path / "a").write_text("x s3cret-value y")
     (tmp_path / "b").write_bytes(b"\xff Bearer sk-" + b"0" * 32)

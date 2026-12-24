@@ -143,11 +143,19 @@ def markdown(docs: Sequence[tuple[str, Mapping[str, Any]]]) -> str:
             classes.append(_row(config, i, retried, found))
     out += _table(("Config", "Round", "Resolved", "95% CI", "Results file"), rows)
     several = [(c, [d["resolved"] for _, d in x]) for c, x in rounds.items() if len(x) > 1]
-    out += [f"{c}: mean {sum(v) / len(v):.1f}/{n}, range {min(v)} to {max(v)}." for c, v in several]
+    out += [
+        f"- {c}: mean {sum(v) / len(v):.1f}/{n}, range {min(v)} to {max(v)}." for c, v in several
+    ]
     out += ["", "## Paired comparisons (exact McNemar)", ""]
     tests = []
     for i, (a, b) in enumerate(PAIRS):
-        for k, ((na, da), (nb, db)) in enumerate(zip(rounds[a], rounds[b], strict=False), 1):
+        # A round is one workflow run: its configs ran interleaved and are paired by it.
+        mine = {d["run_id"]: (name, d) for name, d in rounds.get(a, ())}
+        theirs = {d["run_id"]: (name, d) for name, d in rounds.get(b, ())}
+        if mine and theirs and mine.keys() != theirs.keys():
+            raise ValueError(f"{a} and {b} are not from the same runs")
+        both = [(mine[r], theirs[r]) for r in mine if r in theirs]
+        for k, ((na, da), (nb, db)) in enumerate(both, 1):
             only_a, only_b, p = paired(da, db)
             verdict = "significant" if p < 0.05 else "Not significant"
             kind = "main" if i == 0 else "secondary"
@@ -194,7 +202,11 @@ def _check(docs: Sequence[tuple[str, Mapping[str, Any]]]) -> None:
     """Only runs of one setup are comparable."""
     if not docs:
         raise ValueError("no results files")
-    for field in ("model", "run_git_commit", "prompts", "budgets", "task_count"):
+    fields = ("model", "run_git_commit", "prompts", "budgets", "task_count", "runtime", "dataset")
+    for name, doc in docs:
+        if missing := [f for f in (*fields, "lost_spend_usd", "run_id") if f not in doc]:
+            raise ValueError(f"{name} is not a merged round: no {', '.join(missing)}")
+    for field in fields:
         if len({json.dumps(d[field], sort_keys=True) for _, d in docs}) > 1:
             raise ValueError(f"the results files differ in {field}")
 

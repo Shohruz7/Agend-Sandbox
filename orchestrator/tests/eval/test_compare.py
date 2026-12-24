@@ -44,7 +44,8 @@ def test_precision_and_recall_as_counts() -> None:
 
 
 def test_runs_of_different_setups_are_not_compared() -> None:
-    base = {"model": "m", "run_git_commit": "a", "prompts": {}, "budgets": {}, "task_count": 50}
+    keys = ("model", "run_git_commit", "prompts", "budgets", "task_count", "runtime", "dataset")
+    base = dict.fromkeys((*keys, "lost_spend_usd", "run_id"), "a")
     with pytest.raises(ValueError, match="run_git_commit"):
         markdown([("x", base), ("y", {**base, "run_git_commit": "b"})])
     with pytest.raises(ValueError, match="no results"):

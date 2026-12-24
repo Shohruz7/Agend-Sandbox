@@ -7,7 +7,8 @@
     merge    one results file per config; refuses incomplete or mixed rounds
 
 A job's directory is `eval run`'s run directory plus `job.json` ({config, task, attempt}).
-Files are found by `job.json`, whatever folders the artifacts were downloaded into.
+The same three fields go up as `started.json` before the model is called, so an attempt that
+dies is still counted. Files are found by these names, whatever folders hold them.
 """
 
 from __future__ import annotations
@@ -33,11 +34,11 @@ from agentsandbox.toy.runner import write_results_doc
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.pipeline import config_names
 
-JOB = "job.json"
+JOB, STARTED = "job.json", "started.json"
 CAP_USD = Budgets().cost_usd  # per job; a lower one is the same for every config (ADR 0012)
 GRADE_GROUPS = 10
 RETRYABLE = ("error:model", "error:sandbox")
-_KEY_SHAPED = re.compile(rb"sk-[A-Za-z0-9_-]{16,}")
+_KEY_SHAPED = re.compile(rb"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}")
 
 
 class RoundError(RuntimeError):
@@ -59,7 +60,8 @@ def matrix(
             raise RoundError(f"the same {what} is named twice")
     if not 0 < cap <= CAP_USD:
         raise RoundError(f"the cap per job must be above 0 and at most ${CAP_USD:.2f}")
-    if (worst := len(names) * len(ids) * cap) > max_total + 1e-9:
+    worst = len(names) * len(ids) * cap
+    if not worst <= max_total + 1e-9:  # also refuses a limit that isn't a number
         raise RoundError(f"the round could cost ${worst:.2f}, over the limit of ${max_total:.2f}")
     groups = min(GRADE_GROUPS, len(ids))
     return {
@@ -133,30 +135,33 @@ def grade_group(
 
 
 def _choose(
-    attempts: Mapping[int, Path], last: int, cap: float, where: str
-) -> tuple[Path, float, bool]:
-    """The job directory whose result stands, the spend of the others, and whether some of
-    that is only an upper bound (an attempt that left no record counts as its full cap)."""
-    with_result = [n for n in sorted(attempts) if _record(attempts[n]) is not None]
-    if not with_result:
+    attempts: Mapping[int, Path], started: Iterable[int], cap: float, where: str
+) -> tuple[int, float, bool]:
+    """The attempt whose result stands, the spend of the others, and whether some of that is
+    only an upper bound (an attempt that left no summary counts as its full cap).
+
+    The first result stands, unless it ended on the API or infrastructure: then the second
+    one does. Later runs never replace either, so nobody can pick the best of several."""
+    records = {n: r for n in sorted(attempts) if (r := _record(attempts[n])) is not None}
+    if not records:
         raise RoundError(f"{where}: no result; re-run it")
-    if len(with_result) > 2:
-        raise RoundError(f"{where}: run {len(with_result)} times; only one re-run is allowed")
-    first = _record(attempts[with_result[0]])
-    assert first is not None
-    if len(with_result) == 2 and first["coder"]["outcome"] not in RETRYABLE:
-        raise RoundError(f"{where}: two final results; the first one could not be re-run")
-    chosen = with_result[-1]
+    first, *later = records
+    ran = set(attempts) | set(started)
+    chosen = first
+    if records[first]["coder"]["outcome"] in RETRYABLE:
+        if later:
+            chosen = later[0]
+        elif max(ran) == first:
+            outcome = records[first]["coder"]["outcome"]
+            raise RoundError(f"{where}: ended {outcome}; re-run it once")
     lost, bound = 0.0, False
-    for n in range(1, last + 1):
-        if n == chosen:
-            continue
+    for n in ran - {chosen}:
         summary = attempts[n] / "summary.json" if n in attempts else None
         if summary is not None and summary.is_file():
             lost += _load(summary)["cost_usd"]
-        elif n < chosen:  # it failed and left nothing
+        else:  # it started and left nothing
             lost, bound = lost + cap, bound or cap > 0
-    return attempts[chosen], lost, bound
+    return chosen, lost, bound
 
 
 def _same(what: str, values: Iterable[Any], where: str) -> None:
@@ -189,6 +194,11 @@ def merge(
         else:  # the grading job's copy
             grades[(*key, n)] = job_dir / GRADES
 
+    started: dict[tuple[str, str], set[int]] = {}
+    for path in root.rglob(STARTED):
+        mark = _load(path)
+        started.setdefault((mark["config"], mark["task"]), set()).add(int(mark["attempt"]))
+
     chosen: dict[str, list[dict[str, Any]]] = {c: [] for c in configs}
     for config in configs:
         for task in tasks:
@@ -196,14 +206,14 @@ def merge(
             mine = attempts.get((config, task))
             if not mine:
                 raise RoundError(f"{where}: no result; re-run it")
-            job_dir, lost, bound = _choose(mine, max(mine), cap, where)
-            n = next(k for k, v in mine.items() if v == job_dir)
+            n, lost, bound = _choose(mine, started.get((config, task), ()), cap, where)
+            job_dir = mine[n]
             summary, plan = _load(job_dir / "summary.json"), _load(job_dir / "plan.json")
             record = summary["records"][0]
             if (summary["config"]["name"], record["coder"]["task_id"]) != (config, task):
                 raise RoundError(f"{where}: the files are of another job")
-            path = grades.get((config, task, n))
-            if path is None:
+            graded = grades.get((config, task, n))
+            if graded is None:
                 raise RoundError(f"{where}: not graded; re-run its grading job")
             line = _load(job_dir / PREDICTIONS)
             chosen[config].append(
@@ -211,7 +221,7 @@ def merge(
                     "summary": summary,
                     "plan": plan,
                     "record": record,
-                    "grade": _load(path)[task],
+                    "grade": _load(graded)[task],
                     "patch": line["model_patch"],
                     "lost": lost,
                     "bound": bound,
@@ -224,7 +234,10 @@ def merge(
     for field in ("model", "budgets"):
         _same(field, (j["summary"][field] for j in every), "the round")
     for i, task in enumerate(tasks):
-        _same("images", (jobs[i]["plan"]["images"] for jobs in chosen.values()), task)
+        # Each runner builds its own derived image, so only the official one it came from
+        # can match. The Dockerfile is part of the commit.
+        bases = (jobs[i]["plan"]["images"][task].split()[-1] for jobs in chosen.values())
+        _same("images", bases, task)
     for config, jobs in chosen.items():
         _same("config", (j["summary"]["config"] for j in jobs), config)
 

@@ -45,12 +45,12 @@ Constraints:
 **Recovery**
 - Only "Re-run failed jobs" is used, and it needs a new approval.
 - A job fails if the task produced no result, or ended `error:model` or `error:sandbox`. Such a task is run again once; the second result stands, whatever it is.
-- Every other outcome is final. The merge refuses two final results for one (config, task), a missing task, or a mismatch in commit, prompts, config, model, runtime, dataset or images.
-- Spend of failed attempts is added to the results as lost spend. An attempt that left no record counts as its full cap, marked as an upper bound.
+- Every other outcome is final: the first result stands and a later run never replaces it. The merge refuses one attempt that appears twice, a missing task, a task still waiting for its re-run, or a mismatch in commit, prompts, config, model, runtime, dataset or official image.
+- Spend of every other attempt is added to the results as lost spend. Each attempt is marked before it calls the model; one that left no summary counts as its full cap, marked as an upper bound.
 
 **Kept**
 - Artifacts: traces, predictions, run summaries, grading reports. No event store. They expire (90 days by default).
-- Committed: the results files, each with the run id, commit and freeze commit.
+- Committed: the results files, each with the run id and the commit, which for a paid round is the freeze commit.
 
 ## Consequences
 - Easier: nothing to provision or tear down; runner cost is zero; grading is on another machine than the key by construction; no resume across machines.
