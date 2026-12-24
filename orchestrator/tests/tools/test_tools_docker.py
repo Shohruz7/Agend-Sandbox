@@ -126,8 +126,8 @@ def test_apply_patch_takes_the_begin_patch_format(sandboxd: Spawned, toy_image: 
             ("*** Add File: ../x\n+a\n", "outside the workspace"),
             ("*** Add File: out/x\n+a\n", "did not apply"),
             ("*** Add File: .git/hooks/x\n+a\n", "did not apply"),
-            ("*** Add File: pager\n+a\n", "pager is a directory"),
-            ("*** Add File: pager/__init__.py/x\n+a\n", "is not a directory"),
+            ("*** Add File: tests\n+a\n", "tests is a directory"),
+            ("*** Add File: tests/test_pager.py/x\n+a\n", "is not a directory"),
             ("*** Add File: p\n+a\n*** Add File: p/x\n+a\n", "both a file and a directory"),
         ):
             r = await patch(fix + bad)
