@@ -89,6 +89,7 @@ class Config:
     capacity_sandboxes: int | None = None  # None: sandboxd's default
     run_timeout_s: float = 900.0  # a run still going after this has failed (it is stopped)
     pipeline: str = "coder"  # which agents run: orchestrator/config/<name>.toml
+    binary: str = str(DEFAULT_BINARY)  # the sandboxd to start
 
     @property
     def heartbeat_s(self) -> float:
@@ -725,7 +726,7 @@ async def one_run(
     env = {"ASBX_LOG": "error"}
     if cfg.capacity_sandboxes is not None:
         env["ASBX_CAPACITY_SANDBOXES"] = str(cfg.capacity_sandboxes)
-    daemon = SandboxdProcess(runtime=cfg.runtime, extra_env=env)
+    daemon = SandboxdProcess(binary=Path(cfg.binary), runtime=cfg.runtime, extra_env=env)
     trace_dir = work / f"run-{index:03d}"
     store_file = trace_dir / "store.db"
     suite = ToySuite()
@@ -734,6 +735,7 @@ async def one_run(
     t0 = time.time()
     summary: RunSummary | None = None
     run_error: str | None = None
+    run_s = 0.0  # the run alone: no daemon start, leak wait or checks
     injector_error: str | None = None
     leaks: dict[str, list[str]] = {}
     left_at_end: list[str] = []
@@ -744,6 +746,7 @@ async def one_run(
         async with AsyncSandboxdClient(daemon.socket) as client:
             # The run's own calls (health, the end-of-run sweep) wait out a restart too.
             client.retry = RetryPolicy(window_s=120.0)
+            run_started = time.monotonic()
             run = asyncio.create_task(
                 run_tasks(
                     client,
@@ -775,6 +778,7 @@ async def one_run(
                 chaos = asyncio.create_task(injector.loop())
             try:
                 finished, _ = await asyncio.wait({run}, timeout=cfg.run_timeout_s)
+                run_s = time.monotonic() - run_started
                 if run in finished:
                     error = run.exception()
                     if error is not None:
@@ -847,6 +851,7 @@ async def one_run(
         checks=checks,
         wasted=wasted_work(store, run_id, calls, reference_calls, restarts),
         counters={
+            "run_s": run_s,
             "takeovers": sum(t.lease_epoch - 1 for t in store.tasks(run_id)),
             "worker_restarts": schedulers[0].restarts if schedulers else 0,
             "snapshots_left": summary.snapshots_left if summary is not None else None,
