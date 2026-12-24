@@ -43,6 +43,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import statistics
@@ -66,7 +67,7 @@ from agentsandbox.workflow.pipeline import PipelineConfig, config_names
 from agentsandbox.workflow.scheduler import Scheduler
 from agentsandbox.workflow.sqlite import SQLiteStore
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 KINDS = ("sandbox", "worker", "sandboxd")
 TOKENS_NOTE = "the fake model reports no token usage, so wasted tokens are measured but 0"
 
@@ -88,6 +89,7 @@ class Config:
     capacity_sandboxes: int | None = None  # None: sandboxd's default
     run_timeout_s: float = 900.0  # a run still going after this has failed (it is stopped)
     pipeline: str = "coder"  # which agents run: orchestrator/config/<name>.toml
+    binary: str = str(DEFAULT_BINARY)  # the sandboxd to start
 
     @property
     def heartbeat_s(self) -> float:
@@ -357,6 +359,26 @@ def store_busy_lines(log_dir: Path) -> int:
     return n
 
 
+_LOCK_WAIT = re.compile(r"store lock wait ([0-9.]+) ms")
+
+
+def lock_waits(log_dir: Path) -> dict[str, float]:
+    """Waits for the store's write lock that the worker logs report (ADR 0004 checkpoint)."""
+    ms = [
+        float(m)
+        for path in log_dir.glob("worker-*.log")
+        for m in _LOCK_WAIT.findall(path.read_text(errors="replace"))
+    ]
+    return {
+        "lock_waits": len(ms),
+        "lock_wait_total_ms": sum(ms),
+        "lock_wait_max_ms": max(ms, default=0.0),
+    }
+
+
+LOCK_WAIT_NOTE = "worker processes only; only waits of at least 10 ms are logged"
+
+
 def stats(xs: Sequence[float]) -> dict[str, float] | None:
     if not xs:
         return None
@@ -412,6 +434,14 @@ def summarize(reference: RunReport, runs: Sequence[RunReport], cfg: Config) -> d
         "unrecorded_snapshot_files": sum(
             int(r.counters.get("unrecorded_snapshot_files") or 0) for r in runs
         ),
+        "lock_wait": {
+            "count": sum(int(r.counters.get("lock_waits") or 0) for r in [reference, *runs]),
+            "total_ms": sum(
+                r.counters.get("lock_wait_total_ms") or 0.0 for r in [reference, *runs]
+            ),
+            "max_ms": max(r.counters.get("lock_wait_max_ms") or 0.0 for r in [reference, *runs]),
+            "note": LOCK_WAIT_NOTE,
+        },
         "tasks_run": sum(r.tasks for r in runs),
         "duration_s": sum(r.duration_s for r in [reference, *runs]),
     }
@@ -696,7 +726,7 @@ async def one_run(
     env = {"ASBX_LOG": "error"}
     if cfg.capacity_sandboxes is not None:
         env["ASBX_CAPACITY_SANDBOXES"] = str(cfg.capacity_sandboxes)
-    daemon = SandboxdProcess(runtime=cfg.runtime, extra_env=env)
+    daemon = SandboxdProcess(binary=Path(cfg.binary), runtime=cfg.runtime, extra_env=env)
     trace_dir = work / f"run-{index:03d}"
     store_file = trace_dir / "store.db"
     suite = ToySuite()
@@ -705,6 +735,7 @@ async def one_run(
     t0 = time.time()
     summary: RunSummary | None = None
     run_error: str | None = None
+    run_s = 0.0  # the run alone: no daemon start, leak wait or checks
     injector_error: str | None = None
     leaks: dict[str, list[str]] = {}
     left_at_end: list[str] = []
@@ -715,6 +746,7 @@ async def one_run(
         async with AsyncSandboxdClient(daemon.socket) as client:
             # The run's own calls (health, the end-of-run sweep) wait out a restart too.
             client.retry = RetryPolicy(window_s=120.0)
+            run_started = time.monotonic()
             run = asyncio.create_task(
                 run_tasks(
                     client,
@@ -746,6 +778,7 @@ async def one_run(
                 chaos = asyncio.create_task(injector.loop())
             try:
                 finished, _ = await asyncio.wait({run}, timeout=cfg.run_timeout_s)
+                run_s = time.monotonic() - run_started
                 if run in finished:
                     error = run.exception()
                     if error is not None:
@@ -818,6 +851,7 @@ async def one_run(
         checks=checks,
         wasted=wasted_work(store, run_id, calls, reference_calls, restarts),
         counters={
+            "run_s": run_s,
             "takeovers": sum(t.lease_epoch - 1 for t in store.tasks(run_id)),
             "worker_restarts": schedulers[0].restarts if schedulers else 0,
             "snapshots_left": summary.snapshots_left if summary is not None else None,
@@ -825,6 +859,7 @@ async def one_run(
             "unrecorded_snapshot_files": len(unknown),
             "missed_kills": injector.missed if injector is not None else 0,
             "store_busy_log_lines": store_busy_lines(trace_dir),
+            **lock_waits(trace_dir),
         },
     )
     if injector is not None:
@@ -907,6 +942,7 @@ def print_summary(summary: Mapping[str, Any], path: Path) -> None:
             f"p95 {rec['p95']:.2f}  max {rec['max']:.2f}"
         )
     print(f"  wasted       {summary['wasted']}")
+    print(f"  lock waits   {summary['lock_wait']}")
     print(f"  report       {path}")
 
 

@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 use crate::backend::{ExecResult, SandboxInfo};
 use crate::config::Listen;
 use crate::error::{Error, Result};
-use crate::lease::Begin;
+use crate::lease::{Begin, Cost};
 use crate::paths;
 use crate::state::{validate_key, AppState};
 use types::{CreateRequest, ExecRequest, FileQuery, LeaseRequest};
@@ -261,7 +261,8 @@ async fn make_sandbox(
     // Cold. Capacity is held from before the container exists until it's destroyed, so
     // concurrent creates can't overshoot. A failed create drops the reservation.
     let keep = pool.as_ref().map(|p| p.spec.key.clone());
-    let reservation = reserve_or_evict(st, spec.limits.mem_mb, keep.as_deref()).await?;
+    let reservation =
+        reserve_or_evict(st, Cost::of(&spec.limits, &st.cfg), keep.as_deref()).await?;
     let info = st.backend.create(spec).await?;
     st.registry
         .commit(reservation, info.id.clone(), ttl, Instant::now());
@@ -408,15 +409,15 @@ async fn write_file(
 /// (oldest first), but only if that makes room (ADR 0011 M3 amendment).
 async fn reserve_or_evict(
     st: &Arc<AppState>,
-    mem_mb: u64,
+    cost: Cost,
     keep: Option<&str>,
 ) -> Result<crate::lease::Reservation> {
     loop {
-        let refused = match st.registry.reserve(mem_mb) {
+        let refused = match st.registry.reserve(cost) {
             Err(Error::Capacity(m)) => m,
             other => return other,
         };
-        let victims = match st.registry.plan_eviction(mem_mb, keep) {
+        let victims = match st.registry.plan_eviction(cost, keep) {
             Some(v) if !v.is_empty() => v,
             _ => return Err(Error::Capacity(refused)),
         };
@@ -446,7 +447,7 @@ async fn reserve_or_evict(
             }
             return Err(Error::Capacity(refused));
         }
-        match st.registry.swap(&gone, mem_mb) {
+        match st.registry.swap(&gone, cost) {
             Err(Error::Capacity(_)) => continue, // something else took the room: plan again
             other => return other,
         }
@@ -1224,6 +1225,10 @@ mod tests {
         assert_eq!(v["sandboxes"]["live"], 1);
         assert_eq!(v["sandboxes"]["mem_mb_reserved"], 512);
         assert_eq!(v["sandboxes"]["capacity_sandboxes"], 32);
+        assert_eq!(v["sandboxes"]["disk_mb_reserved"], 1024);
+        assert_eq!(v["sandboxes"]["threads_reserved"], 1152);
+        assert_eq!(v["sandboxes"]["capacity_disk_mb"], 32768);
+        assert_eq!(v["sandboxes"]["capacity_threads"], 65536);
         assert_eq!(v["reaped"]["lease"], 0);
         assert_eq!(v["reaped"]["orphan"], 0);
     }

@@ -22,7 +22,7 @@ use tokio::sync::Notify;
 use crate::backend::{SandboxInfo, SandboxSpec};
 use crate::config::Config;
 use crate::error::Error;
-use crate::lease::{finish_destroy, Begin};
+use crate::lease::{finish_destroy, Begin, Cost};
 use crate::limits::{Limits, LimitsRequest};
 use crate::state::AppState;
 
@@ -118,11 +118,26 @@ pub fn parse_all(cfg: &Config) -> std::result::Result<Vec<PoolSpec>, String> {
         specs.push(p);
     }
     let slots: u64 = specs.iter().map(|p| p.max).sum();
-    let mem: u64 = specs.iter().map(|p| p.max * p.limits.mem_mb).sum();
-    if slots > cfg.capacity_sandboxes || mem > cfg.capacity_mem_mb {
+    let total = |f: fn(Cost) -> u64| -> u64 {
+        specs
+            .iter()
+            .map(|p| p.max * f(Cost::of(&p.limits, cfg)))
+            .sum()
+    };
+    let (mem, disk, threads) = (
+        total(|c| c.mem_mb),
+        total(|c| c.disk_mb),
+        total(|c| c.threads),
+    );
+    if slots > cfg.capacity_sandboxes
+        || mem > cfg.capacity_mem_mb
+        || disk > cfg.capacity_disk_mb
+        || threads > cfg.capacity_threads
+    {
         return Err(format!(
-            "pools at max size ({slots} sandboxes, {mem} MiB) exceed capacity ({} sandboxes, {} MiB)",
-            cfg.capacity_sandboxes, cfg.capacity_mem_mb
+            "pools at max size ({slots} sandboxes, {mem} MiB memory, {disk} MiB disk, \
+             {threads} threads) exceed capacity ({}, {}, {}, {})",
+            cfg.capacity_sandboxes, cfg.capacity_mem_mb, cfg.capacity_disk_mb, cfg.capacity_threads
         ));
     }
     Ok(specs)
@@ -369,7 +384,7 @@ pub fn refill_once(st: &Arc<AppState>) {
         let want = goal.saturating_sub(ready + creating).min(room);
         for _ in 0..want {
             // Reserve before counting it as creating; refill never evicts.
-            let Ok(reservation) = st.registry.reserve(pool.spec.limits.mem_mb) else {
+            let Ok(reservation) = st.registry.reserve(Cost::of(&pool.spec.limits, &st.cfg)) else {
                 break;
             };
             pool.creating.fetch_add(1, Ordering::SeqCst);
@@ -525,6 +540,20 @@ mod tests {
         assert!(parse_spec(&over, &cfg)
             .expect_err("rejected")
             .contains("maximum"));
+    }
+
+    #[test]
+    fn pools_at_max_must_fit_disk_and_threads() {
+        // Two default sandboxes: 2 x 1024 MiB of disk, 2 x 1152 threads under gVisor.
+        for (disk, threads, ok) in [(2048, 2304, true), (2047, 2304, false), (2048, 2303, false)] {
+            let cfg = Config {
+                capacity_disk_mb: disk,
+                capacity_threads: threads,
+                pools: vec!["image=a,target=1,max=2".into()],
+                ..Config::default()
+            };
+            assert_eq!(parse_all(&cfg).is_ok(), ok, "{disk} {threads}");
+        }
     }
 
     #[test]

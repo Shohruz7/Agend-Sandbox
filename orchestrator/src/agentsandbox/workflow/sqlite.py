@@ -10,8 +10,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import sqlite3
 import threading
+import time
 import uuid
 from collections import Counter
 from collections.abc import Iterator, Sequence
@@ -40,6 +42,11 @@ from agentsandbox.workflow.store import (
 
 SCHEMA_VERSION = 3  # 3: several roles and attempts (ADR 0003, M6); older runs can't resume
 BUSY_TIMEOUT_MS = 5000
+# Waits for the write lock this long are logged; the benchmarks read them from worker logs
+# (ADR 0004 checkpoint). A log line survives a killed worker; a counter wouldn't.
+LOCK_WAIT_LOG_MS = 10.0
+
+log = logging.getLogger(__name__)
 
 _SCHEMA = """
 CREATE TABLE schema_version (version INTEGER NOT NULL);
@@ -248,7 +255,13 @@ class SQLiteStore:
     @contextmanager
     def _tx(self) -> Iterator[sqlite3.Connection]:
         conn = self._conn()
-        conn.execute("BEGIN IMMEDIATE")
+        start = time.monotonic()
+        try:
+            conn.execute("BEGIN IMMEDIATE")
+        finally:  # a wait that ends in "database is locked" counts too
+            waited_ms = (time.monotonic() - start) * 1000
+            if waited_ms >= LOCK_WAIT_LOG_MS:
+                log.warning("store lock wait %.1f ms", waited_ms)
         try:
             yield conn
             conn.execute("COMMIT")

@@ -323,6 +323,7 @@ Every number comes from a script in `bench/` writing `bench/results/<name>-<date
 
 ### 12.6 E6: Throughput
 - Tasks/hour vs. concurrency (1, 4, 8, 16, 32) on the bench host with the fake model (scheduler and sandbox overhead only) and with a real model on 10 tasks (to show where model latency dominates).
+- **M10 (2026-12-23):** the real-model run is dropped: it costs money and would need a model key on the bench host. E6 is measured with the fake model only.
 
 ---
 

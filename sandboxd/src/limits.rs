@@ -128,6 +128,11 @@ fn process_limits(pids: u64, runtime: Runtime) -> (i64, Option<Vec<ResourcesUlim
     }
 }
 
+/// Host threads a sandbox with this `pids` limit may use (its host pids cgroup limit).
+pub(crate) fn host_threads(pids: u64, runtime: Runtime) -> u64 {
+    process_limits(pids, runtime).0 as u64
+}
+
 /// Translate limits into a hardened Docker host config. Applies to every runtime:
 /// non-root is set on the container itself; everything else is here.
 /// The subdirectory of a workspace volume that is mounted as `/workspace` (owned by the

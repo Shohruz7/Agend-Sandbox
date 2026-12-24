@@ -41,6 +41,8 @@ impl AppState {
         let registry = Registry::new(Capacity {
             sandboxes: cfg.capacity_sandboxes,
             mem_mb: cfg.capacity_mem_mb,
+            disk_mb: cfg.capacity_disk_mb,
+            threads: cfg.capacity_threads,
         });
         let pools = crate::pool::Pools::from_config(&cfg);
         let snapshots = crate::snapshot::Store::new(cfg.snapshot_dir(), cfg.max_snapshot_store_mb);

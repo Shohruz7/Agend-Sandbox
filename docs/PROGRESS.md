@@ -2,6 +2,8 @@
 
 **Current task:** [M8 experiments](tasks/M8.md). The machinery ([ADR 0012](adr/0012-paid-evals-on-github-runners.md), steps 1-3) is merged (PR #9); the paid pilot is next. Details: [docs/progress/M8-experiments/](progress/M8-experiments/decisions.md).
 
+**Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
+
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
 **Tooling:** Codex now shares the seven workflows and has project agents, hooks and
@@ -19,10 +21,12 @@ No milestone or ADR changes.
 | M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 | M9 observability | 2026-12-23 | `/metrics` on sandboxd (API plus an opt-in loopback listener), exporter over the run stores, Grafana dashboard with a local Prometheus, OTLP export of finished traces; built alongside M8 and M10 | [docs/progress/M9-observability/](progress/M9-observability/README.md) |
+| M10 cloud bench automation (**built, not run**) | 2026-12-23 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. Nothing deployed, no numbers measured | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
 
 ## Next
 1. M8 step 4: paid pilot (`eval` workflow, `full`, 5 tasks, at most $2; the human approves the run), then limits and the freeze
 2. M8 steps 5 and 6: E1 and E2 within $5 in total, comparison report, README; second PR
+3. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -61,11 +65,13 @@ No milestone or ADR changes.
 | 2026-12-23 | SWE-bench Verified, 50 tasks; derived images link `/testbed` to `/workspace`; official harness `swebench==5.0.2` on a throwaway host; resolved out of 50; main comparison `coder-retry` vs `full` | [0009](adr/0009-eval-dataset-grading-and-statistics.md) |
 | 2026-12-23 | E1 and E2 run on GitHub runners, one job per (config, task); the key only in a protected environment; the first result of a job stands | [0012](adr/0012-paid-evals-on-github-runners.md) |
 | 2026-12-23 | Metrics on a loopback-only listener; orchestrator numbers derived from the run stores, not counted in workers; traces exported after the run | [0013](adr/0013-metrics-and-trace-export.md) |
+| 2026-12-23 | The bench host is an ephemeral EC2 stack driven from the laptop over SSM with a short-lived session; it ends itself after 12 h | [0014](adr/0014-bench-host.md) |
+| 2026-12-23 | E6 is measured with the fake model only; sandboxd capacity also counts disk and host threads | M10 [decisions](progress/M10-cloud-bench/decisions.md), [0002](adr/0002-sandboxd-api.md) M10a amendment |
 
 ## Open questions for the human
 - M8: describing the diff format in `apply_patch` (or accepting OpenAI's) breaks the toy cassette replay, so it needs a paid re-recording. Left unchanged.
 - M8: does $5 cover four configs on 50 tasks? The pilot's cost decides.
-- Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
+- Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 

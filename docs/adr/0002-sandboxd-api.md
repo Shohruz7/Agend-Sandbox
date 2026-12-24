@@ -167,3 +167,11 @@ Implements the pool parts of ADR 0011's M3 amendment.
   A: An `Idempotency-Key` header. The daemon remembers key → result, so a retry after a client-side timeout returns the same sandbox instead of creating a second one. Concurrent duplicates wait on the first. Keys are lost on restart, but startup reconciliation destroys anything the daemon doesn't track, so the worst case is a re-create, never a leak.
 - **Q: How do you stop a file read from escaping the workspace?**
   A: Two layers. A lexical check rejects `..`, absolute paths and NUL. Then the path is resolved with `realpath` inside the sandbox, which catches symlink escapes. The read itself happens inside the container as the unprivileged user, so even a symlink race can only reach what that sandbox could already read. The host filesystem is never on the path.
+
+### Amendment 2026-12-23 (M10a: disk and threads in capacity)
+
+- **A create also reserves `disk_mb` and host threads** against `--capacity-disk-mb` / `ASBX_CAPACITY_DISK_MB` (32768) and `--capacity-threads` / `ASBX_CAPACITY_THREADS` (65536). Like memory: `capacity` when full, `limit_exceeded` if it could never fit, idle pool entries are evicted only if that makes room, and all pools at `max` must fit.
+- **Threads** are the sandbox's host pids limit: `pids` under runc, `128 + 4 × pids` under runsc. It is a ceiling, not measured use, so under gVisor the default admits at most 56 sandboxes of default size.
+- **Disk** counts only with volume workspaces (a tmpfs workspace is inside `mem_mb`). The default is a fixed number, not the volumes filesystem's size: on a smaller filesystem the operator must lower it.
+- **Startup refuses** a value too small for one sandbox of the largest allowed size.
+- **`/health` and `GET /v1/pool`** add `disk_mb_reserved`, `threads_reserved`, `capacity_disk_mb`, `capacity_threads`.
