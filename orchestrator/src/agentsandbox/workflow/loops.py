@@ -1,7 +1,7 @@
 """Loop detection (ADR 0007): either rule ends the attempt as `stalled`.
 
 - Repeated call: the same tool with the same arguments 3 times in a row, across turns.
-- No progress: 15 turns in a row whose end-of-turn workspace diff hash didn't change,
+- No progress: 30 turns in a row whose end-of-turn workspace diff hash didn't change,
   counting from the first turn (compared with the base), so reading without editing
   counts too.
 
@@ -14,7 +14,7 @@ from agentsandbox.models.types import ToolCall
 from agentsandbox.workflow.serde import canonical
 
 REPEATED_CALLS = 3
-NO_PROGRESS_TURNS = 15
+NO_PROGRESS_TURNS = 30
 
 
 def call_key(call: ToolCall) -> str:

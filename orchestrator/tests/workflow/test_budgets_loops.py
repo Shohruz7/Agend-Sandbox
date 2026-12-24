@@ -11,7 +11,7 @@ from agentsandbox.workflow.budgets import (
     before_tool,
     outcome,
 )
-from agentsandbox.workflow.loops import LoopDetector
+from agentsandbox.workflow.loops import NO_PROGRESS_TURNS, LoopDetector
 
 B = Budgets(turns=3, tool_calls=5, tokens=100, cost_usd=1.0, time_s=10.0, run_cost_usd=2.0)
 
@@ -110,9 +110,9 @@ def test_malformed_calls_are_compared_by_their_raw_text() -> None:
     assert not other.observe_call(bad)
 
 
-def test_fifteen_turns_without_a_change_stall_counting_from_the_first() -> None:
+def test_too_many_turns_without_a_change_stall_counting_from_the_first() -> None:
     d = LoopDetector("base")
-    for _ in range(14):
+    for _ in range(NO_PROGRESS_TURNS - 1):
         assert not d.observe_turn("base")
     assert d.observe_turn("base")
     assert d.stalled_by == "no_progress"
@@ -120,11 +120,11 @@ def test_fifteen_turns_without_a_change_stall_counting_from_the_first() -> None:
 
 def test_a_change_resets_the_no_progress_count() -> None:
     d = LoopDetector("base")
-    for _ in range(14):
+    for _ in range(NO_PROGRESS_TURNS - 1):
         d.observe_turn("base")
     assert not d.observe_turn("edited")
     assert d.unchanged_turns == 0
-    for _ in range(14):
+    for _ in range(NO_PROGRESS_TURNS - 1):
         assert not d.observe_turn("edited")
     assert d.observe_turn("edited")
 

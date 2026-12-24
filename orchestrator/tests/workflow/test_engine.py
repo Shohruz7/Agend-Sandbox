@@ -29,6 +29,7 @@ from agentsandbox.tools import SandboxFailure
 from agentsandbox.trace import validate_line
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.engine import TaskOutcome, _outcome
+from agentsandbox.workflow.loops import NO_PROGRESS_TURNS
 from agentsandbox.workflow.store import LeaseLost
 
 
@@ -292,11 +293,11 @@ def test_the_same_call_three_times_in_a_row_stalls(tmp_path: Path) -> None:
     assert (r.outcome, r.ended_by, r.turns) == ("stalled", "stalled", 3)
 
 
-def test_fifteen_turns_without_a_change_stall(tmp_path: Path) -> None:
-    reads = [step(("read_file", {"path": p})) for p in ["app.py", "README", "x"] * 6]
+def test_too_many_turns_without_a_change_stall(tmp_path: Path) -> None:
+    reads = [step(("read_file", {"path": p})) for p in ["app.py", "README", "x"] * 11]
     h = harness(tmp_path, [*reads, SUBMIT])
     r = go(h).result
-    assert (r.outcome, r.turns) == ("stalled", 15)
+    assert (r.outcome, r.turns) == ("stalled", NO_PROGRESS_TURNS)
 
 
 def test_a_change_keeps_a_long_task_going(tmp_path: Path) -> None:

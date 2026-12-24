@@ -11,3 +11,8 @@ Self-approved under the rules the human wrote on 2026-12-23 (`~/dev/asbx-rules.m
 - **The workflow also runs on pushes to `task/**` branches, with the fake model only,** so it can be rehearsed before it is on `main`.
 - **Money (human, 2026-12-23): "cap it", "a few dollars is fine".** Read as $5 for all paid runs together, pilot included. The workflow refuses a round whose jobs could together exceed its limit. Going above $5 needs a new OK.
 - **Review changed one rule of ADR 0012:** the merge no longer refuses a second result after a final one. The first result stands and the later one counts as lost spend. Refusing made a round unmergeable whenever a finished job failed afterwards; the fixed rule still leaves nothing to pick.
+
+## Pilot (2026-12-24, GitHub run 51482346056, `full`, 5 tasks, $0.24478578)
+- 2 resolved, 2 `stalled`, 1 `no_patch`. No output was cut off by the model, no test run was killed, gVisor throughout.
+- **Retuned:** no-progress limit 15 to 30, planner and reviewer turns 15 to 25 (ADR 0007 amendment).
+- **`apply_patch` stays as it is.** Its failures were recovered from, and changing it needs a paid re-recording.
