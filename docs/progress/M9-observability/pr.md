@@ -13,7 +13,7 @@
 `make lint`, `make test`, `make e2e` on Docker Desktop (runc), plus a local demo and a real OpenTelemetry collector. Details in `docs/progress/M9-observability/README.md`.
 
 ## Acceptance criteria
-All in `docs/tasks/M9.md` are met locally. CI has not run yet.
+All in `docs/tasks/M9.md` are met. CI passes on this PR: `lint-and-test` (runc) and `test-gvisor` (runsc).
 
 ## Things to review closely
 - The loopback listener has no token: any local user can read the counts.
