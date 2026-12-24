@@ -28,6 +28,8 @@ pub struct AppState {
     pub pools: crate::pool::Pools,
     /// Content-addressed workspace snapshots (ADR 0005).
     pub snapshots: crate::snapshot::Store,
+    /// Latencies and exec kills for `/metrics` (ADR 0013).
+    pub metrics: crate::metrics::Metrics,
     /// Set once startup reconciliation has run (ADR 0011).
     reconciled: OnceCell<()>,
     reconcile_attempted: AtomicBool,
@@ -44,6 +46,7 @@ impl AppState {
         let snapshots = crate::snapshot::Store::new(cfg.snapshot_dir(), cfg.max_snapshot_store_mb);
         Self {
             snapshots,
+            metrics: Default::default(),
             backend,
             cfg,
             idempotency: IdempotencyCache::new(ttl),

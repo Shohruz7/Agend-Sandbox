@@ -13,8 +13,10 @@ import json
 import sqlite3
 import threading
 import uuid
+from collections import Counter
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -125,6 +127,94 @@ CREATE TABLE predictions (
     UNIQUE (run_id, task_id)
 );
 """
+
+
+@dataclass
+class StoreTotals:
+    """One store's sums for the metrics exporter (ADR 0013). `stage` is "unattributed"
+    for spend no step asked for: uncached failures and calls of a worker that lost
+    its lease."""
+
+    tasks: Counter[str] = field(default_factory=Counter)  # by status
+    tokens: Counter[tuple[str, str, str]] = field(default_factory=Counter)  # model, stage, dir
+    cost_usd: dict[tuple[str, str], float] = field(default_factory=dict)  # model, stage
+    step_retries: Counter[str] = field(default_factory=Counter)  # by stage
+    recoveries: int = 0  # tasks taken over from a worker that never gave them up
+
+
+def read_totals(path: Path, timeout_s: float = 1.0) -> StoreTotals:
+    """Read a store without creating or changing its tables, in one read transaction."""
+    conn = sqlite3.connect(f"{path.resolve().as_uri()}?mode=ro", uri=True, timeout=timeout_s)
+    conn.row_factory = sqlite3.Row
+    try:
+        conn.execute("BEGIN")
+        row = conn.execute("SELECT version FROM schema_version").fetchone()
+        if row is None or row[0] != SCHEMA_VERSION:
+            found = None if row is None else row[0]
+            raise SchemaMismatch(f"schema version {found}, this code expects {SCHEMA_VERSION}")
+        t = StoreTotals()
+        for run in conn.execute("SELECT run_id, config_json, spent_usd FROM runs").fetchall():
+            _add_run(conn, t, run)
+        return t
+    finally:
+        conn.close()
+
+
+def _add_run(c: sqlite3.Connection, t: StoreTotals, run: sqlite3.Row) -> None:
+    run_id = (run["run_id"],)
+    model = str(json.loads(run["config_json"]).get("model", "unknown"))
+    tin = tout = 0
+    for r in c.execute(
+        "SELECT status, spent_tokens_in, spent_tokens_out FROM tasks WHERE run_id=?", run_id
+    ):
+        t.tasks[r["status"]] += 1
+        tin += r["spent_tokens_in"]
+        tout += r["spent_tokens_out"]
+    cost = float(run["spent_usd"])
+
+    # One row per paid call, with the stage of the step that asked for it. Summing the
+    # steps instead would count a cached call once for every step that replayed it.
+    for r in c.execute(
+        "SELECT m.tokens_in, m.tokens_out, m.cost_usd, (SELECT s.stage FROM steps s "
+        "WHERE s.run_id=m.run_id AND s.task_id=m.task_id AND s.input_hash=m.request_hash "
+        "ORDER BY s.step_id LIMIT 1) AS stage FROM model_calls m WHERE m.run_id=?",
+        run_id,
+    ):
+        stage = r["stage"] or "unattributed"
+        t.tokens[model, stage, "input"] += r["tokens_in"]
+        t.tokens[model, stage, "output"] += r["tokens_out"]
+        t.cost_usd[model, stage] = t.cost_usd.get((model, stage), 0.0) + r["cost_usd"]
+        tin -= r["tokens_in"]
+        tout -= r["tokens_out"]
+        cost -= r["cost_usd"]
+
+    open_claims: set[str] = set()
+    for r in c.execute(
+        "SELECT task_id, type, payload_json FROM events WHERE run_id=? "
+        "AND type IN ('claimed', 'released', 'unowned_spend') ORDER BY seq",
+        run_id,
+    ):
+        if r["type"] == "claimed":
+            t.recoveries += r["task_id"] in open_claims
+            open_claims.add(r["task_id"])
+        elif r["type"] == "released":
+            open_claims.discard(r["task_id"])
+        else:  # in the run's cost already, but in no task's tokens
+            payload = json.loads(r["payload_json"])
+            tin += payload["tokens_in"]
+            tout += payload["tokens_out"]
+
+    for direction, rest in (("input", tin), ("output", tout)):
+        if rest > 0:
+            t.tokens[model, "unattributed", direction] += rest
+    if cost > 1e-9:  # less is float rounding
+        key = (model, "unattributed")
+        t.cost_usd[key] = t.cost_usd.get(key, 0.0) + cost
+
+    for r in c.execute(
+        "SELECT stage, SUM(executions - 1) AS n FROM steps WHERE run_id=? GROUP BY stage", run_id
+    ):
+        t.step_retries[r["stage"]] += r["n"]
 
 
 class SQLiteStore:

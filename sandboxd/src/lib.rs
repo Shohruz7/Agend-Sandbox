@@ -9,6 +9,7 @@ pub mod config;
 pub mod error;
 pub mod lease;
 pub mod limits;
+pub mod metrics;
 pub mod output;
 pub mod paths;
 pub mod pool;

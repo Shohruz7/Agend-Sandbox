@@ -1,0 +1,14 @@
+asbx_active_sandboxes gauge
+asbx_capacity_mem_max_bytes gauge
+asbx_capacity_mem_reserved_bytes gauge
+asbx_capacity_sandboxes_max gauge
+asbx_capacity_sandboxes_used gauge
+asbx_exec_killed counter
+asbx_exec_seconds histogram
+asbx_pool_claims counter
+asbx_pool_refill_lag_seconds gauge
+asbx_pool_size gauge
+asbx_reaped counter
+asbx_runtime_info gauge
+asbx_sandbox_start_seconds histogram
+asbx_snapshot_bytes gauge

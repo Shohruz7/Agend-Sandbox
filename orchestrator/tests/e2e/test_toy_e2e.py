@@ -23,6 +23,7 @@ from agentsandbox.toy.__main__ import main
 from agentsandbox.toy.runner import RunHooks, RunSummary, run_tasks
 from agentsandbox.toy.suite import ToySuite
 from agentsandbox.trace import validate_line
+from agentsandbox.trace.otlp import to_otlp
 from agentsandbox.workflow.engine import TaskEngine
 from agentsandbox.workflow.pipeline import PipelineConfig
 
@@ -75,6 +76,22 @@ def message_text(m: Message) -> str:
     return str(getattr(m, "text", "") or getattr(m, "content", ""))
 
 
+def check_span_tree(lines: list[dict[str, Any]], task_id: str) -> None:
+    """The exported trace is one tree: task, coder, its calls, and each call's sandbox ops."""
+    spans = to_otlp(lines)["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    by_id = {s["spanId"]: s for s in spans}
+    assert len(by_id) == len(spans)
+    parent = {s["spanId"]: by_id.get(s.get("parentSpanId", "")) for s in spans}
+    [root] = [s for s in spans if parent[s["spanId"]] is None]
+    assert root["name"] == f"task {task_id}"
+    for s in spans:
+        above = parent[s["spanId"]]
+        if s["name"].startswith(("model ", "tool ")):
+            assert above is not None and above["name"] == "coder attempt 1"
+    inside = {p["name"] for s in spans if s["name"] == "sandbox exec" if (p := parent[s["spanId"]])}
+    assert any(name.startswith("tool ") for name in inside), inside
+
+
 def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: Path) -> None:
     async def go() -> RunSummary:
         async with AsyncSandboxdClient(sandboxd.socket) as c:
@@ -103,6 +120,7 @@ def test_fake_model_solves_all_ten(sandboxd: Spawned, toy_image: str, tmp_path: 
         assert tail[0] == "destroy" and set(tail[1:]) == {"delete_snapshot"}
         assert all(x["ok"] for x in coder if x["event"] == "sandbox_op")
         assert graded[-1]["event"] == "grade" and graded[-1]["solved"]
+        check_span_tree(coder + graded, task_id)
         text = trace_text(tmp_path / f"{task_id}.jsonl")
         for s in forbidden(task_id):
             assert s not in text, f"{task_id}: {s[:60]!r} in the coder trace"
