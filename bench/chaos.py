@@ -43,6 +43,7 @@ import asyncio
 import json
 import os
 import random
+import re
 import shutil
 import signal
 import statistics
@@ -66,7 +67,7 @@ from agentsandbox.workflow.pipeline import PipelineConfig, config_names
 from agentsandbox.workflow.scheduler import Scheduler
 from agentsandbox.workflow.sqlite import SQLiteStore
 
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 KINDS = ("sandbox", "worker", "sandboxd")
 TOKENS_NOTE = "the fake model reports no token usage, so wasted tokens are measured but 0"
 
@@ -357,6 +358,26 @@ def store_busy_lines(log_dir: Path) -> int:
     return n
 
 
+_LOCK_WAIT = re.compile(r"store lock wait ([0-9.]+) ms")
+
+
+def lock_waits(log_dir: Path) -> dict[str, float]:
+    """Waits for the store's write lock that the worker logs report (ADR 0004 checkpoint)."""
+    ms = [
+        float(m)
+        for path in log_dir.glob("worker-*.log")
+        for m in _LOCK_WAIT.findall(path.read_text(errors="replace"))
+    ]
+    return {
+        "lock_waits": len(ms),
+        "lock_wait_total_ms": sum(ms),
+        "lock_wait_max_ms": max(ms, default=0.0),
+    }
+
+
+LOCK_WAIT_NOTE = "worker processes only; only waits of at least 10 ms are logged"
+
+
 def stats(xs: Sequence[float]) -> dict[str, float] | None:
     if not xs:
         return None
@@ -412,6 +433,14 @@ def summarize(reference: RunReport, runs: Sequence[RunReport], cfg: Config) -> d
         "unrecorded_snapshot_files": sum(
             int(r.counters.get("unrecorded_snapshot_files") or 0) for r in runs
         ),
+        "lock_wait": {
+            "count": sum(int(r.counters.get("lock_waits") or 0) for r in [reference, *runs]),
+            "total_ms": sum(
+                r.counters.get("lock_wait_total_ms") or 0.0 for r in [reference, *runs]
+            ),
+            "max_ms": max(r.counters.get("lock_wait_max_ms") or 0.0 for r in [reference, *runs]),
+            "note": LOCK_WAIT_NOTE,
+        },
         "tasks_run": sum(r.tasks for r in runs),
         "duration_s": sum(r.duration_s for r in [reference, *runs]),
     }
@@ -825,6 +854,7 @@ async def one_run(
             "unrecorded_snapshot_files": len(unknown),
             "missed_kills": injector.missed if injector is not None else 0,
             "store_busy_log_lines": store_busy_lines(trace_dir),
+            **lock_waits(trace_dir),
         },
     )
     if injector is not None:
@@ -907,6 +937,7 @@ def print_summary(summary: Mapping[str, Any], path: Path) -> None:
             f"p95 {rec['p95']:.2f}  max {rec['max']:.2f}"
         )
     print(f"  wasted       {summary['wasted']}")
+    print(f"  lock waits   {summary['lock_wait']}")
     print(f"  report       {path}")
 
 

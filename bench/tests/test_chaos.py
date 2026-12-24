@@ -273,6 +273,20 @@ def test_store_busy_lines_are_counted(tmp_path: Path) -> None:
     assert ch.store_busy_lines(tmp_path) == 2
 
 
+def test_lock_waits_are_summed_from_worker_logs(tmp_path: Path) -> None:
+    (tmp_path / "worker-w1.log").write_text("x WARNING store lock wait 12.5 ms\nok\n")
+    (tmp_path / "worker-w2.log").write_text("store lock wait 40.0 ms\n")
+    assert ch.lock_waits(tmp_path) == {
+        "lock_waits": 2,
+        "lock_wait_total_ms": 52.5,
+        "lock_wait_max_ms": 40.0,
+    }
+    ref = ch.RunReport("ref", False, 5.0, 4, 4, counters=ch.lock_waits(tmp_path))
+    run = ch.RunReport("r", True, 5.0, 4, 4, counters=ch.lock_waits(tmp_path / "none"))
+    got = ch.summarize(ref, [run], ch.Config(runtime="runc"))["lock_wait"]
+    assert (got["count"], got["total_ms"], got["max_ms"]) == (2, 52.5, 40.0)
+
+
 def test_pick_kind_picks_a_kind_not_landed_yet_first() -> None:
     rng = random.Random(3)  # noqa: S311
     landed = {"sandbox": 4, "worker": 2}

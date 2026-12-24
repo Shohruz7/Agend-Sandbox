@@ -429,3 +429,17 @@ def test_a_v1_store_is_refused(tmp_path: Path) -> None:
     conn.close()
     with pytest.raises(SchemaMismatch, match="expects 3"):
         SQLiteStore(p)
+
+
+def test_a_long_wait_for_the_write_lock_is_logged(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    store = SQLiteStore(tmp_path / "store.db")
+    holder = sqlite3.connect(store.path, isolation_level=None, check_same_thread=False)
+    holder.execute("BEGIN IMMEDIATE")
+    release = threading.Timer(0.1, holder.execute, ("COMMIT",))
+    release.start()
+    store.create_run("r", {}, "sha", 1.0)
+    release.join()
+    holder.close()
+    assert "store lock wait" in caplog.text
