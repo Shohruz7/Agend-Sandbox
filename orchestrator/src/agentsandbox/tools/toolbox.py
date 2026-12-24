@@ -28,6 +28,7 @@ from agentsandbox.client import (
     SandboxdError,
 )
 from agentsandbox.models.types import ToolCall, ToolSpec
+from agentsandbox.tools.begin_patch import PatchFormatError, to_unified
 from agentsandbox.tools.schema import SCHEMAS, validate
 from agentsandbox.tools.truncate import DEFAULT_BUDGET_CHARS, truncate
 from agentsandbox.toy.workspace import WORKSPACE_ENV, apply_patch
@@ -177,7 +178,14 @@ class ToolBox:
         return ToolResult(f"wrote {len(data)} bytes to {path}")
 
     async def _apply_patch(self, a: Mapping[str, Any]) -> ToolResult:
-        r = await apply_patch(self._client, self._sid, a["patch"])
+        async def read(path: str) -> bytes:
+            return await self._client.read_file(self._sid, path)
+
+        try:
+            patch = await to_unified(a["patch"], workspace_path, read)
+        except PatchFormatError as e:
+            raise ToolError(f"patch did not apply (nothing was changed):\n{e}") from e
+        r = await apply_patch(self._client, self._sid, patch)
         if not r.ok:
             raise ToolError(
                 "patch did not apply (nothing was changed):\n"
