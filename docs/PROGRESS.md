@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is next. [M8](tasks/M8.md) is closed with two of four configs run.
+**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is built; its paid toy recording is left ([progress](progress/M12-issue-to-pr/README.md)). Then M12b, ADR 0015 first. [M8](tasks/M8.md) is closed with two of four configs run.
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 
@@ -25,7 +25,7 @@ No milestone or ADR changes.
 | M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 
 ## Next
-1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes (ADR 0007 amendment accepted; `/milestone M12a`), M12b issue to draft pull request (ADR 0015 first), M12c label start and Jira source
+1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes (built; [paid recording](progress/M12-issue-to-pr/README.md) by the human), M12b issue to draft pull request (ADR 0015 first), M12c label start and Jira source
 2. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
