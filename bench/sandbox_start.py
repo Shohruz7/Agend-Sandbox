@@ -135,6 +135,8 @@ def daemon(binary: Path, runtime: str, instance: str, pool: str | None) -> Itera
         "ASBX_INSTANCE": instance,
         "ASBX_CAPACITY_SANDBOXES": "256",
         "ASBX_CAPACITY_MEM_MB": str(1024 * 1024),
+        "ASBX_CAPACITY_DISK_MB": str(1024 * 1024),
+        "ASBX_CAPACITY_THREADS": str(1024 * 1024),
     }
     if pool:
         env["ASBX_POOLS"] = pool

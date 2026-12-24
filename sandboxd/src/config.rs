@@ -178,6 +178,14 @@ pub struct Config {
     pub capacity_sandboxes: u64,
     #[arg(long, env = "ASBX_CAPACITY_MEM_MB", default_value_t = 32768)]
     pub capacity_mem_mb: u64,
+    /// Most workspace disk reserved (sum of `disk_mb`; volume workspaces only). Keep it
+    /// below the volumes filesystem: sandboxd doesn't measure it.
+    #[arg(long, env = "ASBX_CAPACITY_DISK_MB", default_value_t = 32768)]
+    pub capacity_disk_mb: u64,
+    /// Most host threads reserved (each sandbox's host pids limit: `pids` under runc,
+    /// `128 + 4 x pids` under runsc).
+    #[arg(long, env = "ASBX_CAPACITY_THREADS", default_value_t = 65536)]
+    pub capacity_threads: u64,
 
     /// How often the reaper looks for expired leases.
     #[arg(long, env = "ASBX_REAPER_INTERVAL_MS", default_value_t = 2000)]
@@ -224,6 +232,8 @@ impl Default for Config {
         cfg.instance = "default".into();
         cfg.capacity_sandboxes = 32;
         cfg.capacity_mem_mb = 32768;
+        cfg.capacity_disk_mb = 32768;
+        cfg.capacity_threads = 65536;
         cfg.reaper_interval_ms = 2000;
         cfg.lock_dir = "/tmp/asbx".into();
         cfg.snapshot_dir = None;
@@ -270,6 +280,19 @@ impl Config {
             return Err(format!(
                 "capacity must fit one sandbox of the largest allowed size: capacity_mem_mb {} < max_mem_mb {}",
                 self.capacity_mem_mb, self.max_mem_mb
+            ));
+        }
+        if self.workspace == Workspace::Volume && self.capacity_disk_mb < self.max_disk_mb {
+            return Err(format!(
+                "capacity must fit one sandbox of the largest allowed size: capacity_disk_mb {} < max_disk_mb {}",
+                self.capacity_disk_mb, self.max_disk_mb
+            ));
+        }
+        let max_threads = crate::limits::host_threads(self.max_pids, self.runtime);
+        if self.capacity_threads < max_threads {
+            return Err(format!(
+                "capacity must fit one sandbox of the largest allowed size: capacity_threads {} < {max_threads} for max_pids {}",
+                self.capacity_threads, self.max_pids
             ));
         }
         if self.reaper_interval_ms == 0 {
@@ -380,9 +403,27 @@ mod tests {
                 reaper_interval_ms: 0,
                 ..Config::default()
             },
+            Config {
+                capacity_disk_mb: c.max_disk_mb - 1,
+                ..Config::default()
+            },
+            // 128 + 4 x 4096 host threads for one max-size gVisor sandbox.
+            Config {
+                capacity_threads: 16_511,
+                ..Config::default()
+            },
         ] {
             assert!(bad.validate().is_err());
         }
+        // A tmpfs workspace is memory, and under runc a sandbox's threads are its `pids`.
+        let ok = Config {
+            workspace: Workspace::Tmpfs,
+            capacity_disk_mb: 0,
+            runtime: Runtime::Runc,
+            capacity_threads: c.max_pids,
+            ..Config::default()
+        };
+        assert_eq!(ok.validate(), Ok(()));
     }
 
     #[test]

@@ -22,18 +22,44 @@ use std::time::{Duration, Instant};
 use serde::Serialize;
 use tokio::task::JoinSet;
 
+use crate::config::{Config, Workspace};
 use crate::error::{Error, Result};
+use crate::limits::{host_threads, Limits};
 use crate::state::AppState;
 
 /// How long one destroy may take before the reaper gives up on it for this tick. Bollard's
 /// own timeout is 120 s; one hung call must not stall reaping for everyone.
 pub const DESTROY_TIMEOUT: Duration = Duration::from_secs(30);
 
-/// Host capacity limits (config `capacity_sandboxes`, `capacity_mem_mb`).
+/// Host capacity limits (config `capacity_*`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Capacity {
     pub sandboxes: u64,
     pub mem_mb: u64,
+    pub disk_mb: u64,
+    pub threads: u64,
+}
+
+/// What one sandbox holds of the host, besides its slot.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Cost {
+    pub mem_mb: u64,
+    pub disk_mb: u64,
+    pub threads: u64,
+}
+
+impl Cost {
+    pub fn of(limits: &Limits, cfg: &Config) -> Self {
+        Self {
+            mem_mb: limits.mem_mb,
+            // A tmpfs workspace is memory, already inside `mem_mb`.
+            disk_mb: match cfg.workspace {
+                Workspace::Volume => limits.disk_mb,
+                Workspace::Tmpfs => 0,
+            },
+            threads: host_threads(limits.pids, cfg.runtime),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -78,7 +104,7 @@ pub enum Begin {
 #[derive(Debug, Clone)]
 struct Entry {
     expires: Instant,
-    mem_mb: u64,
+    cost: Cost,
     state: State,
     /// Caller labels of a claimed pool sandbox (its Docker labels can't change).
     labels: BTreeMap<String, String>,
@@ -87,17 +113,26 @@ struct Entry {
 #[derive(Debug, Default)]
 struct Inner {
     entries: HashMap<String, Entry>,
-    /// Slots and memory held by entries plus reservations for creates in flight.
+    /// Slots and resources held by entries plus reservations for creates in flight.
     used_sandboxes: u64,
-    used_mem_mb: u64,
+    used: Cost,
     /// Set at shutdown: no new reservations.
     closed: bool,
 }
 
 impl Inner {
-    fn release(&mut self, mem_mb: u64) {
+    fn hold(&mut self, c: Cost) {
+        self.used_sandboxes += 1;
+        self.used.mem_mb += c.mem_mb;
+        self.used.disk_mb += c.disk_mb;
+        self.used.threads += c.threads;
+    }
+
+    fn release(&mut self, c: Cost) {
         self.used_sandboxes = self.used_sandboxes.saturating_sub(1);
-        self.used_mem_mb = self.used_mem_mb.saturating_sub(mem_mb);
+        self.used.mem_mb = self.used.mem_mb.saturating_sub(c.mem_mb);
+        self.used.disk_mb = self.used.disk_mb.saturating_sub(c.disk_mb);
+        self.used.threads = self.used.threads.saturating_sub(c.threads);
     }
 }
 
@@ -113,13 +148,17 @@ pub struct Stats {
     pub mem_mb_reserved: u64,
     pub capacity_sandboxes: u64,
     pub capacity_mem_mb: u64,
+    pub disk_mb_reserved: u64,
+    pub threads_reserved: u64,
+    pub capacity_disk_mb: u64,
+    pub capacity_threads: u64,
 }
 
 /// Capacity held for a create in flight. Released when dropped, unless committed.
 #[derive(Debug)]
 #[must_use = "dropping a reservation releases it"]
 pub struct Reservation {
-    mem_mb: u64,
+    cost: Cost,
     inner: Arc<Mutex<Inner>>,
     committed: bool,
 }
@@ -127,7 +166,7 @@ pub struct Reservation {
 impl Drop for Reservation {
     fn drop(&mut self) {
         if !self.committed {
-            lock(&self.inner).release(self.mem_mb);
+            lock(&self.inner).release(self.cost);
         }
     }
 }
@@ -151,25 +190,34 @@ impl Registry {
         }
     }
 
-    /// Hold one slot and `mem_mb` for a create, or fail with `capacity`.
-    pub fn reserve(&self, mem_mb: u64) -> Result<Reservation> {
+    /// Hold one slot and `cost` for a create, or fail with `capacity`.
+    pub fn reserve(&self, cost: Cost) -> Result<Reservation> {
         let mut g = lock(&self.inner);
         if g.closed {
             return Err(Error::Capacity("sandboxd is shutting down".into()));
         }
-        self.check_fits(&g, mem_mb)?;
-        g.used_sandboxes += 1;
-        g.used_mem_mb += mem_mb;
-        Ok(self.reservation(mem_mb))
+        self.check_fits(&g, cost)?;
+        g.hold(cost);
+        Ok(self.reservation(cost))
     }
 
-    fn check_fits(&self, g: &Inner, mem_mb: u64) -> Result<()> {
+    /// `(name, used, requested, capacity)` of every counted resource.
+    fn resources(&self, g: &Inner, c: Cost) -> [(&'static str, u64, u64, u64); 3] {
+        [
+            ("MiB of memory", g.used.mem_mb, c.mem_mb, self.cap.mem_mb),
+            ("MiB of disk", g.used.disk_mb, c.disk_mb, self.cap.disk_mb),
+            ("host threads", g.used.threads, c.threads, self.cap.threads),
+        ]
+    }
+
+    fn check_fits(&self, g: &Inner, cost: Cost) -> Result<()> {
         // Can never fit, even on an empty host: not a retryable `capacity`.
-        if mem_mb > self.cap.mem_mb {
-            return Err(Error::LimitExceeded(format!(
-                "mem_mb={mem_mb} is above this host's total capacity of {} MiB",
-                self.cap.mem_mb
-            )));
+        for (name, _, want, cap) in self.resources(g, cost) {
+            if want > cap {
+                return Err(Error::LimitExceeded(format!(
+                    "{want} {name} is above this host's total capacity of {cap}"
+                )));
+            }
         }
         if g.used_sandboxes + 1 > self.cap.sandboxes {
             return Err(Error::Capacity(format!(
@@ -177,18 +225,19 @@ impl Registry {
                 g.used_sandboxes, self.cap.sandboxes
             )));
         }
-        if g.used_mem_mb + mem_mb > self.cap.mem_mb {
-            return Err(Error::Capacity(format!(
-                "host is at capacity: {} MiB of {} MiB reserved, {mem_mb} MiB requested",
-                g.used_mem_mb, self.cap.mem_mb
-            )));
+        for (name, used, want, cap) in self.resources(g, cost) {
+            if used + want > cap {
+                return Err(Error::Capacity(format!(
+                    "host is at capacity: {used} of {cap} {name} reserved, {want} requested"
+                )));
+            }
         }
         Ok(())
     }
 
-    fn reservation(&self, mem_mb: u64) -> Reservation {
+    fn reservation(&self, cost: Cost) -> Reservation {
         Reservation {
-            mem_mb,
+            cost,
             inner: self.inner.clone(),
             committed: false,
         }
@@ -204,19 +253,19 @@ impl Registry {
         r.committed = true;
         // Ids are random; a duplicate would double-count. Keep the books right anyway.
         if let Some(old) = g.entries.insert(id, entry) {
-            g.release(old.mem_mb);
+            g.release(old.cost);
         }
     }
 
     /// Turn a reservation into a live sandbox whose lease ends at `now + ttl`.
     pub fn commit(&self, r: Reservation, id: String, ttl: Duration, now: Instant) {
-        let mem_mb = r.mem_mb;
+        let cost = r.cost;
         self.insert(
             r,
             id,
             Entry {
                 expires: now + ttl,
-                mem_mb,
+                cost,
                 state: State::Live,
                 labels: BTreeMap::new(),
             },
@@ -225,13 +274,13 @@ impl Registry {
 
     /// Turn a reservation into an idle entry of warm pool `pool`.
     pub fn commit_pooled(&self, r: Reservation, id: String, pool: &str, now: Instant) {
-        let mem_mb = r.mem_mb;
+        let cost = r.cost;
         self.insert(
             r,
             id,
             Entry {
                 expires: now,
-                mem_mb,
+                cost,
                 state: State::Pooled(pool.to_string()),
                 labels: BTreeMap::new(),
             },
@@ -378,7 +427,7 @@ impl Registry {
         let mut g = lock(&self.inner);
         match g.entries.remove(id) {
             Some(e) => {
-                g.release(e.mem_mb);
+                g.release(e.cost);
                 true
             }
             None => false,
@@ -416,35 +465,40 @@ impl Registry {
         due.into_iter().map(|(_, d)| d).collect()
     }
 
-    /// Idle pool entries to evict so that a create of `mem_mb` fits: the oldest first, never
+    /// Idle pool entries to evict so that a create of `cost` fits: the oldest first, never
     /// of pool `keep` (the request's own), and only as many as needed. `None` (and nothing
     /// touched) if evicting every candidate still wouldn't make room. The chosen entries are
     /// handed to the caller as destroys (`begin_destroy` semantics).
-    pub fn plan_eviction(&self, mem_mb: u64, keep: Option<&str>) -> Option<Vec<String>> {
+    pub fn plan_eviction(&self, cost: Cost, keep: Option<&str>) -> Option<Vec<String>> {
         let mut g = lock(&self.inner);
         let mut slots = (g.used_sandboxes + 1).saturating_sub(self.cap.sandboxes);
-        let mut mem = (g.used_mem_mb + mem_mb).saturating_sub(self.cap.mem_mb);
-        let mut idle: Vec<(Instant, String, u64)> = g
+        // How much of each resource is missing.
+        let mut short = self
+            .resources(&g, cost)
+            .map(|(_, used, want, cap)| (used + want).saturating_sub(cap));
+        let mut idle: Vec<(Instant, String, Cost)> = g
             .entries
             .iter()
             .filter_map(|(id, e)| match &e.state {
                 State::Pooled(p) if Some(p.as_str()) != keep => {
-                    Some((e.expires, id.clone(), e.mem_mb))
+                    Some((e.expires, id.clone(), e.cost))
                 }
                 _ => None,
             })
             .collect();
-        idle.sort();
+        idle.sort_by(|a, b| (a.0, &a.1).cmp(&(b.0, &b.1)));
         let mut chosen = Vec::new();
-        for (_, id, m) in idle {
-            if slots == 0 && mem == 0 {
+        for (_, id, c) in idle {
+            if slots == 0 && short == [0; 3] {
                 break;
             }
             slots = slots.saturating_sub(1);
-            mem = mem.saturating_sub(m);
+            for (s, freed) in short.iter_mut().zip([c.mem_mb, c.disk_mb, c.threads]) {
+                *s = s.saturating_sub(freed);
+            }
             chosen.push(id);
         }
-        if slots > 0 || mem > 0 {
+        if slots > 0 || short != [0; 3] {
             return None;
         }
         for id in &chosen {
@@ -460,20 +514,19 @@ impl Registry {
 
     /// Atomically forget destroyed entries and reserve for a create in their place, so a
     /// background refill can't take the freed room in between.
-    pub fn swap(&self, removed: &[String], mem_mb: u64) -> Result<Reservation> {
+    pub fn swap(&self, removed: &[String], cost: Cost) -> Result<Reservation> {
         let mut g = lock(&self.inner);
         for id in removed {
             if let Some(e) = g.entries.remove(id) {
-                g.release(e.mem_mb);
+                g.release(e.cost);
             }
         }
         if g.closed {
             return Err(Error::Capacity("sandboxd is shutting down".into()));
         }
-        self.check_fits(&g, mem_mb)?;
-        g.used_sandboxes += 1;
-        g.used_mem_mb += mem_mb;
-        Ok(self.reservation(mem_mb))
+        self.check_fits(&g, cost)?;
+        g.hold(cost);
+        Ok(self.reservation(cost))
     }
 
     /// Like `begin_destroy`, for `DELETE`: an idle pool entry isn't reachable through the
@@ -515,9 +568,13 @@ impl Registry {
             live: count(&|s| *s == State::Live),
             pooled: count(&|s| matches!(s, State::Pooled(_))),
             used: g.used_sandboxes,
-            mem_mb_reserved: g.used_mem_mb,
+            mem_mb_reserved: g.used.mem_mb,
             capacity_sandboxes: self.cap.sandboxes,
             capacity_mem_mb: self.cap.mem_mb,
+            disk_mb_reserved: g.used.disk_mb,
+            threads_reserved: g.used.threads,
+            capacity_disk_mb: self.cap.disk_mb,
+            capacity_threads: self.cap.threads,
         }
     }
 }
@@ -639,22 +696,31 @@ mod tests {
     const CAP: Capacity = Capacity {
         sandboxes: 2,
         mem_mb: 1000,
+        disk_mb: 1000,
+        threads: 1000,
     };
     const TTL: Duration = Duration::from_secs(10);
+
+    fn mem_only(mem_mb: u64) -> Cost {
+        Cost {
+            mem_mb,
+            ..Cost::default()
+        }
+    }
 
     fn ids(due: Vec<Due>) -> Vec<String> {
         due.into_iter().map(|d| d.id).collect()
     }
 
     fn live(reg: &Registry, id: &str, mem: u64, now: Instant) {
-        let r = reg.reserve(mem).expect("reserve");
+        let r = reg.reserve(mem_only(mem)).expect("reserve");
         reg.commit(r, id.into(), TTL, now);
     }
 
     #[test]
     fn reservation_is_released_unless_committed() {
         let reg = Registry::new(CAP);
-        let r = reg.reserve(400).expect("reserve");
+        let r = reg.reserve(mem_only(400)).expect("reserve");
         assert_eq!(reg.stats().used, 1);
         assert_eq!(reg.stats().mem_mb_reserved, 400);
         drop(r);
@@ -670,20 +736,23 @@ mod tests {
         let reg = Registry::new(CAP);
         let now = Instant::now();
         live(&reg, "a", 100, now);
-        let held = reg.reserve(100).expect("second slot");
-        let e = reg.reserve(100).expect_err("third slot");
+        let held = reg.reserve(mem_only(100)).expect("second slot");
+        let e = reg.reserve(mem_only(100)).expect_err("third slot");
         assert_eq!(e.code(), "capacity");
         drop(held);
 
-        let e = reg.reserve(901).expect_err("memory");
+        let e = reg.reserve(mem_only(901)).expect_err("memory");
         assert_eq!(e.code(), "capacity");
         assert_eq!(
-            reg.reserve(1001).expect_err("never fits").code(),
+            reg.reserve(mem_only(1001)).expect_err("never fits").code(),
             "limit_exceeded",
             "a request that can't fit even on an empty host isn't retryable"
         );
         assert!(e.to_string().contains("MiB"), "{e}");
-        assert!(reg.reserve(900).is_ok(), "exactly at the limit fits");
+        assert!(
+            reg.reserve(mem_only(900)).is_ok(),
+            "exactly at the limit fits"
+        );
     }
 
     #[test]
@@ -691,11 +760,13 @@ mod tests {
         let reg = Arc::new(Registry::new(Capacity {
             sandboxes: 5,
             mem_mb: 1_000_000,
+            disk_mb: 1000,
+            threads: 1000,
         }));
         let got: Vec<_> = (0..32)
             .map(|_| {
                 let reg = reg.clone();
-                std::thread::spawn(move || reg.reserve(1).ok())
+                std::thread::spawn(move || reg.reserve(mem_only(1)).ok())
             })
             .collect::<Vec<_>>()
             .into_iter()
@@ -712,7 +783,10 @@ mod tests {
     fn closed_registry_refuses_reservations() {
         let reg = Registry::new(CAP);
         reg.close();
-        assert_eq!(reg.reserve(1).expect_err("closed").code(), "capacity");
+        assert_eq!(
+            reg.reserve(mem_only(1)).expect_err("closed").code(),
+            "capacity"
+        );
     }
 
     #[test]
@@ -824,11 +898,18 @@ mod tests {
         let reg = Registry::new(Capacity {
             sandboxes: 3,
             mem_mb: 1000,
+            disk_mb: 1000,
+            threads: 1000,
         });
         let t0 = Instant::now();
-        reg.commit_pooled(reg.reserve(100).expect("r"), "p1".into(), "py", t0);
         reg.commit_pooled(
-            reg.reserve(100).expect("r"),
+            reg.reserve(mem_only(100)).expect("r"),
+            "p1".into(),
+            "py",
+            t0,
+        );
+        reg.commit_pooled(
+            reg.reserve(mem_only(100)).expect("r"),
             "p2".into(),
             "node",
             t0 + Duration::from_secs(1),
@@ -860,15 +941,15 @@ mod tests {
         assert_eq!(reg.labels("p1"), Some(labels));
 
         // Capacity 3: the next create fits without eviction, so nothing is chosen.
-        assert_eq!(reg.plan_eviction(100, None), Some(vec![]));
-        let held = reg.reserve(100).expect("third slot");
+        assert_eq!(reg.plan_eviction(mem_only(100), None), Some(vec![]));
+        let held = reg.reserve(mem_only(100)).expect("third slot");
         assert_eq!(
-            reg.plan_eviction(100, Some("node")),
+            reg.plan_eviction(mem_only(100), Some("node")),
             None,
             "never the request's own pool"
         );
         assert_eq!(
-            reg.plan_eviction(100, Some("py")),
+            reg.plan_eviction(mem_only(100), Some("py")),
             Some(vec!["p2".to_string()])
         );
         drop(held);
@@ -878,7 +959,7 @@ mod tests {
             "evicted entries can't be claimed"
         );
         let r = reg
-            .swap(&["p2".to_string()], 800)
+            .swap(&["p2".to_string()], mem_only(800))
             .expect("room after eviction");
         assert_eq!(reg.stats().used, 2, "one freed, one reserved, atomically");
         drop(r);
@@ -889,10 +970,17 @@ mod tests {
         let reg = Arc::new(Registry::new(Capacity {
             sandboxes: 100,
             mem_mb: 100_000,
+            disk_mb: 1000,
+            threads: 1000,
         }));
         let t0 = Instant::now();
         for i in 0..10 {
-            reg.commit_pooled(reg.reserve(1).expect("r"), format!("p{i}"), "py", t0);
+            reg.commit_pooled(
+                reg.reserve(mem_only(1)).expect("r"),
+                format!("p{i}"),
+                "py",
+                t0,
+            );
         }
         let got: Vec<String> = (0..32)
             .map(|_| {
@@ -914,17 +1002,27 @@ mod tests {
         let reg = Registry::new(Capacity {
             sandboxes: 10,
             mem_mb: 1000,
+            disk_mb: 1000,
+            threads: 1000,
         });
         let t0 = Instant::now();
         live(&reg, "big", 900, t0);
         for (i, t) in [(1, 1), (2, 2)] {
             let at = t0 + Duration::from_secs(t);
-            reg.commit_pooled(reg.reserve(50).expect("r"), format!("a{i}"), "a", at);
+            reg.commit_pooled(
+                reg.reserve(mem_only(50)).expect("r"),
+                format!("a{i}"),
+                "a",
+                at,
+            );
         }
-        assert_eq!(reg.plan_eviction(200, None), None);
+        assert_eq!(reg.plan_eviction(mem_only(200), None), None);
         assert_eq!(reg.stats().pooled, 2, "nothing touched");
         // 900 + 2 x 50 fills 1000 MiB. 40 MiB needs one entry evicted (frees 50): the oldest.
-        assert_eq!(reg.plan_eviction(40, None), Some(vec!["a1".to_string()]));
+        assert_eq!(
+            reg.plan_eviction(mem_only(40), None),
+            Some(vec!["a1".to_string()])
+        );
         assert_eq!(reg.stats().pooled, 1);
     }
 
@@ -932,7 +1030,7 @@ mod tests {
     fn delete_never_reaches_an_idle_pool_entry() {
         let reg = Registry::new(CAP);
         let t0 = Instant::now();
-        reg.commit_pooled(reg.reserve(1).expect("r"), "p".into(), "py", t0);
+        reg.commit_pooled(reg.reserve(mem_only(1)).expect("r"), "p".into(), "py", t0);
         assert_eq!(reg.begin_delete("p"), Begin::NotOurs);
         assert_eq!(reg.pooled_ids(), vec!["p".to_string()]);
         assert_eq!(
@@ -947,11 +1045,18 @@ mod tests {
         let reg = Registry::new(Capacity {
             sandboxes: 10,
             mem_mb: 1000,
+            disk_mb: 1000,
+            threads: 1000,
         });
         let t0 = Instant::now();
         for i in 0..3u64 {
             let t = t0 + Duration::from_secs(i);
-            reg.commit_pooled(reg.reserve(1).expect("r"), format!("p{i}"), "py", t);
+            reg.commit_pooled(
+                reg.reserve(mem_only(1)).expect("r"),
+                format!("p{i}"),
+                "py",
+                t,
+            );
         }
         assert_eq!(reg.take_pooled("py", 2), vec!["p2", "p1"]);
         assert_eq!(reg.pooled("py"), 1);
@@ -963,17 +1068,115 @@ mod tests {
         let reg = Registry::new(Capacity {
             sandboxes: 2,
             mem_mb: 300,
+            disk_mb: 1000,
+            threads: 1000,
         });
         let t0 = Instant::now();
-        reg.commit_pooled(reg.reserve(100).expect("r"), "p".into(), "py", t0);
+        reg.commit_pooled(reg.reserve(mem_only(100)).expect("r"), "p".into(), "py", t0);
         live(&reg, "a", 200, t0);
-        assert_eq!(reg.plan_eviction(100, None), Some(vec!["p".to_string()]));
         assert_eq!(
-            reg.swap(&["p".to_string()], 101)
+            reg.plan_eviction(mem_only(100), None),
+            Some(vec!["p".to_string()])
+        );
+        assert_eq!(
+            reg.swap(&["p".to_string()], mem_only(101))
                 .expect_err("too big")
                 .code(),
             "capacity"
         );
         assert_eq!(reg.stats().used, 1, "the evicted entry is still freed");
+    }
+
+    fn cost(disk_mb: u64, threads: u64) -> Cost {
+        Cost {
+            mem_mb: 1,
+            disk_mb,
+            threads,
+        }
+    }
+
+    const ROOMY: Capacity = Capacity {
+        sandboxes: 10,
+        mem_mb: 1000,
+        disk_mb: 100,
+        threads: 50,
+    };
+
+    #[test]
+    fn disk_and_thread_limits_are_enforced_and_freed() {
+        let reg = Registry::new(ROOMY);
+        let now = Instant::now();
+        reg.commit(reg.reserve(cost(60, 30)).expect("r"), "a".into(), TTL, now);
+
+        for (c, name) in [(cost(41, 1), "disk"), (cost(1, 21), "threads")] {
+            let e = reg.reserve(c).expect_err(name);
+            assert_eq!(e.code(), "capacity");
+            assert!(e.to_string().contains(name), "{e}");
+        }
+        for never in [cost(101, 1), cost(1, 51)] {
+            assert_eq!(
+                reg.reserve(never).expect_err("never").code(),
+                "limit_exceeded"
+            );
+        }
+        drop(
+            reg.reserve(cost(40, 20))
+                .expect("exactly at the limits fits"),
+        );
+
+        assert!(reg.remove("a"));
+        let s = reg.stats();
+        assert_eq!((s.disk_mb_reserved, s.threads_reserved), (0, 0));
+    }
+
+    #[test]
+    fn eviction_makes_room_for_disk_and_threads() {
+        let reg = Registry::new(ROOMY);
+        let t0 = Instant::now();
+        for i in 0..3u64 {
+            let t = t0 + Duration::from_secs(i);
+            let r = reg.reserve(cost(30, 10)).expect("r");
+            reg.commit_pooled(r, format!("p{i}"), "py", t);
+        }
+        // 90 MiB and 30 threads used. 50 MiB of disk is 40 short: two entries.
+        assert_eq!(
+            reg.plan_eviction(cost(50, 1), None),
+            Some(vec!["p0".to_string(), "p1".to_string()])
+        );
+        assert!(reg.remove("p0") && reg.remove("p1"));
+        // One entry left (30 MiB, 10 threads): 41 threads fit only if it goes too.
+        assert_eq!(
+            reg.plan_eviction(cost(1, 41), None),
+            Some(vec!["p2".to_string()])
+        );
+    }
+
+    #[test]
+    fn cost_counts_disk_only_for_volumes_and_threads_per_runtime() {
+        let limits = Limits {
+            cpus: 1.0,
+            mem_mb: 512,
+            pids: 100,
+            disk_mb: 200,
+        };
+        let mut cfg = Config::default(); // runsc, volume
+        assert_eq!(
+            Cost::of(&limits, &cfg),
+            Cost {
+                mem_mb: 512,
+                disk_mb: 200,
+                threads: 528
+            }
+        );
+        cfg.runtime = crate::config::Runtime::Runc;
+        cfg.workspace = Workspace::Tmpfs;
+        assert_eq!(
+            Cost::of(&limits, &cfg),
+            Cost {
+                mem_mb: 512,
+                disk_mb: 0,
+                threads: 100
+            }
+        );
     }
 }
