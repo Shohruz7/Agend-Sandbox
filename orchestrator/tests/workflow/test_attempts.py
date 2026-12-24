@@ -312,12 +312,19 @@ def test_only_the_planner_is_told_to_wrap_up(tmp_path: Path) -> None:
     assert sum(_told_to_wrap_up(h, "reviewer")) == 0
 
 
-def test_a_planner_resumed_at_any_point_sends_the_same_requests(tmp_path: Path) -> None:
-    scripts = {**FULL, ("planner", 1): [*LOOKS[:13], *PLANNED]}
+@pytest.mark.parametrize("talks", [False, True])
+def test_a_planner_resumed_at_any_point_sends_the_same_requests(
+    tmp_path: Path, talks: bool
+) -> None:
+    """`talks`: turn 12 calls no tool, so it gets the reminder and the wrap-up message."""
+    turn_12 = FakeStep(text="hm") if talks else LOOKS[11]
+    scripts = {**FULL, ("planner", 1): [*LOOKS[:11], turn_12, LOOKS[12], *PLANNED]}
     counter = Injector()
     clean = harness(tmp_path / "clean", "full", scripts, injector=counter)
     go(clean)
     want = clean.role_requests["planner", 1]
+    told = [m.text for m in want[12] if isinstance(m, UserMessage)][1:]
+    assert len(told) == 1 + talks and "3 turns left" in told[-1]
     first_coder = next(i for i, p in enumerate(counter.points) if p.endswith(":coder"))
     points = range(1, first_coder + 1)
     assert len(points) > 14  # every turn has some

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import subprocess
+import time
 from pathlib import Path
 
 import pytest
@@ -123,10 +124,18 @@ def test_empty_files(repo: Path) -> None:
             r"several places \(lines 5, 10\)",
         ),
         ("*** Update File: app.py\n@@\n-nope\n+yes\n", "not in the file as given:\nnope"),
-        ("*** Update File: app.py\n@@ def h():\n-    x = 1\n", "no line 'def h"),
+        ("*** Update File: app.py\n@@ def h():\n-    x = 1\n", "several places"),
         ("*** Update File: app.py\n@@\n+x\n", "need some unchanged lines"),
         ("*** Update File: app.py\n@@\n import os\n", "changes nothing"),
         ("*** Update File: app.py\n@@\n-import os\n*bad\n", "must start with"),
+        ("*** Update File: app.py\n@@ def h():\n+x\n", "no line 'def h"),
+        ("*** Update File: app.py\n@@ x = 1\n+x\n", r"several places \(lines 5, 10\)"),
+        (
+            "*** Update File: app.py\n@@\n-def g():\n+def k():\n@@\n-import os\n+import re\n",
+            "not in the file",
+        ),
+        ("*** Update File: app.py\n*** Move to: c\n*** Add File: c\n+x\n", "end up as c"),
+        ("*** Add File: c\n+x\n*** Update File: app.py\n*** Move to: c\n", "end up as c"),
         ("*** Add File: n.py\nno plus\n", "starts with '\\+'"),
         ("*** Add File: n.py\n+a\n\n+b\n", "empty line of a new file"),
         ("*** Delete File: app.py\n-import os\n", "takes no lines"),
@@ -179,3 +188,100 @@ def test_a_unified_diff_loses_only_its_stray_markers(repo: Path) -> None:
 def test_a_marker_inside_a_diff_is_left_alone(repo: Path) -> None:
     diff = "--- /dev/null\n+++ b/n.txt\n@@ -0,0 +1 @@\n+*** End Patch\n"
     assert unified(repo, diff) == diff
+
+
+TWO = "class A:\n    def m(self):\n        pass\n\nclass B:\n    def m(self):\n        pass\n"
+
+
+@pytest.mark.parametrize(
+    "hunk",
+    [
+        "@@ class B:\n     def m(self):\n-        pass\n",
+        "@@ class B:\n@@     def m(self):\n-        pass\n",
+        "@@ class B:\n@@ def m(self):\n     def m(self):\n-        pass\n",
+        "@@ class B:\n class B:\n     def m(self):\n-        pass\n",
+        "@@ class B:\n@@\n     def m(self):\n-        pass\n",
+        "@@ def m(self):\n class B:\n     def m(self):\n-        pass\n",
+    ],
+)
+def test_a_header_works_repeated_or_not(repo: Path, hunk: str) -> None:
+    (repo / "c.py").write_text(TWO)
+    apply(repo, f"*** Update File: c.py\n{hunk}+        return 1\n")
+    assert (repo / "c.py").read_text() == "return 1".join(TWO.rsplit("pass", 1))
+
+
+@pytest.mark.parametrize(
+    ("text", "hunk"),
+    [
+        # A header that is there twice says nothing, repeated in the hunk or not.
+        (TWO, "@@ def m(self):\n     def m(self):\n-        pass\n"),
+        (TWO, "@@ def m(self):\n-        pass\n"),
+        # The header's own block doesn't hold the line; two others do.
+        ("def f():\n    y = 1\n" + APP, "@@ def f():\n-    x = 1\n"),
+        ("def e():\n    y = 1\n\n\n" + APP, "@@ def e():\n-    x = 1\n"),
+    ],
+)
+def test_a_header_that_does_not_decide_is_refused(repo: Path, text: str, hunk: str) -> None:
+    (repo / "c.py").write_text(text)
+    if text.startswith("def f"):  # `f` is there twice, and only one holds the line
+        apply(repo, f"*** Update File: c.py\n{hunk}+    x = 2\n")
+        assert (repo / "c.py").read_text() == text.replace("x = 1", "x = 2", 1)
+        return
+    with pytest.raises(PatchFormatError, match="several places"):
+        unified(repo, f"*** Update File: c.py\n{hunk}+    x = 2\n")
+
+
+def test_a_header_with_its_arguments_on_several_lines(repo: Path) -> None:
+    text = "def f(\n    a,\n) -> int:\n    x = 1\n\n\ndef g():\n    x = 1\n"
+    (repo / "c.py").write_text(text)
+    apply(repo, "*** Update File: c.py\n@@ def f(\n-    x = 1\n+    x = 2\n")
+    assert (repo / "c.py").read_text() == text.replace("x = 1", "x = 2", 1)
+
+
+def test_a_swap_and_a_chain_of_moves(repo: Path) -> None:
+    for name in "abcd":
+        (repo / name).write_text(f"{name}\n")
+    move = "*** Update File: {}\n*** Move to: {}\n"
+    apply(repo, "".join(move.format(*p) for p in ("ab", "ba", "cd", "de")))
+    got = {p.name: p.read_text() for p in repo.iterdir() if len(p.name) == 1}
+    assert got == {"a": "b\n", "b": "a\n", "d": "c\n", "e": "d\n"}
+
+
+def test_moving_onto_a_file_that_exists_changes_nothing(repo: Path) -> None:
+    (repo / "b.py").write_text("mine\n")
+    diff = unified(repo, "*** Update File: app.py\n*** Move to: b.py\n@@\n-import os\n+import re\n")
+    assert git_apply(repo, diff).returncode != 0
+    assert (repo / "app.py").read_text() == APP and (repo / "b.py").read_text() == "mine\n"
+
+
+@pytest.mark.parametrize(
+    ("before", "hunk", "after"),
+    [
+        ("a\r\nb", " b\n+new\n", "a\r\nb\r\nnew"),
+        ("x\n\n", "-x\n+z\n \n*** End of File\n", "z\n\n"),
+        ("*** End Patch\nx\n", " *** End Patch\n-x\n+y\n", "*** End Patch\ny\n"),
+        ("-- a/x\n@@ y\n", "--- a/x\n+++ b/x\n", "++ b/x\n@@ y\n"),
+        ("a\x0cb\u2028c\nd\n", "-d\n+e\n", "a\x0cb\u2028c\ne\n"),
+    ],
+)
+def test_odd_text(repo: Path, before: str, hunk: str, after: str) -> None:
+    (repo / "t.txt").write_bytes(before.encode())
+    apply(repo, f"*** Update File: t.txt\n@@\n{hunk}")
+    assert (repo / "t.txt").read_bytes().decode() == after
+
+
+def test_a_huge_file_is_quick(repo: Path) -> None:
+    """The conversion runs on the event loop that keeps the leases alive."""
+    lines = [f"{i % 120}" for i in range(500_000)]
+    lines[10], lines[-10] = "first", "last"
+    (repo / "big.txt").write_text("\n".join(lines))
+    body = "*** Update File: big.txt\n@@\n-first\n+1st\n@@\n-last\n+end\n"
+    t0 = time.monotonic()
+    diff = unified(repo, body)
+    assert time.monotonic() - t0 < 5  # difflib needs minutes
+    assert "\n+1st\n" in diff and "\n+end\n" in diff
+
+
+def test_a_header_that_opens_no_block_narrows_to_what_follows(repo: Path) -> None:
+    apply(repo, "*** Update File: app.py\n@@ import os\n@@ def g():\n-    x = 1\n+    x = 2\n")
+    assert (repo / "app.py").read_text() == "x = 2".join(APP.rsplit("x = 1", 1))

@@ -13,8 +13,10 @@ from __future__ import annotations
 
 import json
 import posixpath
+import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import PurePosixPath
 from typing import Any, Protocol
 
 from agentsandbox.client import (
@@ -38,6 +40,15 @@ READ_ONLY_TOOLS = ("read_file", "search", "list_dir")
 _WORKSPACE = "/workspace"
 _EXEC_OUTPUT_BYTES = 256 * 1024
 _DEFAULT_RUN_TIMEOUT_S = 120
+# The paths a diff writes and removes, from its headers.
+_WRITTEN = re.compile(r"^(?:\+\+\+ b/|rename to )([^\t\r\n]+)", re.MULTILINE)
+_REMOVED = re.compile(
+    r"^(?:rename from ([^\t\r\n]+)|--- a/([^\t\r\n]+)[^\n]*\n\+\+\+ /dev/null)", re.MULTILINE
+)
+_CLASHES = (
+    'for a; do p=${a#?}; case $a in f*) [ ! -d "$p" ] || echo "$p is a directory";; '
+    '*) [ ! -e "$p" ] || [ -d "$p" ] || echo "$p is not a directory";; esac; done'
+)
 
 
 class SandboxFailure(RuntimeError):
@@ -185,15 +196,32 @@ class ToolBox:
             patch = await to_unified(a["patch"], workspace_path, read)
         except PatchFormatError as e:
             raise ToolError(f"patch did not apply (nothing was changed):\n{e}") from e
+        if problem := await self._path_clash(patch):
+            raise ToolError(f"patch did not apply (nothing was changed):\n{problem}")
         r = await apply_patch(self._client, self._sid, patch)
         if not r.ok:
+            # Git checks a patch before it writes, but a write can still fail half way.
+            partly = "unable to write" in r.stderr or "unable to create" in r.stderr
+            state = "some files may have changed" if partly else "nothing was changed"
+            hint = "\nUse a unified diff with a/ and b/ prefixes, relative to /workspace."
             raise ToolError(
-                "patch did not apply (nothing was changed):\n"
-                f"{r.stderr.strip()}\n"
-                "Use a unified diff with a/ and b/ prefixes, relative to /workspace."
+                f"patch did not apply ({state}):\n{r.stderr.strip()}"
+                f"{hint if patch == a['patch'] else ''}"
             )
         stat = await self._exec(["git", "diff", "--stat", "--no-color"])
         return ToolResult(f"patch applied\n{stat.stdout.rstrip()}")
+
+    async def _path_clash(self, diff: str) -> str:
+        """A file where the patch needs a directory, or the reverse. Git notices only while
+        writing, when other files have already changed."""
+        written = {m[1] for m in _WRITTEN.finditer(diff)}
+        removed = {m[1] or m[2] for m in _REMOVED.finditer(diff)}
+        parents = {str(d) for p in written for d in PurePosixPath(p).parents} - {"."}
+        if both := sorted(written & parents):
+            return f"{both[0]} would be both a file and a directory"
+        # A path the patch removes makes room for a directory.
+        args = [f"f{p}" for p in sorted(written)] + [f"d{p}" for p in sorted(parents - removed)]
+        return (await self._exec(["sh", "-c", _CLASHES, "sh", *args])).stdout.strip()
 
     async def _run(self, a: Mapping[str, Any]) -> ToolResult:
         timeout = a.get("timeout_s", _DEFAULT_RUN_TIMEOUT_S)

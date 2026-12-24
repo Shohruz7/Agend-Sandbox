@@ -118,8 +118,7 @@ def test_apply_patch_takes_the_begin_patch_format(sandboxd: Spawned, toy_image: 
         async def status() -> str:
             return (await c.exec(sid, ["git", "status", "--porcelain"])).stdout
 
-        # The second file is bad each time: the first one stays as it was. The last two get
-        # as far as git, which refuses them.
+        # The second file is bad each time: the first one stays as it was.
         await c.exec(sid, ["ln", "-s", "/var", "out"])
         before = await status()
         for bad, says in (
@@ -127,10 +126,23 @@ def test_apply_patch_takes_the_begin_patch_format(sandboxd: Spawned, toy_image: 
             ("*** Add File: ../x\n+a\n", "outside the workspace"),
             ("*** Add File: out/x\n+a\n", "did not apply"),
             ("*** Add File: .git/hooks/x\n+a\n", "did not apply"),
+            ("*** Add File: pager\n+a\n", "pager is a directory"),
+            ("*** Add File: pager/__init__.py/x\n+a\n", "is not a directory"),
+            ("*** Add File: p\n+a\n*** Add File: p/x\n+a\n", "both a file and a directory"),
         ):
             r = await patch(fix + bad)
             assert r.is_error and says in r.content, r.content
             assert await status() == before
+        # A move onto a directory once deleted the file. The same clash in a unified diff:
+        await c.write_file(sid, "one.txt", b"1\n")
+        r = await patch("*** Update File: one.txt\n*** Move to: pager\n")
+        assert r.is_error and (await c.read_file(sid, "one.txt")) == b"1\n"
+        both = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-1\n+2\n"
+        both += "--- /dev/null\n+++ b/pager\n@@ -0,0 +1 @@\n+a\n"
+        r = await tb.call(call("apply_patch", patch=both))
+        assert r.is_error and (await c.read_file(sid, "one.txt")) == b"1\n"
+        r = await patch("*** Delete File: one.txt\n*** Add File: one.txt/x\n+a\n")
+        assert not r.is_error, r.content
         r = await patch(fix + "*** Add File: notes/a b.txt\n+hi\n")
         assert not r.is_error and "pager/__init__.py" in r.content, r.content
         assert (await c.read_file(sid, "notes/a b.txt")) == b"hi\n"
