@@ -19,7 +19,7 @@ One round on 50 SWE-bench Verified tasks, model `deepseek-flash`, 1,500,000 toke
 | Planner, coder, tester, reviewer | 27/50 | $0.1264 | [`full`](bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json) |
 
 - **Resolve rate: not significant** (exact McNemar, p = 1.0000, n = 50, `deepseek-flash`; [`comparison.md`](bench/results/m8-round/comparison.md)). The four-role pipeline solved no more tasks and cost about twice as much.
-- **Submitted patches:** the four-role pipeline submitted 27 and all passed the official grader; the coder with retries submitted 33, of which 28 passed (same two files, n = 50, `deepseek-flash`; counts only, no significance test).
+- **Submitted patches:** the four-role pipeline submitted 27 and all passed the official grader; the coder with retries submitted 33, of which 28 passed. The other 23 ran out of tokens, so this is not evidence of better filtering (same two files, n = 50, `deepseek-flash`; counts only, no significance test).
 - **Caveat:** SWE-bench Verified has known contamination and flawed tests, so these rates are not absolute scores.
 
 ## Quickstart

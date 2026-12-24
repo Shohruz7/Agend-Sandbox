@@ -22,3 +22,4 @@ Self-approved under the rules the human wrote on 2026-12-23 (`~/dev/asbx-rules.m
 ## Round (2026-12-24, GitHub run 51531195397, freeze `142771c`)
 - Every job succeeded on the first attempt. $5.132917782, no lost spend.
 - The human copied the artifacts into `bench/results/m8-round/` and `m8-pilot/`; the session may not write there.
+- Open deviation from ADR 0012: admin bypass on `paid-eval` is still on. Turning it off is the human's.

@@ -48,6 +48,10 @@ Signals against the official grader, on the patch `full` submitted (only that on
 | Reviewer approved it | 22/22 | 22/27 |
 | It had a passing discriminating test | 27/27 | 27/27 |
 
+**This round can't tell whether either signal separates good patches from bad ones.** All 27 submitted patches resolved, so there was nothing wrong to reject, and every submitted patch had a discriminating test.
+
+Approval recall of 22/27 does not mean the reviewer rejected 5 correct patches. All 5 were submitted as the best-evidence fallback: in 4 the chosen attempt's check was unfinished and no reviewer saw it; in 1 the reviewer asked for changes.
+
 | Failure class | `coder-retry` | `full` |
 |---|---|---|
 | resolved | 28 | 27 |
@@ -55,7 +59,8 @@ Signals against the official grader, on the patch `full` submitted (only that on
 | `approved_but_wrong` | 5 | 0 |
 | `no_patch` | 5 | 0 |
 
-- **`full` submitted 27 patches and all resolved**, against 28 of 33 for `coder-retry`. It submitted nothing for the other 23. These are small counts from one round, not evidence that an approval is always right.
+- **`full` submitted 27 patches and all resolved**, against 28 of 33 for `coder-retry`. It submitted nothing for the other 23, so this is mostly the token limit, not better filtering: 15 of them finished no attempt, 5 ended with no patch after stalling and 3 had a patch rejected by the check (`regression`). `full` solved 1 of the 5 tasks where `coder-retry` submitted a wrong patch and ran out of tokens on the other 4.
+- **`coder-retry` has no reviewer:** its "approved" means the test check passed. In 4 of its tasks no existing test passed before the patch (0 for `full`).
 - **Retries:** 11 `coder-retry` tasks and 3 `full` tasks were retried; 3 of `coder-retry`'s 28 solved tasks were solved by a second or third attempt.
 - **Lost spend:** $0 in both.
 
