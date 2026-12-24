@@ -16,3 +16,5 @@ Self-approved under the rules the human wrote on 2026-12-23 (`~/dev/asbx-rules.m
 - 2 resolved, 2 `stalled`, 1 `no_patch`. No output was cut off by the model, no test run was killed, gVisor throughout.
 - **Retuned:** no-progress limit 15 to 30, planner and reviewer turns 15 to 25, tester 25 to 40 (ADR 0007 amendment).
 - **`apply_patch` stays as it is.** Its failures were recovered from, and changing it needs a paid re-recording.
+- **Scope (human, 2026-12-24): only the main comparison,** `coder-retry` against `full`, one round, about $5 and maybe slightly over. `coder` and `coder-tester` are not run, so the criterion that every config has a complete run stays unmet.
+- **Freeze:** the merge commit of PR #12. Per-job cap $0.25, so 100 jobs could cost $25 at most; the hard bound is the DeepSeek balance.
