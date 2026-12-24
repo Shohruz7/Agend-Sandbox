@@ -126,6 +126,8 @@ The pilot ran `full` on 5 SWE-bench tasks (GitHub run 51482346056). On two of th
 - **No progress:** 30 turns, was 15.
 - **Planner and reviewer:** 25 turns, was 15.
 
+- **Tester:** 40 turns, was 25, so the no-progress rule can still end a tester that only reads.
+
 Every config gets the same values. They are frozen before E1.
 
 ## Interview angle

@@ -14,5 +14,5 @@ Self-approved under the rules the human wrote on 2026-12-23 (`~/dev/asbx-rules.m
 
 ## Pilot (2026-12-24, GitHub run 51482346056, `full`, 5 tasks, $0.24478578)
 - 2 resolved, 2 `stalled`, 1 `no_patch`. No output was cut off by the model, no test run was killed, gVisor throughout.
-- **Retuned:** no-progress limit 15 to 30, planner and reviewer turns 15 to 25 (ADR 0007 amendment).
+- **Retuned:** no-progress limit 15 to 30, planner and reviewer turns 15 to 25, tester 25 to 40 (ADR 0007 amendment).
 - **`apply_patch` stays as it is.** Its failures were recovered from, and changing it needs a paid re-recording.

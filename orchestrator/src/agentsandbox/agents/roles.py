@@ -33,7 +33,7 @@ class Role:
 
 CODER = Role("coder", "coder", "submit", ALL_TOOLS, writes=True)
 PLANNER = Role("planner", "plan", "submit_plan", (*READ_ONLY_TOOLS, "submit_plan"), False, 25, 60)
-TESTER = Role("tester", "test", "submit_tests", (*_WRITE_TOOLS, "submit_tests"), True, 25, 120)
+TESTER = Role("tester", "test", "submit_tests", (*_WRITE_TOOLS, "submit_tests"), True, 40, 120)
 REVIEWER = Role(
     "reviewer", "review", "submit_review", (*READ_ONLY_TOOLS, "submit_review"), False, 25, 60
 )
