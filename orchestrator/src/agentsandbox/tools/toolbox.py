@@ -272,7 +272,7 @@ class ToolBox:
 
 def check_review(a: Mapping[str, Any]) -> None:
     """What the schema can't say about a verdict."""
-    if a["verdict"] == "request_changes" and not a["reasons"]:
+    if a["verdict"] == "request_changes" and not a.get("reasons"):
         raise ToolError("submit_review: request_changes needs at least one reason")
 
 
