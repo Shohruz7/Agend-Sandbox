@@ -44,12 +44,14 @@ Where the orchestrator numbers come from:
 | Metric | Source |
 |---|---|
 | `asbx_tasks{state}` | `tasks.status` |
-| `asbx_model_tokens_total`, `asbx_cost_usd_total` `{model,stage}` | completed `steps`, model from the run config |
-| the same, `stage="unattributed"` | the store's total minus the steps' sum: calls that failed, were abandoned or lost their lease |
+| `asbx_model_tokens_total`, `asbx_cost_usd_total` `{model,stage}` | `model_calls` (one row per paid call), stage from the step with that request hash, model from the run config |
+| the same, `stage="unattributed"` | the store's total minus those calls: uncached failures and calls of a worker that lost its lease |
 | `asbx_step_retries_total{stage}` | `steps.executions - 1` |
 | `asbx_recoveries_total` | `claimed` events whose previous claim was never `released` |
 
 The total for cost is `runs.spent_usd`; for tokens, the tasks' sums plus `unowned_spend` events.
+
+*2026-12-23, during the build:* the token and cost source changed from completed `steps` to `model_calls`. A step that replays a cached call records its cost again, so summing steps can count a call twice.
 
 ## Consequences
 - Easier: no new service besides Prometheus and Grafana; no change to the engine or store schema; metrics for finished runs still work.
