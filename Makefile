@@ -55,7 +55,7 @@ lint:
 	$(PY) ruff format --check . ../bench
 	$(PY) ruff check . ../bench
 	$(PY) mypy
-	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py ../bench/chaos.py
+	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py ../bench/chaos.py ../bench/sandbox_perf.py
 
 # Full suite. Docker-backed tests skip with a message when Docker is unavailable.
 test:

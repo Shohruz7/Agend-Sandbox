@@ -138,6 +138,7 @@ def daemon(binary: Path, runtime: str, instance: str, pool: str | None) -> Itera
         "ASBX_CAPACITY_DISK_MB": str(1024 * 1024),
         "ASBX_CAPACITY_THREADS": str(1024 * 1024),
     }
+    env["ASBX_SNAPSHOT_DIR"] = os.path.join(tmp, "snapshots")  # removed with the daemon
     if pool:
         env["ASBX_POOLS"] = pool
     proc = subprocess.Popen([str(binary)], env=env)  # noqa: S603 - our own binary
@@ -207,6 +208,7 @@ def one_run(
     label: str,
     concurrency: int,
     pooled: bool,
+    think_s: float = 0.0,
 ) -> dict[str, Any]:
     labels = {"bench": label}
 
@@ -218,6 +220,7 @@ def one_run(
         t2 = time.perf_counter()
         if not pooled:
             assert info.source == "cold", info
+        time.sleep(think_s)  # the pool refills while the caller "thinks"
         return (t1 - t0) * 1000, float(info.start_ms), (t2 - t1) * 1000, info.source
 
     closed_loop(cycle, warmup, concurrency)
@@ -261,9 +264,9 @@ def leaked(label: str, instance: str | None) -> list[str]:
     return sorted(ids)
 
 
-def output_path(sha: str, tag: str) -> Path:
+def output_path(sha: str, tag: str, name: str = "sandbox-start") -> Path:
     stamp = datetime.now(UTC).strftime("%Y%m%d")
-    base = RESULTS / f"sandbox-start-{tag}-{stamp}-{sha[:7] or 'nogit'}"
+    base = RESULTS / f"{name}-{tag}-{stamp}-{sha[:7] or 'nogit'}"
     path, i = base.with_suffix(".json"), 2
     while path.exists():  # results are never overwritten
         path = Path(f"{base}-{i}.json")
@@ -289,6 +292,12 @@ def main() -> None:
     ap.add_argument("--pool", action="store_true", help="private daemon with a warm pool")
     ap.add_argument("--pool-target", type=int, help="idle entries to keep (default: concurrency)")
     ap.add_argument("--pool-max", type=int, help="pool max size (default: 2 x target)")
+    ap.add_argument(
+        "--think-ms",
+        type=float,
+        default=0.0,
+        help="pause after each destroy, so the pool refills as it would between real calls",
+    )
     ap.add_argument("--no-write", action="store_true", help="smoke test: print, write no file")
     args = ap.parse_args()
     if args.pool and args.socket:
@@ -330,7 +339,16 @@ def main() -> None:
                 flush=True,
             )
             runs.append(
-                one_run(c, args.image, args.n, args.warmup, label, args.concurrency, args.pool)
+                one_run(
+                    c,
+                    args.image,
+                    args.n,
+                    args.warmup,
+                    label,
+                    args.concurrency,
+                    args.pool,
+                    args.think_ms / 1000,
+                )
             )
             rs = runs[-1]["summary"]
             s = rs["create_client_ms"]
@@ -356,6 +374,7 @@ def main() -> None:
             "runs": args.runs,
             "concurrency": args.concurrency,
             "loop": "closed",
+            "think_ms": args.think_ms,
             "limits": "sandboxd defaults",
             "source": "pool" if args.pool else "cold",
             "pool": {"target": target, "max": pool_max} if args.pool else None,
