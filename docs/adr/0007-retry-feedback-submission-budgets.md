@@ -130,7 +130,44 @@ The pilot ran `full` on 5 SWE-bench tasks (GitHub run 51482346056). On two of th
 
 Every config gets the same values. They are frozen before E1.
 
+## Amendment 2026-12-24 (M12a: cost budget, planner, conversation length), accepted
+
+**Context.** M12a fixes what M8 showed (SPEC §14, M12 step 0). Measured from the traces of M8's round (artifacts of GitHub run 51531195397; `deepseek-flash`, all calls at peak price, 50 tasks per config):
+
+| | `coder-retry` | `full` |
+|---|---|---|
+| Input tokens served from the cache | 96.1% (coder) | 90.2% to 95.7%, by role |
+| Cost of cached input / uncached input / output | $0.202 / $0.407 / $1.110 | $0.317 / $0.892 / $2.204 |
+| Largest single request | 73,221 tokens | 76,648 tokens |
+
+- **The token limit ended tasks that were cheap.** It counts a cached token like any other, though it costs 1/50 as much. It ended 12 tasks of `coder-retry` and 23 of `full` ([comparison](../../bench/results/m8-round/comparison.md)). No task cost more than $0.117.
+- **20 of 50 planner sessions reached turn 25 without handing in a plan.** They cost $0.751 of the planner's $1.349 and gave the coder nothing.
+- **Old messages are almost never paid for twice.** Of 4,329,971 uncached input tokens, 21,162 had been sent before. The rest was new text.
+
+**Options for conversation length**
+1. **Cut old tool results from the request.** Pros: fewer tokens; a smaller context may help the model. Cons: every cut changes the start of the request, so what follows is paid at 50 times the cached price. Applying three such rules (cut at 20,000, 30,000 and 40,000 tokens) to the traces' token counts raised the input cost each time. Cost to switch later: low.
+2. **A smaller limit per tool result** (16,000 characters today). Pros: less new text, and the cache stays intact. Cons: only 66 of 6,335 results reached the limit, so there is little to save, and a cut file means another turn. Cost to switch later: low.
+3. **Leave conversations as they are, and fix the limit.** Pros: no new code or resume risk; cheapest by the measurements. Cons: the context keeps growing within a session, bounded by its turn limit. Cost to switch later: none.
+
+**Decision**
+- **Conversation length: option 3, no shortening.** The problem was the token limit, not the length. This drops the "shorter conversations" step from SPEC §14 and the M12 task; both were changed with this amendment.
+- **Cost is the main budget: $0.25 per task** (was $1.00). That is about twice the dearest M8 task, and M8's cap per job.
+- **Tokens are a backstop: 10,000,000 per task** (was 1,500,000). It should only stop a run whose prices are wrong or missing.
+- **Planner: 15 turns** (was 25). When 3 turns are left, code adds one message telling it to call `submit_plan` with what it knows. The message is appended, so the cache holds, and it depends only on the turn number, so a resume rebuilds it. 18 of the 30 plans handed in came by turn 15.
+- **Unchanged:** the other roles' limits, loop detection, active time, attempts, and the run cap that paid runs require.
+- Every config gets the same values, recorded in each run as before.
+
+**Consequences**
+- Easier: a budget means the same thing whatever share of the input is cached; a planner that runs long still hands something over.
+- Harder: tasks that used to stop at the token limit now carry on, so runs cost more in total. At peak price the same work costs twice as much as off-peak, so the time of day decides how far $0.25 goes. A dearer model needs its own value.
+- **Not shown:** that any of this solves more tasks. That needs a new paid round.
+- M8's results stay tied to their freeze commit. `coder` and `coder-tester` can only be compared with them from that commit.
+- Revisit if: a model without prompt caching is used, or requests get near a model's context limit (then option 1); or tasks often end `budget_exceeded:cost`.
+
 ## Interview angle
 - **Q: Why count active time rather than wall-clock time for the time budget?** A: The budget is meant to limit the agent's work. If a worker dies and its lease takes 30 seconds to expire, or sandboxd restarts, that outage isn't the task's fault, and counting it would make a crashed run end differently from a clean one. Wasted re-executions do count, because that time was really spent.
 - **Q: Can your budgets be exceeded?** A: By at most one model call per task, because a call's cost is only known when it returns, and the run cap by at most one call per running task. The results record the real spend, so an overshoot is visible rather than rounded away.
 - **Q: How do you tell an agent that's exploring from one that's stuck?** A: Two cheap signals: the same tool call with the same arguments three times in a row, and fifteen turns without the workspace diff changing. Both are deterministic and computed by the orchestrator, not judged by a model; the thresholds get re-tuned on SWE-bench data, since toy tasks are short.
+- **Q: Long conversations are expensive. Why don't you trim old messages?** A: I measured it. Over 90% of input came from the provider's cache at 1/50 of the price, and trimming changes the start of the request, so the rest is billed at full price again. Applied to my own traces it raised the input cost, so I fixed the budget instead.
+- **Q: Why budget by cost and not tokens?** A: A cached token and an output token differ in price by a factor of 200 with this model. A token limit stopped tasks that had cost a few cents, while cost is what I actually want to bound.
+- **Q: What if the price table is wrong?** A: Then the cost budget is wrong too, so a high token limit stays as a backstop, a model with no price is an error, and the provider's prepaid balance is the last stop.

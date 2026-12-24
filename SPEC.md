@@ -376,7 +376,7 @@ Every number comes from a script in `bench/` writing `bench/results/<name>-<date
 | M9 | Observability polish | Prometheus metrics complete; optional OTel export; Grafana dashboard JSON |
 | M10 | Cloud bench automation | CDK BenchStack, `bench/cloud.py`, E3/E4/E6 on the bench host, results committed |
 | M11 | Firecracker (stretch)  | Backend on a KVM host; E3 rows for Firecracker |
-| M12 | Issue to pull request | §6.11, in this order: **(0)** agent fixes from M8's findings: shorter conversations, a cheaper planner, a budget based on cost, the patch format the model tries first; **(a)** GitHub issue → local patch and report; **(b)** draft pull request; **(c)** start from an issue label; **(d)** Jira source, built and tested against a fake server, off by default. Tests use the fake model and a fake GitHub; one real issue on a repo we own is the demo |
+| M12 | Issue to pull request | §6.11, in this order: **(0)** agent fixes from M8's findings: a cheaper planner, a budget based on cost, the patch format the model tries first (conversations are not shortened: ADR 0007, M12a amendment); **(a)** GitHub issue → local patch and report; **(b)** draft pull request; **(c)** start from an issue label; **(d)** Jira source, built and tested against a fake server, off by default. Tests use the fake model and a fake GitHub; one real issue on a repo we own is the demo |
 
 ---
 
