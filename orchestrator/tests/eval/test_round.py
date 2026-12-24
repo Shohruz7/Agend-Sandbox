@@ -278,9 +278,9 @@ def test_matrix_refuses_what_it_does_not_know(configs: str, tasks: str) -> None:
 
 
 def test_matrix_refuses_a_round_that_could_cost_too_much() -> None:
-    assert len(matrix("full", f"{A},{B}", cap=0.4, max_total=0.8)["jobs"]) == 2
-    with pytest.raises(RoundError, match=r"\$0.80, over the limit of \$0.70"):
-        matrix("full", f"{A},{B}", cap=0.4, max_total=0.7)
+    assert len(matrix("full", f"{A},{B}", cap=0.2, max_total=0.4)["jobs"]) == 2
+    with pytest.raises(RoundError, match=r"\$0.40, over the limit of \$0.30"):
+        matrix("full", f"{A},{B}", cap=0.2, max_total=0.3)
     for cap in (0, -1, CAP_USD + 1, float("nan")):
         with pytest.raises(RoundError, match="cap per job"):
             matrix("full", A, cap=cap)

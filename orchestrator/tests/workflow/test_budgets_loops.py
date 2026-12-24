@@ -21,8 +21,8 @@ def test_defaults_match_adr_0007() -> None:
     assert (d.turns, d.tool_calls, d.tokens, d.cost_usd, d.time_s, d.run_cost_usd) == (
         40,
         200,
-        1_500_000,
-        1.00,
+        10_000_000,
+        0.25,
         3600.0,
         None,
     )

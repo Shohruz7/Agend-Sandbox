@@ -103,6 +103,55 @@ def test_apply_patch_good_and_bad(sandboxd: Spawned, toy_image: str) -> None:
     in_sandbox(sandboxd, toy_image, body)
 
 
+def test_apply_patch_takes_the_begin_patch_format(sandboxd: Spawned, toy_image: str) -> None:
+    fix = (
+        "*** Update File: pager/__init__.py\n@@\n-    return total // per_page\n"
+        "+    return (total + per_page - 1) // per_page\n"
+    )
+
+    async def body(tb: ToolBox, c: AsyncSandboxdClient, sid: str) -> None:
+        async def patch(text: str) -> ToolResult:
+            return await tb.call(
+                call("apply_patch", patch=f"*** Begin Patch\n{text}*** End Patch\n")
+            )
+
+        async def status() -> str:
+            return (await c.exec(sid, ["git", "status", "--porcelain"])).stdout
+
+        # The second file is bad each time: the first one stays as it was.
+        await c.exec(sid, ["ln", "-s", "/var", "out"])
+        before = await status()
+        for bad, says in (
+            ("*** Update File: missing.py\n@@\n-a\n+b\n", "does not exist"),
+            ("*** Add File: ../x\n+a\n", "outside the workspace"),
+            ("*** Add File: out/x\n+a\n", "did not apply"),
+            ("*** Add File: .git/hooks/x\n+a\n", "did not apply"),
+            ("*** Add File: tests\n+a\n", "tests is a directory"),
+            ("*** Add File: tests/test_pager.py/x\n+a\n", "is not a directory"),
+            ("*** Add File: p\n+a\n*** Add File: p/x\n+a\n", "both a file and a directory"),
+        ):
+            r = await patch(fix + bad)
+            assert r.is_error and says in r.content, r.content
+            assert await status() == before
+        # A move onto a directory once deleted the file. The same clash in a unified diff:
+        await c.write_file(sid, "one.txt", b"1\n")
+        r = await patch("*** Update File: one.txt\n*** Move to: pager\n")
+        assert r.is_error and (await c.read_file(sid, "one.txt")) == b"1\n"
+        both = "--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-1\n+2\n"
+        both += "--- /dev/null\n+++ b/pager\n@@ -0,0 +1 @@\n+a\n"
+        r = await tb.call(call("apply_patch", patch=both))
+        assert r.is_error and (await c.read_file(sid, "one.txt")) == b"1\n"
+        r = await patch("*** Delete File: one.txt\n*** Add File: one.txt/x\n+a\n")
+        assert not r.is_error, r.content
+        r = await patch(fix + "*** Add File: notes/a b.txt\n+hi\n")
+        assert not r.is_error and "pager/__init__.py" in r.content, r.content
+        assert (await c.read_file(sid, "notes/a b.txt")) == b"hi\n"
+        diff = (await c.exec(sid, ["git", "diff"])).stdout
+        assert "+    return (total + per_page - 1) // per_page" in diff
+
+    in_sandbox(sandboxd, toy_image, body)
+
+
 def test_run_success_failure_timeout_and_truncation(sandboxd: Spawned, toy_image: str) -> None:
     async def body(tb: ToolBox, c: AsyncSandboxdClient, sid: str) -> None:
         r = await tb.call(call("run", command="python -m pytest -q tests"))

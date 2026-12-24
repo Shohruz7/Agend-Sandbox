@@ -16,7 +16,14 @@ import copy
 from dataclasses import replace
 from typing import Any
 
-from agentsandbox.agents.coder import AFTER_SUBMIT, CANCELLED, attempts_json, nudge, spent_tokens
+from agentsandbox.agents.coder import (
+    AFTER_SUBMIT,
+    CANCELLED,
+    attempts_json,
+    nudge,
+    spent_tokens,
+    wrap_up,
+)
 from agentsandbox.agents.prompt import Prompt
 from agentsandbox.agents.roles import Role
 from agentsandbox.agents.wrap import tool_result
@@ -162,6 +169,9 @@ class Session:
                 self.nudged = True
             elif message.tool_calls:
                 self.nudged = False
+            left = self.budgets.turns - self.turns
+            if left == self.role.wrap_up_at:  # from the turn count alone, so a resume agrees
+                self.messages.append(UserMessage(wrap_up(self.role.submit, left)))
             for call in message.tool_calls[: out["executed"]]:
                 self.detector.observe_call(call)
         self.tool_calls += out.get("executed", 0)

@@ -28,6 +28,13 @@ def nudge(submit: str) -> str:
     return f"You replied without calling a tool. Continue with the tools, or call {submit}."
 
 
+def wrap_up(submit: str, turns_left: int) -> str:
+    return (
+        f"You have {turns_left} turns left. Call {submit} now with what you know, and say what "
+        "you are unsure about."
+    )
+
+
 AFTER_SUBMIT = "not run: submit was already called in this turn"
 CANCELLED = "cancelled: the task's time budget ran out"
 

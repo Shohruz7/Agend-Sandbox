@@ -133,6 +133,15 @@ def test_token_budget_stops_before_acting_on_the_reply(tmp_path: Path) -> None:
     assert h.world.tool_calls == 1  # list_dir only; the submit was never run
 
 
+def test_many_cheap_tokens_do_not_end_a_task(tmp_path: Path) -> None:
+    """Cached input is almost free: past M8's 1,500,000 tokens the task goes on (ADR 0007)."""
+    cached = Usage(900_000, 0, 0)
+    script = [step(("list_dir", {"depth": d}), usage=cached) for d in (1, 2)]
+    h = harness(tmp_path, [*script, step(("submit", {}), usage=cached)])
+    r = go(h).result
+    assert (r.ended_by, r.input_tokens) == ("submit", 2_700_000)
+
+
 def test_cost_budget(tmp_path: Path) -> None:
     raw = PriceTable.load().as_dict()
     raw["models"]["fake"]["flat"] = {"input_cache_hit": 1.0, "input_cache_miss": 1.0, "output": 1.0}
