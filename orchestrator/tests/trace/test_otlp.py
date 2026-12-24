@@ -125,3 +125,18 @@ def test_failures_exit_1(
     assert "trace version 2" in capsys.readouterr().err
     assert main([str(tmp_path / "missing.jsonl"), "--endpoint", collector]) == 1
     assert len(Collector.got) == 1  # only the one the collector refused
+
+
+def test_a_run_directory_is_one_tree_per_task(tmp_path: Path, collector: str) -> None:
+    write_trace(tmp_path / "t1.jsonl")
+    write_trace(tmp_path / "t1.grade.jsonl")
+    # Sorted before the good files: neither may stop them.
+    (tmp_path / "a-predictions.jsonl").write_text('{"instance_id": "x"}\n')
+    files = [str(p) for p in sorted(tmp_path.glob("*.jsonl"))]
+    assert main([*files, "--endpoint", collector]) == 0
+    (tmp_path / "a-old.jsonl").write_text('{"v": 2}\n')
+    assert main([str(tmp_path / "a-old.jsonl"), *files, "--endpoint", collector]) == 1
+    assert len(Collector.got) == 2
+    spans = Collector.got[0][1]["resourceSpans"][0]["scopeSpans"][0]["spans"]
+    assert len({s["spanId"] for s in spans}) == len(spans)
+    assert [s["name"] for s in spans if "parentSpanId" not in s] == ["task t1"]

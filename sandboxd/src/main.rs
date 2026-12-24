@@ -66,15 +66,15 @@ async fn run(cfg: Config) -> Result<(), String> {
     if let Err(e) = state.ensure_reconciled().await {
         tracing::warn!(error = %e, "reconciliation deferred until Docker is reachable");
     }
-    let app = sandboxd::api::router(state.clone());
-    let reaper = lease::spawn_reaper(state.clone());
-    let refiller = sandboxd::pool::spawn_refiller(state.clone());
-
-    // Bound before serving: an address in use fails the start, not the first scrape.
+    // Before the refiller creates anything: an address in use must fail the start without
+    // leaving a container behind.
     let metrics = match cfg.metrics_listen {
         Some(addr) => Some(spawn_metrics(addr, state.clone()).await?),
         None => None,
     };
+    let app = sandboxd::api::router(state.clone());
+    let reaper = lease::spawn_reaper(state.clone());
+    let refiller = sandboxd::pool::spawn_refiller(state.clone());
 
     let served = serve(&cfg, app).await;
     if let Some(task) = metrics {

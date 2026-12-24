@@ -5,6 +5,7 @@
 //! command or path.
 
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::Duration;
 
 use prometheus_client::encoding::text::{encode_eof, encode_registry};
 use prometheus_client::metrics::counter::Counter;
@@ -71,10 +72,11 @@ impl Default for Metrics {
 }
 
 impl Metrics {
-    pub fn sandbox_started(&self, info: &SandboxInfo) {
+    /// `took` includes a snapshot restore, which `start_ms` doesn't.
+    pub fn sandbox_started(&self, info: &SandboxInfo, took: Duration) {
         self.start
             .get_or_create(&vec![("source", info.source), ("runtime", info.runtime)])
-            .observe(info.start_ms as f64 / 1000.0);
+            .observe(took.as_secs_f64());
     }
 
     pub fn exec_finished(&self, runtime: &'static str, result: &ExecResult) {

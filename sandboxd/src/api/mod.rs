@@ -200,6 +200,7 @@ async fn create(
         shared.ensure_reconciled().await?;
         let st = shared.clone();
         let make = move || async move {
+            let t0 = Instant::now();
             let ttl = Duration::from_secs(spec.ttl_s);
             let info = make_sandbox(&st, spec).await?;
             if let Some(sid) = &from_snapshot {
@@ -227,7 +228,7 @@ async fn create(
                 }
             }
             // Inside `make`, so an idempotent replay isn't counted twice.
-            st.metrics.sandbox_started(&info);
+            st.metrics.sandbox_started(&info, t0.elapsed());
             Ok(info)
         };
         match key {

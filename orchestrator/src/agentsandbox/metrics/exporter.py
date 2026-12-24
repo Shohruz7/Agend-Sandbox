@@ -42,7 +42,7 @@ class Exporter:
     def render(self) -> str:
         unreadable = 0
         current: dict[Path, StoreTotals] = {}
-        for path in sorted(self.runs.rglob("store.db")):
+        for path in sorted(self.runs.glob("*/store.db")):
             try:
                 current[path] = read_totals(path)
             except (sqlite3.Error, StoreError, OSError, ValueError, KeyError) as e:

@@ -34,6 +34,7 @@ cd orchestrator && uv run python -m agentsandbox.trace.otlp ../.runs/<run id>/*.
 
 ## Reading the numbers
 - `asbx_runtime_info{isolated="false"}` means runc: the sandboxes are not isolated.
+- Pool metrics carry the configured image name as a label. A SWE-bench image name holds its task id, so a pool on one shows it.
 - The exporter sums every store under `--runs`. Deleting a run directory lowers the totals, which Prometheus reads as a counter reset.
 - `stage="unattributed"` is spend no step asked for: a failed call with nothing cached, or a call by a worker that had lost its task.
 - `/metrics` is also served on sandboxd's API socket, with the API's own auth.

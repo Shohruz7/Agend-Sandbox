@@ -22,7 +22,7 @@ def test_totals_match_the_store_after_killed_workers(tmp_path: Path) -> None:
     usage = Usage(0, 100, 10)
     script = [replace(step, usage=usage) for step in (write("app.py", "fixed\n"), call("submit"))]
     injector = Injector({1}, only="after_record_call")
-    h = Harness(tmp_path, model_factory=priced(script), injector=injector)
+    h = Harness(tmp_path / "run-1", model_factory=priced(script), injector=injector)
     asyncio.run(h.run())
     assert h.crashes, "no worker was killed"
 

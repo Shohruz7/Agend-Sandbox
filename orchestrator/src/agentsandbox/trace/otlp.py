@@ -46,15 +46,16 @@ class _Span:
 
 
 def read_lines(path: Path) -> list[dict[str, Any]]:
-    """The trace's valid lines. A line cut off by a crash is skipped with a warning; a
-    trace of another schema version is refused."""
+    """The file's valid trace lines, none if it isn't a trace (a run directory also holds
+    predictions.jsonl). A line cut off by a crash is skipped with a warning; a trace of
+    another schema version is refused."""
     lines = []
     for n, text in enumerate(path.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
         try:
             line = json.loads(text)
         except ValueError:
             line = None
-        if not isinstance(line, dict):
+        if not isinstance(line, dict) or "v" not in line:
             log.warning("%s:%d: not a trace line, skipped", path, n)
             continue
         if line.get("v") != SCHEMA_VERSION:
@@ -65,8 +66,6 @@ def read_lines(path: Path) -> list[dict[str, Any]]:
             log.warning("%s:%d: %s, skipped", path, n, "; ".join(problems))
             continue
         lines.append(line)
-    if not lines:
-        raise TraceExportError(f"{path}: no trace lines")
     return lines
 
 
@@ -190,18 +189,30 @@ def to_otlp(lines: Sequence[Mapping[str, Any]]) -> dict[str, Any]:
 
 def main(argv: Sequence[str] | None = None) -> int:
     p = argparse.ArgumentParser(prog="agentsandbox.trace.otlp", description=__doc__)
-    p.add_argument("trace", type=Path, nargs="+", help="JSONL trace files, one per task")
+    p.add_argument(
+        "trace", type=Path, nargs="+", help="JSONL trace files; pass a task's files together"
+    )
     p.add_argument("--endpoint", required=True, help="OTLP/HTTP collector, e.g. http://host:4318")
     args = p.parse_args(argv)
     url = args.endpoint.rstrip("/") + "/v1/traces"
-    try:
-        for path in args.trace:
-            httpx.post(url, json=to_otlp(read_lines(path)), timeout=10).raise_for_status()
-            print(f"sent {path}")
-    except (OSError, TraceExportError, httpx.HTTPError) as e:
-        print(f"error: {e}", file=sys.stderr)
-        return 1
-    return 0
+    failed = False
+    # A task's agent and grade traces share its ids, so they must be one tree.
+    tasks: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for path in args.trace:
+        try:
+            for line in read_lines(path):
+                tasks.setdefault((line["run_id"], line["task_id"]), []).append(line)
+        except (OSError, TraceExportError) as e:
+            print(f"error: {e}", file=sys.stderr)
+            failed = True
+    for (run_id, task_id), lines in tasks.items():
+        try:
+            httpx.post(url, json=to_otlp(lines), timeout=10).raise_for_status()
+            print(f"sent {run_id}/{task_id}")
+        except httpx.HTTPError as e:
+            print(f"error: {run_id}/{task_id}: {e}", file=sys.stderr)
+            failed = True
+    return 1 if failed or not tasks else 0
 
 
 if __name__ == "__main__":
