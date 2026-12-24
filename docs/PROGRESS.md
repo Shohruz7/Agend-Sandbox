@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** none. [M8](tasks/M8.md) is closed with two of four configs run.
+**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is next. [M8](tasks/M8.md) is closed with two of four configs run.
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 
@@ -25,7 +25,7 @@ No milestone or ADR changes.
 | M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 
 ## Next
-1. M12, issue to pull request (SPEC §6.11): `/task M12`, then ADR 0015 and an ADR 0007 amendment for the agent fixes
+1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes (ADR 0007 amendment first), M12b issue to draft pull request (ADR 0015 first), M12c label start and Jira source
 2. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
@@ -68,6 +68,7 @@ No milestone or ADR changes.
 | 2026-12-23 | The bench host is an ephemeral EC2 stack driven from the laptop over SSM with a short-lived session; it ends itself after 12 h | [0014](adr/0014-bench-host.md) |
 | 2026-12-23 | E6 is measured with the fake model only; sandboxd capacity also counts disk and host threads | M10 [decisions](progress/M10-cloud-bench/decisions.md), [0002](adr/0002-sandboxd-api.md) M10a amendment |
 | 2026-12-24 | M8 runs only the main comparison, one round (cost); stall and turn limits raised after the pilot, then frozen at `142771c` | [0007](adr/0007-retry-feedback-submission-budgets.md) amendment, M8 [decisions](progress/M8-experiments/decisions.md) |
+| 2026-12-24 | M12: a pull request needs an approved patch and a new test that fails before it and passes after; `full` by default; label starts by polling; the pull request shows only the run id | [M12 task](tasks/M12.md) |
 
 ## Open questions for the human
 - M8: turn admin bypass off for the `paid-eval` environment (ADR 0012 asks for it).
