@@ -75,7 +75,7 @@ impl Store {
 
     /// Create the directory (0700) on first use, drop temp files a crash left, and count
     /// what's stored.
-    async fn open(&self) -> Result<()> {
+    pub(crate) async fn open(&self) -> Result<()> {
         self.opened
             .get_or_try_init(|| async {
                 let dir = self.dir.clone();

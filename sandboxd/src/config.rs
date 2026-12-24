@@ -92,6 +92,11 @@ pub struct Config {
     #[arg(long, env = "ASBX_LISTEN", default_value = "unix:///tmp/asbx/sandboxd.sock", value_parser = Listen::parse)]
     pub listen: Listen,
 
+    /// Also serve `/metrics`, and nothing else, on this loopback address with no token
+    /// (ADR 0013). Off by default.
+    #[arg(long, env = "ASBX_METRICS_LISTEN")]
+    pub metrics_listen: Option<std::net::SocketAddr>,
+
     /// Bearer token required in TCP mode.
     #[arg(long, env = "ASBX_TOKEN", hide_env_values = true)]
     pub token: Option<String>,
@@ -225,6 +230,7 @@ impl Default for Config {
         let mut cfg = Config::parse_from(["sandboxd"]);
         cfg.listen = Listen::Unix(PathBuf::from("/tmp/asbx/sandboxd.sock"));
         cfg.token = None;
+        cfg.metrics_listen = None;
         cfg.runtime = Runtime::Runsc;
         cfg.workspace = Workspace::Volume;
         cfg.docker_host = None;
@@ -254,6 +260,11 @@ impl Config {
     pub fn validate(&self) -> Result<(), String> {
         if matches!(self.listen, Listen::Tcp(_)) && self.token.as_deref().unwrap_or("").len() < 16 {
             return Err("TCP mode needs ASBX_TOKEN of at least 16 characters".into());
+        }
+        if let Some(addr) = self.metrics_listen {
+            if !addr.ip().is_loopback() {
+                return Err(format!("metrics_listen {addr} is not a loopback address"));
+            }
         }
         if self.sandbox_uid == 0 || self.sandbox_gid == 0 {
             return Err("sandboxes never run as root (uid/gid 0)".into());
@@ -430,5 +441,20 @@ mod tests {
     fn only_runsc_counts_as_isolated() {
         assert!(!Runtime::Runc.isolated());
         assert!(Runtime::Runsc.isolated());
+    }
+
+    #[test]
+    fn the_metrics_listener_is_loopback_only() {
+        let with = |addr: &str| Config {
+            metrics_listen: Some(addr.parse().expect("addr")),
+            ..Config::default()
+        };
+        for ok in ["127.0.0.1:9464", "[::1]:9464"] {
+            assert!(with(ok).validate().is_ok(), "{ok}");
+        }
+        for bad in ["0.0.0.0:9464", "[::]:9464", "192.168.1.5:9464"] {
+            let e = with(bad).validate().expect_err(bad);
+            assert!(e.contains("loopback"), "{e}");
+        }
     }
 }

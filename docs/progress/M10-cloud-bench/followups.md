@@ -9,3 +9,4 @@
 - **Density is idle density:** sandboxes that do nothing, probed one exec at a time. Density under load is not measured.
 - **The 12 h shutdown timer doesn't survive a reboot** of the host. Nothing reboots it, but check after a run.
 - **SSM keeps only the first 24,000 characters** of a command's output, so the end of a long failure can be lost.
+- **The new capacity figures aren't in M9's metrics:** `/health` and `/v1/pool` report disk and threads; `/metrics` doesn't yet.

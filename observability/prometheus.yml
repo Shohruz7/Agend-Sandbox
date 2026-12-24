@@ -1,0 +1,9 @@
+global:
+  scrape_interval: 5s
+scrape_configs:
+  - job_name: sandboxd
+    static_configs:
+      - targets: ["host.docker.internal:9464"]
+  - job_name: orchestrator
+    static_configs:
+      - targets: ["host.docker.internal:9465"]

@@ -41,6 +41,7 @@ pub fn router(state: Arc<AppState>) -> Router {
         .route("/v1/sandboxes/{id}/exec", post(exec))
         .route("/v1/sandboxes/{id}/lease", post(lease))
         .route("/v1/pool", get(pool_stats))
+        .route("/metrics", get(metrics))
         .route("/v1/sandboxes/{id}/snapshot", post(snapshot))
         .route("/v1/snapshots/{id}", axum::routing::delete(delete_snapshot))
         .route("/v1/sandboxes/{id}/files", get(read_file).put(write_file))
@@ -51,6 +52,21 @@ pub fn router(state: Arc<AppState>) -> Router {
         Some(token) => router.layer(middleware::from_fn_with_state(Arc::new(token), auth)),
         None => router,
     }
+}
+
+/// The router of the metrics listener (ADR 0013): `/metrics` and nothing else.
+pub fn metrics_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        .route("/metrics", get(metrics))
+        .fallback(|| async { Error::NotFound("no such endpoint".into()) })
+        .with_state(state)
+}
+
+async fn metrics(State(st): State<Arc<AppState>>) -> Result<Response> {
+    let body = crate::metrics::render(&st)
+        .await
+        .map_err(|e| Error::Backend(format!("metrics: {e}")))?;
+    Ok(([(header::CONTENT_TYPE, crate::metrics::CONTENT_TYPE)], body).into_response())
 }
 
 async fn auth(State(token): State<Arc<String>>, req: Request, next: Next) -> Response {
@@ -184,6 +200,7 @@ async fn create(
         shared.ensure_reconciled().await?;
         let st = shared.clone();
         let make = move || async move {
+            let t0 = Instant::now();
             let ttl = Duration::from_secs(spec.ttl_s);
             let info = make_sandbox(&st, spec).await?;
             if let Some(sid) = &from_snapshot {
@@ -210,6 +227,8 @@ async fn create(
                     return Err(e);
                 }
             }
+            // Inside `make`, so an idempotent replay isn't counted twice.
+            st.metrics.sandbox_started(&info, t0.elapsed());
             Ok(info)
         };
         match key {
@@ -300,6 +319,12 @@ async fn exec(
         };
         if gone {
             shared.registry.mark_gone(&id);
+        }
+        // Counted here so it counts even if the client has gone.
+        if let Ok(res) = &r {
+            shared
+                .metrics
+                .exec_finished(shared.backend.runtime().as_str(), res);
         }
         r
     })
@@ -559,7 +584,11 @@ mod tests {
                     stderr: String::new(),
                     truncated: false,
                     duration_ms: 0,
-                    killed: (spec.cmd == ["oom"]).then_some(crate::backend::Killed::Oom),
+                    killed: match spec.cmd.first().map(String::as_str) {
+                        Some("oom") => Some(crate::backend::Killed::Oom),
+                        Some("hang") => Some(crate::backend::Killed::Timeout),
+                        _ => None,
+                    },
                     sandbox_gone: spec.cmd == ["oom"],
                 })
             })
@@ -2028,5 +2057,128 @@ mod tests {
         assert!(constant_time_eq(b"abc", b"abc"));
         assert!(!constant_time_eq(b"abc", b"abd"));
         assert!(!constant_time_eq(b"abc", b"abcd"));
+    }
+
+    async fn scrape(app: &Router) -> String {
+        let req = axum::http::Request::get("/metrics")
+            .body(Body::empty())
+            .expect("request");
+        let (s, b) = call(app, req).await;
+        assert_eq!(s, StatusCode::OK);
+        String::from_utf8(b.to_vec()).expect("utf8")
+    }
+
+    #[track_caller]
+    fn has(text: &str, line: &str) {
+        assert!(text.lines().any(|l| l == line), "no {line:?} in:\n{text}");
+    }
+
+    #[tokio::test]
+    async fn metrics_count_starts_claims_kills_and_snapshots() {
+        let cfg = pooled_cfg(&["image=warm,target=1"]);
+        let (app, _, st) = app_state(cfg, FakeBackend::default());
+        has(
+            &scrape(&app).await,
+            "asbx_exec_killed_total{reason=\"oom\"} 0",
+        );
+
+        let cold = create_id(&app, json!({"image": "img"})).await;
+        create_id(&app, json!({"image": "warm"})).await; // empty pool: a miss
+        refill(&st).await;
+        create_id(&app, json!({"image": "warm"})).await; // a hit
+        let (s, snap) = snapshot_of(&app, &cold).await;
+        assert_eq!(s, StatusCode::CREATED, "{snap}");
+        for cmd in ["true", "hang", "oom"] {
+            let uri = format!("/v1/sandboxes/{cold}/exec");
+            let (s, _) = call(&app, post_json(&uri, json!({"cmd": [cmd]}))).await;
+            assert_eq!(s, StatusCode::OK);
+        }
+
+        let text = scrape(&app).await;
+        for line in [
+            "asbx_runtime_info{runtime=\"runc\",isolated=\"false\"} 1",
+            "asbx_sandbox_start_seconds_count{source=\"cold\",runtime=\"runc\"} 2",
+            "asbx_sandbox_start_seconds_count{source=\"pool\",runtime=\"runc\"} 1",
+            "asbx_exec_seconds_count{runtime=\"runc\"} 3",
+            "asbx_exec_killed_total{reason=\"oom\"} 1",
+            "asbx_exec_killed_total{reason=\"timeout\"} 1",
+            "asbx_pool_claims_total{result=\"hit\"} 1",
+            "asbx_pool_claims_total{result=\"miss\"} 1",
+            "asbx_active_sandboxes 2", // the OOM took the first one
+            "asbx_reaped_total{reason=\"lease\"} 0",
+        ] {
+            has(&text, line);
+        }
+        assert!(text.ends_with("# EOF\n"), "{text}");
+        assert!(!text.contains(&cold), "a sandbox id in a label:\n{text}");
+        // The list the dashboard test reads is exactly what is exported.
+        let mut names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("# TYPE "))
+            .collect();
+        names.sort_unstable();
+        let listed = include_str!("../../../observability/sandboxd-metrics.txt");
+        assert_eq!(names, listed.lines().collect::<Vec<_>>());
+        let bytes = st.snapshots.used_bytes();
+        assert!(bytes > 0);
+        has(&text, &format!("asbx_snapshot_bytes {bytes}"));
+    }
+
+    #[tokio::test]
+    async fn an_idempotent_replay_is_one_start() {
+        let (app, _) = app();
+        for _ in 0..2 {
+            let mut req = post_json("/v1/sandboxes", json!({"image": "img"}));
+            req.headers_mut()
+                .insert("Idempotency-Key", "once".parse().expect("header"));
+            assert_eq!(call(&app, req).await.0, StatusCode::CREATED);
+        }
+        has(
+            &scrape(&app).await,
+            "asbx_sandbox_start_seconds_count{source=\"cold\",runtime=\"runc\"} 1",
+        );
+    }
+
+    #[tokio::test]
+    async fn metrics_count_lease_and_orphan_reaps() {
+        let fake = FakeBackend {
+            orphans: 2,
+            ..FakeBackend::default()
+        };
+        let (app, _, st) = app_state(Config::default(), fake);
+        create_id(&app, json!({"image": "img", "ttl_s": 1})).await;
+        tokio::time::sleep(Duration::from_millis(1100)).await;
+        assert_eq!(crate::lease::reap_once(&st).await, 1);
+        let text = scrape(&app).await;
+        has(&text, "asbx_reaped_total{reason=\"lease\"} 1");
+        has(&text, "asbx_reaped_total{reason=\"orphan\"} 2");
+    }
+
+    #[tokio::test]
+    async fn tcp_mode_needs_the_token_for_metrics_and_the_metrics_router_serves_nothing_else() {
+        let cfg = Config {
+            listen: crate::config::Listen::Tcp("127.0.0.1:0".parse().expect("addr")),
+            token: Some("0123456789abcdef".into()),
+            ..Config::default()
+        };
+        let (app, _, st) = app_state(cfg, FakeBackend::default());
+        let get = |uri: &str| {
+            axum::http::Request::get(uri)
+                .body(Body::empty())
+                .expect("request")
+        };
+        assert_eq!(
+            call(&app, get("/metrics")).await.0,
+            StatusCode::UNAUTHORIZED
+        );
+        let only = metrics_router(st);
+        assert_eq!(call(&only, get("/metrics")).await.0, StatusCode::OK);
+        for uri in ["/health", "/v1/pool", "/v1/sandboxes"] {
+            assert_eq!(
+                call(&only, get(uri)).await.0,
+                StatusCode::NOT_FOUND,
+                "{uri}"
+            );
+        }
     }
 }
