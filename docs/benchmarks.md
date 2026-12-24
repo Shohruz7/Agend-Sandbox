@@ -5,10 +5,61 @@ Methodology and results. Every number here is copied from a file in `bench/resul
 For every experiment record: git commit, model name and version, prompt versions, config file, number of tasks and repetitions, sandbox runtime (runc / gVisor), host type and CPU model, and the SWE-bench harness version.
 
 ## E1: Ablation
-_(table: config × resolve rate (mean, range, 95% CI), McNemar p-value vs. baseline)_
+**Only the main comparison was run:** `coder-retry` against `full`, one round each. `coder` and `coder-tester` were not run, and nothing was repeated, so there is no mean or range (SPEC §12.1 asks for both).
+
+| Config | Resolved (n = 50) | 95% CI | Results file |
+|---|---|---|---|
+| `coder-retry` (baseline) | 28/50 | 42% to 70% | `bench/results/m8-round/swebench-coder-retry-deepseek-flash-20261224-142771c.json` |
+| `full` (planner, coder, tester, reviewer) | 27/50 | 40% to 68% | `bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json` |
+
+**Not significant.** `coder-retry` alone solved 7 tasks and `full` alone solved 6 (exact McNemar, p = 1.0000; `bench/results/m8-round/comparison.md`). This round shows no gain in resolve rate from the extra roles.
+
+Setup, the same for both:
+- **Code:** commit `142771c` (the freeze), GitHub Actions run 51531195397, 2026-12-24, one job per (config, task) (ADR 0012).
+- **Model:** `deepseek-flash`, thinking on; the price table notes it was served by DeepSeek-V4.1-Flash-1017 on 2026-12-09, when it was checked.
+- **Prompts:** planner-v1, coder-v1, tester-v1, reviewer-v2. **Configs:** `orchestrator/config/coder-retry.toml`, `full.toml`.
+- **Limits per task:** 1,500,000 tokens, $1.00, 3,600 s; the job's spending cap was $0.25.
+- **Runtime:** gVisor (`runsc`) on GitHub-hosted x86_64 Linux runners; the CPU model is not recorded.
+- **Tasks and grading:** the 50-task SWE-bench Verified subset (ADR 0009; `psf__requests-1724` replaced, its hidden test needs the network), graded by `swebench==5.0.2` on machines without the model key.
+
+**Caveat:** SWE-bench Verified has known contamination and flawed tests (ADR 0009). Compare the configs on these tasks; don't read either rate as an absolute score.
+
+**The token limit shapes this result.** 23 of `full`'s 23 unsolved tasks ended `budget_exceeded:tokens`, against 12 of `coder-retry`'s 22. The planner alone used 21,393,611 of `full`'s 57,722,967 tokens. The result says nothing about `full` with a larger budget.
 
 ## E2: Cost and verification quality
-_(cost per resolved task per config; reviewer precision/recall vs. official grader; failure taxonomy)_
+Same two files. Times come from shared CI runners: rough only, and not sandbox performance.
+
+| Config | Cost | Per task | Per resolved | Tokens per resolved | Time per resolved |
+|---|---|---|---|---|---|
+| `coder-retry` | $1.7196 | $0.0344 | $0.0614 | 1,284,639 | 912 s |
+| `full` | $3.4133 | $0.0683 | $0.1264 | 2,137,888 | 1,016 s |
+
+| `full`, per role | Tokens | Cost |
+|---|---|---|
+| planner | 21,393,611 | $1.3491 |
+| coder | 26,164,846 | $1.2615 |
+| tester | 7,380,436 | $0.5298 |
+| reviewer | 2,784,074 | $0.2729 |
+
+Signals against the official grader, on the patch `full` submitted (only that one is graded):
+
+| Signal | Precision | Recall |
+|---|---|---|
+| Reviewer approved it | 22/22 | 22/27 |
+| It had a passing discriminating test | 27/27 | 27/27 |
+
+| Failure class | `coder-retry` | `full` |
+|---|---|---|
+| resolved | 28 | 27 |
+| `budget_exceeded:tokens` (nothing submitted) | 12 | 23 |
+| `approved_but_wrong` | 5 | 0 |
+| `no_patch` | 5 | 0 |
+
+- **`full` submitted 27 patches and all resolved**, against 28 of 33 for `coder-retry`. It submitted nothing for the other 23. These are small counts from one round, not evidence that an approval is always right.
+- **Retries:** 11 `coder-retry` tasks and 3 `full` tasks were retried; 3 of `coder-retry`'s 28 solved tasks were solved by a second or third attempt.
+- **Lost spend:** $0 in both.
+
+**Pilot, before the freeze** (`full`, 5 tasks, commit `21c9411`, $0.2448): 2/5, with 2 tasks `stalled`. The stall and turn limits were raised afterwards (ADR 0007 amendment). Not part of the comparison; files in `bench/results/m8-pilot/`.
 
 ## E3: Sandbox performance
 _(start latency cold runc / cold gVisor / warm pool; exec overhead; density; snapshot latency)_

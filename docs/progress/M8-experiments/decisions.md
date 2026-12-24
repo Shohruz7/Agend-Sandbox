@@ -18,3 +18,7 @@ Self-approved under the rules the human wrote on 2026-12-23 (`~/dev/asbx-rules.m
 - **`apply_patch` stays as it is.** Its failures were recovered from, and changing it needs a paid re-recording.
 - **Scope (human, 2026-12-24): only the main comparison,** `coder-retry` against `full`, one round, about $5 and maybe slightly over. `coder` and `coder-tester` are not run, so the criterion that every config has a complete run stays unmet.
 - **Freeze:** the merge commit of PR #12. Per-job cap $0.25, so 100 jobs could cost $25 at most; the hard bound is the DeepSeek balance.
+
+## Round (2026-12-24, GitHub run 51531195397, freeze `142771c`)
+- Every job succeeded on the first attempt. $5.132917782, no lost spend.
+- The human copied the artifacts into `bench/results/m8-round/` and `m8-pilot/`; the session may not write there.
