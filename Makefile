@@ -1,4 +1,4 @@
-.PHONY: setup build dev fmt lint test test-fast escape escape-report chaos e2e toy-image images eval bench bench-up bench-down \
+.PHONY: setup build dev fmt lint test test-fast escape escape-report chaos e2e toy-image images eval bench bench-up bench-down bench-cloud \
 	vm-up vm-down vm-delete vm-shell
 
 # Runtime for Docker-backed tests: runc (default, not isolated) or runsc (gVisor).
@@ -34,6 +34,7 @@ setup:
 	rustup component add rustfmt clippy
 	cd orchestrator && uv sync
 	cd bench && uv sync
+	cd infra && npm ci
 
 build:
 	cargo build --release
@@ -55,7 +56,7 @@ lint:
 	$(PY) ruff format --check . ../bench
 	$(PY) ruff check . ../bench
 	$(PY) mypy
-	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py ../bench/chaos.py ../bench/sandbox_perf.py ../bench/throughput.py
+	$(PY) mypy --strict ../bench/escape_report.py ../bench/sandbox_start.py ../bench/chaos.py ../bench/sandbox_perf.py ../bench/throughput.py ../bench/cloud.py
 
 # Full suite. Docker-backed tests skip with a message when Docker is unavailable.
 test:
@@ -119,11 +120,16 @@ eval:
 bench:
 	cd bench && uv run python $(NAME).py $(ARGS)
 
+# The EC2 bench host (ADR 0014). COSTS MONEY. Without ARGS=--confirm, bench-up and
+# bench-cloud only print what they would do. bench-cloud: create, run, fetch, destroy.
 bench-up:
-	cd infra && npx cdk deploy BenchStack
+	cd bench && uv run python cloud.py up $(ARGS)
 
 bench-down:
-	cd infra && npx cdk destroy BenchStack
+	cd bench && uv run python cloud.py down $(ARGS)
+
+bench-cloud:
+	cd bench && uv run python cloud.py run $(ARGS)
 
 # gVisor dev VM (macOS). Config: dev/lima/gvisor.yaml; runsc pinned in dev/gvisor/install-runsc.sh.
 vm-up:
