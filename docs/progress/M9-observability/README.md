@@ -1,5 +1,19 @@
-# M9 observability: progress
+# M9 observability: done, waiting for CI
 
-- 2026-12-23: [task file](../../tasks/M9.md) approved. [ADR 0013](../../adr/0013-metrics-and-trace-export.md) accepted.
-- 2026-12-23: plan approved. Next: `sandboxd` metrics, exporter, dashboard, trace export.
-- At wrap: update `docs/PROGRESS.md` (left alone while M8 and M10 run in parallel).
+[Task](../../tasks/M9.md) · [ADR 0013](../../adr/0013-metrics-and-trace-export.md) · [runbook](../../runbooks/observability.md) · [PR text](pr.md)
+
+## Built (2026-12-23)
+- `sandboxd`: `/metrics` on the API socket and on `--metrics-listen` (loopback only).
+- Orchestrator: `python -m agentsandbox.metrics` reads `.runs/*/store.db`.
+- `observability/`: Grafana dashboard and a local Prometheus + Grafana.
+- `python -m agentsandbox.trace.otlp`: a finished trace to an OTLP/HTTP collector.
+
+## Checked
+- On the final code: `make lint`, `make test` (674 Python, 26 bench, all Rust), `make e2e` (8 passed, 2 skipped). Docker Desktop with runc and tmpfs, not gVisor.
+- Demo: toy tasks 01 and 03 with `full` and the fake model; both Prometheus targets up, every panel with data, Grafana reaching Prometheus. Token and cost panels read 0 with the fake model.
+- A real OpenTelemetry collector (0.167.0) accepted the export of that run: 353 spans in 2 trees.
+- Not run: `make escape` (nothing under `backend/` or `limits.rs` changed).
+
+## Changed from the plan
+- Tokens and cost come from `model_calls`, not the steps: a step replaying a cached call records its cost again (noted in ADR 0013).
+- The demo uses a long-running `sandboxd`; `make dev` stops its own when the task ends.
