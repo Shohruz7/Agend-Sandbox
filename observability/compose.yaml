@@ -1,0 +1,17 @@
+# Local Prometheus + Grafana for the metrics of ADR 0013 (docs/runbooks/observability.md).
+# Docker Desktop: host.docker.internal reaches the host's loopback, where both targets listen.
+services:
+  prometheus:
+    image: prom/prometheus:v3.17.0
+    volumes:
+      - ./prometheus.yml:/etc/prometheus/prometheus.yml:ro
+    ports: ["127.0.0.1:9090:9090"]
+  grafana:
+    image: grafana/grafana:13.4.1
+    environment:
+      GF_AUTH_ANONYMOUS_ENABLED: "true"
+      GF_AUTH_ANONYMOUS_ORG_ROLE: Viewer
+    volumes:
+      - ./grafana/provisioning:/etc/grafana/provisioning:ro
+      - ./dashboard.json:/var/lib/grafana/dashboards/asbx.json:ro
+    ports: ["127.0.0.1:3000:3000"]

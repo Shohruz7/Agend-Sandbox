@@ -2105,6 +2105,14 @@ mod tests {
         }
         assert!(text.ends_with("# EOF\n"), "{text}");
         assert!(!text.contains(&cold), "a sandbox id in a label:\n{text}");
+        // The list the dashboard test reads is exactly what is exported.
+        let mut names: Vec<&str> = text
+            .lines()
+            .filter_map(|l| l.strip_prefix("# TYPE "))
+            .collect();
+        names.sort_unstable();
+        let listed = include_str!("../../../observability/sandboxd-metrics.txt");
+        assert_eq!(names, listed.lines().collect::<Vec<_>>());
         let bytes = st.snapshots.used_bytes();
         assert!(bytes > 0);
         has(&text, &format!("asbx_snapshot_bytes {bytes}"));
