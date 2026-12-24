@@ -12,7 +12,7 @@ M12a: agent fixes from M8's findings
 - `workflow/session.py`, `apply_turn`: the wrap-up message has to be the same after a resume.
 
 ## Tested
-`make lint`; Rust, orchestrator, bench and e2e tests under runc. gVisor in CI. Details: [progress](docs/progress/M12-issue-to-pr/README.md).
+`make lint`; Rust, orchestrator, bench and e2e tests under runc; the orchestrator's Docker-backed and e2e tests under gVisor too, all but the toy replay. Details: [progress](docs/progress/M12-issue-to-pr/README.md).
 
 ## Before merging
 The toy cassettes need the paid re-recording. Until then `test_toy_replay` fails in CI.

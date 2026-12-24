@@ -15,10 +15,10 @@
 | Patch formats; a bad patch changes nothing; paths confined | done | `test_begin_patch.py` (real git), `test_tools_docker.py::test_apply_patch_takes_the_begin_patch_format` (real sandbox) |
 | Toy replay passes on a new recording | **not done: needs the paid run below** | no prompt text changed, so no new prompt version |
 
-Checked on 2026-12-24 under runc on Docker Desktop: `make lint`, the Rust, orchestrator and bench tests, and the e2e tests. The replay test skips there. **Not run under gVisor**; CI does that. The first full run had a random failure that predates M12a ([follow-ups](followups.md)).
+Checked on 2026-12-24 under runc on Docker Desktop: `make lint`, the Rust, orchestrator and bench tests, and the e2e tests. Under gVisor in the Lima VM: the Docker-backed orchestrator tests and the e2e tests pass, except the replay test, as expected until the recording below. The Rust and bench tests were not run under gVisor; CI does that. The first full run had a random failure that predates M12a ([follow-ups](followups.md)).
 
 ## The paid recording (human)
-Until it is done, `test_toy_replay` fails in CI: every one of the 10 old recordings holds a failed `apply_patch` that is answered differently now. Commit everything first, so the results file names a clean commit. Needs the Lima VM, not Docker Desktop, and `DEEPSEEK_API_KEY` in the shell.
+Until it is done, `test_toy_replay` fails in CI: 9 of the 10 old recordings no longer replay (checked under gVisor), because a failed `apply_patch` in them is answered differently now. Commit everything first, so the results file names a clean commit. Needs the Lima VM, not Docker Desktop, and `DEEPSEEK_API_KEY` in the shell.
 
 ```
 make vm-up && make toy-image && cargo build -p sandboxd
