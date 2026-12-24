@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M8 experiments](tasks/M8.md). The pilot is done and the limits are retuned; next is the paid round of `coder-retry` against `full` on 50 tasks. Details: [docs/progress/M8-experiments/](progress/M8-experiments/decisions.md).
+**Current task:** none. [M8](tasks/M8.md) is closed with two of four configs run.
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 
@@ -22,11 +22,10 @@ No milestone or ADR changes.
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 | M9 observability | 2026-12-23 | `/metrics` on sandboxd (API plus an opt-in loopback listener), exporter over the run stores, Grafana dashboard with a local Prometheus, OTLP export of finished traces; built alongside M8 and M10 | [docs/progress/M9-observability/](progress/M9-observability/README.md) |
 | M10 cloud bench automation (**built, not run**) | 2026-12-23 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. Nothing deployed, no numbers measured | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
+| M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 
 ## Next
-1. M8 step 5: one round of `coder-retry` and `full` on 50 tasks (the human chose this over all four configs)
-2. M8 step 6: comparison report, README, wrap
-3. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
+1. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -67,8 +66,10 @@ No milestone or ADR changes.
 | 2026-12-23 | Metrics on a loopback-only listener; orchestrator numbers derived from the run stores, not counted in workers; traces exported after the run | [0013](adr/0013-metrics-and-trace-export.md) |
 | 2026-12-23 | The bench host is an ephemeral EC2 stack driven from the laptop over SSM with a short-lived session; it ends itself after 12 h | [0014](adr/0014-bench-host.md) |
 | 2026-12-23 | E6 is measured with the fake model only; sandboxd capacity also counts disk and host threads | M10 [decisions](progress/M10-cloud-bench/decisions.md), [0002](adr/0002-sandboxd-api.md) M10a amendment |
+| 2026-12-24 | M8 runs only the main comparison, one round (cost); stall and turn limits raised after the pilot, then frozen at `142771c` | [0007](adr/0007-retry-feedback-submission-budgets.md) amendment, M8 [decisions](progress/M8-experiments/decisions.md) |
 
 ## Open questions for the human
+- M8: turn admin bypass off for the `paid-eval` environment (ADR 0012 asks for it).
 - M8: describing the diff format in `apply_patch` (or accepting OpenAI's) breaks the toy cassette replay, so it needs a paid re-recording. Left unchanged.
 - M8: `coder` and `coder-tester` are not run, so E1 is incomplete against SPEC §12.1 and M8's four-config criterion is unmet. Run them later?
 - Firecracker (M11) would need a `.metal` instance.
@@ -100,8 +101,8 @@ Placeholders on the resume until measured. Fill from results files only.
 
 | Resume claim (placeholder) | SPEC | Real value | Results file | Date |
 |---|---|---|---|---|
-| resolve rate X% → Y% on 50 tasks | §12.1 | | | |
-| $Z per resolved task | §12.2 | | | |
+| resolve rate X% → Y% on 50 tasks | §12.1 | No gain: `coder-retry` 28/50, `full` 27/50 (n=50, `deepseek-flash`, p = 1.0, not significant) | `bench/results/m8-round/swebench-coder-retry-deepseek-flash-20261224-142771c.json`, `bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json` | 2026-12-24 |
+| $Z per resolved task | §12.2 | $0.0614 (`coder-retry`), $0.1264 (`full`) | `bench/results/m8-round/swebench-coder-retry-deepseek-flash-20261224-142771c.json`, `bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json` | 2026-12-24 |
 | 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | | | |
 | sandbox start X ms → Y ms (warm pool, p50) | §12.3 | (needs gVisor + warm pool on the bench host) | | |
-| reviewer precision vs. official grader (backup metric) | §12.2 | | | |
+| reviewer precision vs. official grader (backup metric) | §12.2 | 22/22 approved patches passed, but all 27 submitted passed: not informative | `bench/results/m8-round/comparison.md` | 2026-12-24 |
