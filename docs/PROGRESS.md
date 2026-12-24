@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is built; its paid toy recording is left ([progress](progress/M12-issue-to-pr/README.md)). Then M12b, ADR 0015 first. [M8](tasks/M8.md) is closed with two of four configs run.
+**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). Next is M12b, ADR 0015 first. [M8](tasks/M8.md) is closed with two of four configs run.
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 
@@ -23,9 +23,10 @@ No milestone or ADR changes.
 | M9 observability | 2026-12-23 | `/metrics` on sandboxd (API plus an opt-in loopback listener), exporter over the run stores, Grafana dashboard with a local Prometheus, OTLP export of finished traces; built alongside M8 and M10 | [docs/progress/M9-observability/](progress/M9-observability/README.md) |
 | M10 cloud bench automation (**built, not run**) | 2026-12-23 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. Nothing deployed, no numbers measured | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
 | M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
+| M12a agent fixes | 2026-12-24 | Cost budget ($0.25 per task), 15-turn planner with a wrap-up message, `apply_patch` takes the Begin Patch format; toy suite re-recorded, 10/10 for $0.010574634 | [docs/progress/M12-issue-to-pr/](progress/M12-issue-to-pr/README.md) |
 
 ## Next
-1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes (built; [paid recording](progress/M12-issue-to-pr/README.md) by the human), M12b issue to draft pull request (ADR 0015 first), M12c label start and Jira source
+1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes ([done](progress/M12-issue-to-pr/README.md)), M12b issue to draft pull request (ADR 0015 first), M12c label start and Jira source
 2. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
@@ -73,13 +74,11 @@ No milestone or ADR changes.
 
 ## Open questions for the human
 - M8: turn admin bypass off for the `paid-eval` environment (ADR 0012 asks for it).
-- M8: describing the diff format in `apply_patch` (or accepting OpenAI's) breaks the toy cassette replay, so it needs a paid re-recording. Left unchanged.
 - M8: `coder` and `coder-tester` are not run, so E1 is incomplete against SPEC §12.1 and M8's four-config criterion is unmet. Run them later?
 - Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?
 
-- The model often sends patches in OpenAI's `*** Begin Patch` format first (16 failed `apply_patch` calls across 9 toy tasks, all recovered). Describe the unified-diff format in the tool description, or accept that format, before prompts are frozen for M8? Either is a new prompt/tool version.
 - Snapshots taken just before a crash, before the store records them, stay in sandboxd's store (21 files in the E4 run). Add a sweep that deletes snapshot files no store references (sandboxd would need to list snapshots), or accept it until the bench host?
 - Please check the toy run's cost once against DeepSeek's usage page: the price table gives $0.018204585 for the run plus $0.001385718 and $0.001729635 for the two trial recordings.
 
@@ -97,6 +96,7 @@ No milestone or ADR changes.
 | What | Result | Cost | Results file | Date |
 |---|---|---|---|---|
 | Toy suite, coder only, `deepseek-flash`, runsc | 10/10 solved | $0.018204585 (price table) | `bench/results/toy-coder-deepseek-flash-20261210-b342994.json` | 2026-12-10 |
+| Toy suite, coder only, `deepseek-flash`, runsc, after M12a | 10/10 solved | $0.010574634 (price table) | `bench/results/toy-coder-deepseek-flash-20261224-450dd86.json` | 2026-12-24 |
 | Toy suite, `full`, `deepseek-flash`, runsc | 10/10 solved (pilot 1/1, then 9/9) | $0.073817988 (price table) | `bench/results/toy-full-deepseek-flash-20261223-62a6ac7.json` and `bench/results/toy-full-deepseek-flash-20261223-62a6ac7-2.json` | 2026-12-23 |
 
 ## Resume numbers

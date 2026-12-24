@@ -12,9 +12,9 @@ M12a: agent fixes from M8's findings
 - `workflow/session.py`, `apply_turn`: the wrap-up message has to be the same after a resume.
 
 ## Tested
-`make lint`; Rust, orchestrator, bench and e2e tests under runc; the orchestrator's Docker-backed and e2e tests under gVisor too, all but the toy replay. Details: [progress](docs/progress/M12-issue-to-pr/README.md).
+`make lint`; Rust, orchestrator, bench and e2e tests under runc; the orchestrator's Docker-backed and e2e tests under gVisor too, with the toy replay. Details: [progress](docs/progress/M12-issue-to-pr/README.md).
 
-## Before merging
-The toy cassettes need the paid re-recording. Until then `test_toy_replay` fails in CI.
+## Recording
+The toy cassettes were recorded again, because `apply_patch` now answers differently: 10/10 solved, $0.010574634 (`bench/results/toy-coder-deepseek-flash-20261224-450dd86.json`). This says nothing about the SWE-bench solve rate.
 
 🤖 Generated with [Claude Code](https://claude.com/claude-code)
