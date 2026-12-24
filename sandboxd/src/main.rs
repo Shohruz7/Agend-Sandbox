@@ -70,7 +70,16 @@ async fn run(cfg: Config) -> Result<(), String> {
     let reaper = lease::spawn_reaper(state.clone());
     let refiller = sandboxd::pool::spawn_refiller(state.clone());
 
+    // Bound before serving: an address in use fails the start, not the first scrape.
+    let metrics = match cfg.metrics_listen {
+        Some(addr) => Some(spawn_metrics(addr, state.clone()).await?),
+        None => None,
+    };
+
     let served = serve(&cfg, app).await;
+    if let Some(task) = metrics {
+        task.abort();
+    }
 
     // Graceful shutdown: destroy what this process still owns. After a crash, the next
     // start's reconciliation does it instead (ADR 0011).
@@ -88,6 +97,22 @@ async fn run(cfg: Config) -> Result<(), String> {
         );
     }
     served
+}
+
+async fn spawn_metrics(
+    addr: std::net::SocketAddr,
+    state: Arc<AppState>,
+) -> Result<tokio::task::JoinHandle<()>, String> {
+    let listener = tokio::net::TcpListener::bind(addr)
+        .await
+        .map_err(|e| format!("bind metrics {addr}: {e}"))?;
+    tracing::info!(%addr, "metrics listening (loopback, no auth)");
+    let app = sandboxd::api::metrics_router(state);
+    Ok(tokio::spawn(async move {
+        if let Err(e) = axum::serve(listener, app).await {
+            tracing::error!(error = %e, "metrics server stopped");
+        }
+    }))
 }
 
 async fn serve(cfg: &Config, app: axum::Router) -> Result<(), String> {
