@@ -1,0 +1,12 @@
+# M8 decisions
+
+Self-approved under the rules the human wrote on 2026-12-23 (`~/dev/asbx-rules.md`).
+
+- **ADR 0012 accepted** after checking it against SPEC §8.1 and §12, and ADRs 0007 and 0009. It replaces the EC2 host for E1 and E2 only.
+- **Task file:** approved by the human.
+- **Plan:** `eval/round.py` (the steps of a round: matrix, job check, key scan, grading, merge), `eval/compare.py` (statistics across results files), `.github/workflows/eval.yml`. Both modules are standard library only.
+- **The reviewer's `reasons` is optional** in `submit_review`, and the prompt says so (`reviewer-v2`). `request_changes` without a reason is still refused.
+- **The `apply_patch` description is unchanged.** Any change to it, or to what it accepts, breaks the recorded toy replay that CI runs, and re-recording is a paid call. Asked of the human with the pilot, before the freeze.
+- **Approval metrics are about the submitted patch only.** Only it is graded, so precision and recall can't be measured per reviewer verdict.
+- **The workflow also runs on pushes to `task/**` branches, with the fake model only,** so it can be rehearsed before it is on `main`.
+- **Money (human, 2026-12-23): "cap it", "a few dollars is fine".** Read as $5 for all paid runs together, pilot included. The workflow refuses a round whose jobs could together exceed its limit. Going above $5 needs a new OK.
