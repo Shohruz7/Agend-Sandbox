@@ -12,6 +12,7 @@ import tarfile
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient, Limits
 from agentsandbox.models.fake import FakeModel, parse_script
@@ -46,6 +47,21 @@ _FAKE = {
         },
         {"tool_calls": [{"name": "submit", "arguments": {"summary": "Added a file."}}]},
     ],
+}
+
+_PLAN = {"suspected_files": ["asbx_fake.txt"], "root_cause": "fake", "steps": ["add a file"]}
+
+
+def _one_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+    return {"version": 1, "steps": [{"tool_calls": [{"name": name, "arguments": arguments}]}]}
+
+
+# The fake round goes through every role for free: a plan, no new tests, an approval.
+_FAKE_ROLES = {
+    "coder": _FAKE,
+    "planner": _one_call("submit_plan", {**_PLAN, "test_strategy": "none"}),
+    "tester": _one_call("submit_tests", {}),
+    "reviewer": _one_call("submit_review", {"verdict": "approve"}),
 }
 
 
@@ -101,10 +117,8 @@ class SwebenchSuite:
         return AgentTask(task_id, self._row(task_id)["issue"], files)
 
     def fake_model(self, task_id: str, role: str, attempt: int) -> FakeModel:
-        """A coder that adds one useless file: free, and never a fix."""
-        if (role, attempt) != ("coder", 1):
-            raise ValueError(f"no fake script for {role}/{attempt}: use the coder config")
-        return FakeModel(parse_script(_FAKE), label=f"{task_id} {role}")
+        """Scripts for any attempt. The coder adds one useless file: free, and never a fix."""
+        return FakeModel(parse_script(_FAKE_ROLES[role]), label=f"{task_id} {role}/{attempt}")
 
     def ops(
         self,
