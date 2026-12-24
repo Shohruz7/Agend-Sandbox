@@ -279,6 +279,56 @@ def test_a_task_budget_ends_the_task_and_submits_a_finished_attempt(tmp_path: Pa
     assert pipeline(h)["policy_case"] == "best_evidence"
 
 
+def _told_to_wrap_up(h: Harness, role: str) -> list[int]:
+    """Per request of the role's first session: how many wrap-up messages it carries."""
+    return [
+        sum(isinstance(m, UserMessage) and "turns left" in m.text for m in request)
+        for request in h.role_requests[role, 1]
+    ]
+
+
+LOOKS = [call("list_dir", depth=d % 3 + 1) for d in range(40)]
+
+
+def test_a_long_planner_is_told_once_to_hand_in_its_plan(tmp_path: Path) -> None:
+    h = harness(tmp_path, "full", {**FULL, ("planner", 1): [*LOOKS[:12], *PLANNED]})
+    assert go(h).result.outcome == "submitted"
+    assert _told_to_wrap_up(h, "planner") == [0] * 12 + [1]
+    last = h.role_requests["planner", 1][-1][-1]
+    assert isinstance(last, UserMessage) and "3 turns left. Call submit_plan" in last.text
+    assert "THE-PLAN" in str(h.role_requests["coder", 1][0])
+
+
+def test_a_planner_that_ignores_it_ends_at_15_turns_and_the_task_goes_on(tmp_path: Path) -> None:
+    h = harness(tmp_path, "full", {**FULL, ("planner", 1): LOOKS})
+    assert go(h).result.outcome == "submitted"
+    assert _told_to_wrap_up(h, "planner") == [0] * 12 + [1] * 3
+
+
+def test_only_the_planner_is_told_to_wrap_up(tmp_path: Path) -> None:
+    h = harness(tmp_path, "full", {**FULL, ("reviewer", 1): LOOKS})
+    go(h)
+    assert len(h.role_requests["reviewer", 1]) == 25
+    assert sum(_told_to_wrap_up(h, "reviewer")) == 0
+
+
+def test_a_planner_resumed_at_any_point_sends_the_same_requests(tmp_path: Path) -> None:
+    scripts = {**FULL, ("planner", 1): [*LOOKS[:13], *PLANNED]}
+    counter = Injector()
+    clean = harness(tmp_path / "clean", "full", scripts, injector=counter)
+    go(clean)
+    want = clean.role_requests["planner", 1]
+    first_coder = next(i for i, p in enumerate(counter.points) if p.endswith(":coder"))
+    points = range(1, first_coder + 1)
+    assert len(points) > 14  # every turn has some
+    for at in points:
+        h = harness(tmp_path / f"crash{at}", "full", scripts, injector=Injector({at}))
+        assert go(h).result.outcome == "submitted" and h.crashes
+        sent = h.role_requests["planner", 1]
+        # A turn cut off before its answer was saved asks again, with the same request.
+        assert [r for i, r in enumerate(sent) if i == 0 or r != sent[i - 1]] == want
+
+
 @pytest.mark.parametrize("role", ["planner", "tester", "reviewer"])
 def test_a_model_error_in_any_role_ends_the_task(tmp_path: Path, role: str) -> None:
     h = harness(tmp_path, "full", {**FULL, (role, 1): [call("list_dir")]})  # script runs out
