@@ -120,7 +120,9 @@ def environment(image: str, host_label: str) -> dict[str, Any]:
 
 
 @contextmanager
-def daemon(binary: Path, runtime: str, instance: str, pool: str | None) -> Iterator[str]:
+def daemon(
+    binary: Path, runtime: str, instance: str, pool: str | None, capacity: int = 256
+) -> Iterator[str]:
     """Start a private sandboxd on a temporary socket, on an explicit runtime, optionally with
     one warm pool. Capacity is raised so it never limits the benchmark."""
     tmp = tempfile.mkdtemp(prefix="asbx-bench-", dir="/tmp")  # noqa: S108 - short socket path
@@ -133,7 +135,7 @@ def daemon(binary: Path, runtime: str, instance: str, pool: str | None) -> Itera
         # Own instance: startup reconciliation only removes this daemon's leftovers, never
         # another sandboxd's sandboxes on the same Docker (ADR 0011).
         "ASBX_INSTANCE": instance,
-        "ASBX_CAPACITY_SANDBOXES": "256",
+        "ASBX_CAPACITY_SANDBOXES": str(capacity),
         "ASBX_CAPACITY_MEM_MB": str(1024 * 1024),
         "ASBX_CAPACITY_DISK_MB": str(1024 * 1024),
         "ASBX_CAPACITY_THREADS": str(1024 * 1024),

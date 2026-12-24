@@ -25,23 +25,32 @@ from typing import Any
 
 from sandbox_start import REPO, RESULTS, daemon, environment, leaked, output_path, summarize
 
-from agentsandbox.client import Limits, SandboxdClient, SandboxdError
+from agentsandbox.client import Capacity, Limits, SandboxdClient, SandboxdError
 
 SCHEMA_VERSION = 1
 TOY_REPO = REPO / "tasks" / "toy" / "toy-01-pagination" / "repo"
 # Many small syscalls: where a user-space kernel costs the most.
-SYSCALL_LOOP = "import os\nfor _ in range(20000): os.close(os.open('/dev/null', os.O_RDONLY))"
+# It times itself, so the HTTP round trip and Python's startup don't dilute the ratio.
+SYSCALL_LOOP = """import os, time
+t = time.perf_counter()
+for _ in range(20000):
+    os.close(os.open('/dev/null', os.O_RDONLY))
+print((time.perf_counter() - t) * 1000)
+"""
 TTL_S = 3600  # nothing here renews a lease
 
 
 @contextmanager
-def client(runtime: str) -> Iterator[tuple[SandboxdClient, str]]:
+def client(runtime: str, capacity: int = 256) -> Iterator[tuple[SandboxdClient, str]]:
     """A private sandboxd on `runtime`, and a label for this session's sandboxes. Fails if
     any sandbox is left once the daemon has shut down."""
     instance = f"bench-{uuid.uuid4().hex[:12]}"
     label = uuid.uuid4().hex[:12]
     binary = REPO / "target" / "release" / "sandboxd"
-    with daemon(binary, runtime, instance, None) as sock, SandboxdClient(sock, timeout=300) as c:
+    with (
+        daemon(binary, runtime, instance, None, capacity) as sock,
+        SandboxdClient(sock, timeout=300) as c,
+    ):
         health = c.health()
         if health.runtime != runtime:
             raise SystemExit(f"asked for {runtime}, sandboxd runs {health.runtime}")
@@ -51,14 +60,18 @@ def client(runtime: str) -> Iterator[tuple[SandboxdClient, str]]:
         raise SystemExit(f"LEAKED {len(left)} sandboxes: {left}")
 
 
-def run_ok(c: SandboxdClient, sandbox: str, cmd: list[str], timeout_s: float = 300) -> float:
-    """Exec `cmd`, require exit 0, and return the client-side milliseconds."""
+class ExecFailed(RuntimeError):
+    pass
+
+
+def run_ok(c: SandboxdClient, sandbox: str, cmd: list[str]) -> tuple[float, str]:
+    """Exec `cmd`, require exit 0; return the client-side milliseconds and stdout."""
     t0 = time.perf_counter()
-    r = c.exec(sandbox, cmd, cwd="/workspace", timeout_s=timeout_s)
+    r = c.exec(sandbox, cmd, cwd="/workspace", timeout_s=300)
     ms = (time.perf_counter() - t0) * 1000
     if not r.ok:
-        raise SystemExit(f"{cmd[:3]}: exit {r.exit_code} killed={r.killed}: {r.stderr[-500:]}")
-    return ms
+        raise ExecFailed(f"{cmd[:3]}: exit {r.exit_code} killed={r.killed}: {r.stderr[-500:]}")
+    return ms, r.stdout
 
 
 def exec_overhead(image: str, runtimes: list[str], n: int) -> dict[str, Any]:
@@ -68,6 +81,7 @@ def exec_overhead(image: str, runtimes: list[str], n: int) -> dict[str, Any]:
         "pytest": ["python3", "-m", "pytest", "-q", "-p", "no:cacheprovider"],
     }
     by_runtime: dict[str, dict[str, Any]] = {}
+    loop_ms: dict[str, dict[str, Any]] = {}
     for runtime in runtimes:
         with client(runtime) as (c, label):
             box = c.create(image, ttl_s=TTL_S, labels={"bench": label}).id
@@ -77,15 +91,23 @@ def exec_overhead(image: str, runtimes: list[str], n: int) -> dict[str, Any]:
             times = {}
             for name, cmd in workloads.items():
                 run_ok(c, box, cmd)  # warm up
-                times[name] = summarize([run_ok(c, box, cmd) for _ in range(n)])
+                got = [run_ok(c, box, cmd) for _ in range(n)]
+                times[name] = summarize([ms for ms, _ in got])
+                if name == "syscalls":
+                    loop_ms[runtime] = summarize([float(out) for _, out in got])
             by_runtime[runtime] = times
             c.destroy(box)
     ratios = None
     if {"runc", "runsc"} <= set(by_runtime):
         ratios = {
-            w: by_runtime["runsc"][w]["p50"] / by_runtime["runc"][w]["p50"] for w in workloads
+            "syscalls": loop_ms["runsc"]["p50"] / loop_ms["runc"]["p50"],
+            "pytest": by_runtime["runsc"]["pytest"]["p50"] / by_runtime["runc"]["pytest"]["p50"],
         }
-    return {"exec_client_ms": by_runtime, "runsc_over_runc_p50": ratios}
+    return {
+        "exec_client_ms": by_runtime,
+        "syscall_loop_in_sandbox_ms": loop_ms,
+        "runsc_over_runc_p50": ratios,
+    }
 
 
 def stop_reason(p99: float, baseline_p99: float, count: int, limit: int) -> str | None:
@@ -106,15 +128,17 @@ def mem_available_mb() -> float | None:
 
 
 def density(image: str, runtime: str, step: int, limit: int, probes: int) -> dict[str, Any]:
+    """Idle density: sandboxes that do nothing, probed one exec at a time."""
     limits = Limits(mem_mb=512)
     steps: list[dict[str, Any]] = []
     boxes: list[str] = []
     stopped = None
-    with client(runtime) as (c, label):
+    # Capacity above --max, so sandboxd's own limit is never what gets measured.
+    with client(runtime, capacity=limit + 8) as (c, label):
         before = mem_available_mb()
         try:
+            want = 1  # the baseline is a host with one sandbox
             while stopped is None:
-                want = min(len(boxes) + step, limit)
                 try:
                     while len(boxes) < want:
                         info = c.create(image, limits=limits, ttl_s=TTL_S, labels={"bench": label})
@@ -122,9 +146,12 @@ def density(image: str, runtime: str, step: int, limit: int, probes: int) -> dic
                     # Spread the probes over old and new sandboxes.
                     every = max(1, len(boxes) // probes)
                     targets = itertools.islice(itertools.cycle(boxes[::every]), probes)
-                    ms = summarize([run_ok(c, b, ["python3", "-c", "pass"]) for b in targets])
-                except SandboxdError as e:
-                    stopped = f"the host refused more: {e}"
+                    cmd = ["python3", "-c", "pass"]
+                    ms = summarize([run_ok(c, b, cmd)[0] for b in targets])
+                except Capacity as e:
+                    raise SystemExit(f"invalid run, sandboxd's capacity was hit: {e}") from e
+                except (SandboxdError, ExecFailed) as e:
+                    stopped = f"the host failed: {e}"
                     break
                 now = mem_available_mb()
                 per_box = None if before is None or now is None else (before - now) / len(boxes)
@@ -133,10 +160,16 @@ def density(image: str, runtime: str, step: int, limit: int, probes: int) -> dic
                 )
                 print(f"  {len(boxes)} sandboxes: exec p99 {ms['p99']:.1f} ms", flush=True)
                 stopped = stop_reason(ms["p99"], steps[0]["exec_client_ms"]["p99"], want, limit)
+                want = min(want + step if want > 1 else step, limit)
         finally:
             for box in boxes:
                 c.destroy(box)
-    return {"mem_limit_mb": 512, "steps": steps, "stopped": stopped}
+    return {
+        "kind": "idle sandboxes, one exec at a time",
+        "mem_limit_mb": 512,
+        "steps": steps,
+        "stopped": stopped,
+    }
 
 
 def snapshots(image: str, runtime: str, sizes_mb: list[int], n: int) -> dict[str, Any]:
@@ -224,6 +257,7 @@ def main(argv: list[str] | None = None) -> None:
         "created_at": datetime.now(UTC).isoformat(timespec="seconds"),
         "config": {k: v for k, v in vars(args).items() if k not in ("no_write", "host_label")},
         "environment": env,
+        "isolated": "runc" not in runtimes,  # runc is not an isolation boundary (ADR 0001)
         "leaked_sandboxes": 0,  # `client` exits before this if any were
         "result": measured,
     }

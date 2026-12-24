@@ -23,7 +23,7 @@ The repo is public, so the host needs no credential to read it. M8 runs the paid
 - **Commands go through SSM Run Command** (`AWS-RunShellScript`). No SSH key, no inbound rule. The custom `run-bench` document of SPEC §8.1 is dropped: it would only wrap the same shell command.
 - **Results come back through S3.** The host may only write under `results/` in its bucket. They are uploaded even when a benchmark fails, then `cloud.py` copies them unchanged into `bench/results/`.
 - **Teardown has two independent guards:**
-  1. `cloud.py` destroys the stack in a `finally`: after success, failure or Ctrl-C. It then checks that the stack is gone.
+  1. `cloud.py` destroys the stack in a `finally`: after success, failure or Ctrl-C, ignoring further signals. It then checks that the stack is gone. It fetches before deleting anything; if it can't, it terminates the host and keeps the bucket. It refuses to start on an existing stack.
   2. The host shuts itself down after a maximum lifetime (12 h), and shutdown terminates it and deletes its disks. This works with the laptop off. What can remain is a VPC and an almost empty bucket.
 - **Stack names carry the project** (`AgentSandboxBench`, `AgentSandboxBudget`): the account is shared, and a teardown must never match another project's stack.
 - **The budget is a second, permanent stack** (`BenchBudget`). AWS billing data lags by hours, so a budget deleted with the host the same day would never send an alert. The alert address is given at deploy time and never committed.

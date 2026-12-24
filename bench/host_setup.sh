@@ -7,13 +7,19 @@ export HOME=/root DEBIAN_FRONTEND=noninteractive
 
 apt-get update -qq
 apt-get install -y -qq build-essential curl git make xfsprogs zstd
-command -v docker >/dev/null 2>&1 || curl -fsSL --proto '=https' https://get.docker.com | sh
+# Download first: in `curl | sh` a failed download goes unnoticed.
+install_from() { # url, args for the script
+  url=$1
+  shift
+  curl -fsSL --proto '=https' -o /tmp/install.sh "$url"
+  sh /tmp/install.sh "$@"
+}
+command -v docker >/dev/null 2>&1 || install_from https://get.docker.com
 sh dev/gvisor/install-runsc.sh
 sh dev/xfs/setup-docker-volumes-xfs.sh auto
 command -v "$HOME/.cargo/bin/cargo" >/dev/null 2>&1 ||
-  curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --profile minimal
-command -v "$HOME/.local/bin/uv" >/dev/null 2>&1 ||
-  curl -fsSL --proto '=https' https://astral.sh/uv/install.sh | sh
+  install_from https://sh.rustup.rs -y --profile minimal
+command -v "$HOME/.local/bin/uv" >/dev/null 2>&1 || install_from https://astral.sh/uv/install.sh
 export PATH="$HOME/.cargo/bin:$HOME/.local/bin:$PATH"
 (cd orchestrator && uv sync -q)
 (cd bench && uv sync -q)

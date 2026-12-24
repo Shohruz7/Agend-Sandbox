@@ -22,7 +22,8 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -38,7 +39,7 @@ COMMIT = re.compile(r"[0-9a-f]{40}")
 
 # Everything a benchmark on the host needs. The daemons inherit ASBX_*.
 HOST_ENV = (
-    "export HOME=/root PATH=/root/.cargo/bin:/root/.local/bin:$PATH "
+    "export HOME=/root PATH=/root/.cargo/bin:/root/.local/bin:$PATH:/snap/bin "
     "ASBX_LOCK_DIR=/var/lib/asbx/lock ASBX_REAL_XFS=1"
 )
 
@@ -72,6 +73,22 @@ class CloudError(RuntimeError):
     pass
 
 
+class CommandLost(CloudError):
+    """A command on the host may still be running: nothing else may be started."""
+
+
+@contextmanager
+def uninterruptible() -> Iterator[None]:
+    """A second Ctrl-C (or hang-up) must not stop a teardown half way."""
+    signals = (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)
+    before = {s: signal.signal(s, signal.SIG_IGN) for s in signals}
+    try:
+        yield
+    finally:
+        for s, handler in before.items():
+            signal.signal(s, handler)
+
+
 Runner = Callable[[Sequence[str]], str]
 
 
@@ -89,6 +106,9 @@ class Cloud:
     run: Runner
     sleep: Callable[[float], None] = time.sleep
     results: Path = RESULTS
+
+    def __post_init__(self) -> None:
+        self.had = {p.name for p in self.results.glob("*.json")}
 
     def aws(self, *args: str) -> Any:
         out = self.run(["aws", *args, "--output", "json"])
@@ -110,6 +130,11 @@ class Cloud:
         arn = self.aws("sts", "get-caller-identity")["Arn"]
         if ":assumed-role/" not in arn:
             raise CloudError(f"{arn} looks like long-lived keys; use `aws sso login` (ADR 0014)")
+
+    def require_no_stack(self) -> None:
+        """A second run would redeploy over a live host, or destroy kept results."""
+        if self.outputs() is not None:
+            raise CloudError(f"{STACK} already exists: `make bench-down` first (it fetches)")
 
     # --- the stacks ---
 
@@ -142,19 +167,23 @@ class Cloud:
             raise CloudError(f"not a commit hash: {sha!r}")
         self.command(
             instance,
-            f"cloud-init status --wait >/dev/null; snap install aws-cli --classic && "
+            f"export HOME=/root; cloud-init status --wait >/dev/null || true; "
+            f"snap install aws-cli --classic && "
             f"apt-get install -y -qq git && git clone -q {REPO_URL} {CLONE} && cd {CLONE} && "
             f"git checkout -q {sha} && sh bench/host_setup.sh",
             timeout_s=3600,
         )
         return instance, bucket
 
-    def down(self) -> None:
+    def down(self, *, discard: bool = False) -> None:
+        """Fetch what the bucket holds, empty it and destroy the stack."""
         out = self.outputs()
         if out is None:
             print(f"{STACK}: nothing to destroy")
             return
         if bucket := out.get("BucketName"):
+            if not discard:
+                print(f"fetched: {self.fetch(bucket)}")  # raises: nothing is deleted
             self.run(["aws", "s3", "rm", f"s3://{bucket}", "--recursive", "--only-show-errors"])
         self.run(["npx", "cdk", "destroy", "BenchStack", "--force"])
         if self.outputs() is not None:
@@ -192,6 +221,8 @@ class Cloud:
             parameters,
         )
         command_id = sent["Command"]["CommandId"]
+        error = ""
+        # A failed poll (throttling, network, laptop asleep) says nothing about the command.
         for _ in range(timeout_s // 10 + 30):
             self.sleep(10)
             try:
@@ -204,25 +235,22 @@ class Cloud:
                     instance,
                 )
             except CloudError as e:
-                if "InvocationDoesNotExist" in str(e):
-                    continue
-                raise
-            if got["Status"] in ("Pending", "InProgress", "Delayed"):
+                error = str(e)
+                continue
+            if got["Status"] in ("Pending", "InProgress", "Delayed", "Cancelling"):
                 continue
             print(got.get("StandardOutputContent", "")[-3000:])
             if got["Status"] != "Success":
                 error = got.get("StandardErrorContent", "")[-2000:]
                 raise CloudError(f"command {command_id}: {got['Status']}: {error}")
             return
-        raise CloudError(f"command {command_id}: no result after {timeout_s}s")
+        raise CommandLost(f"command {command_id}: no result after {timeout_s}s. {error}")
 
     def benchmark(self, instance: str, bucket: str, command: str, timeout_s: int) -> None:
         """One benchmark, then upload whatever result files are new, also if it failed."""
         self.command(
             instance,
-            f"{HOST_ENV}; cd {CLONE}; rc=0; {command} || rc=$?; "
-            "for f in $(git ls-files --others --exclude-standard bench/results); do "
-            f'aws s3 cp "$f" "s3://{bucket}/results/" --only-show-errors; done; exit $rc',
+            f"{HOST_ENV}; cd {CLONE}; rc=0; {command} || rc=$?; {upload(bucket)}; exit $rc",
             timeout_s=timeout_s,
         )
 
@@ -257,34 +285,59 @@ class Cloud:
         bucket = instance = None
         failures: list[str] = []
         fetched: list[str] | None = None
+        self.require_no_stack()  # before the `try`: an existing stack isn't ours to destroy
         try:
             instance, bucket = self.up(sha, max_hours, email)
             for command in commands:
                 print(f"--- {command}", flush=True)
                 try:
                     self.benchmark(instance, bucket, command, max_hours * 3600)
+                except CommandLost as e:
+                    print(e)
+                    failures.append(command)
+                    break  # it may still be running: a second one would spoil both
                 except CloudError as e:
                     print(e)
                     failures.append(command)
         finally:
-            try:
-                if bucket is not None:
-                    fetched = self.fetch(bucket)
-                    print(f"fetched: {fetched}")
-            finally:
-                if bucket is not None and fetched is None:
-                    # Keep the results, stop the spend.
-                    assert instance is not None
-                    self.aws("ec2", "terminate-instances", "--instance-ids", instance)
-                    print(
-                        f"NOT destroyed: results are in s3://{bucket}/results/. The host is "
-                        "terminated. Fetch them, then `make bench-down`."
-                    )
-                else:
-                    self.down()
-        missing = len(commands) - len(fetched or [])
-        if failures or missing:
+            with uninterruptible():
+                self.teardown(instance, bucket)
+        fetched = sorted(p.name for p in self.results.glob("*.json"))
+        missing = len(commands) - len(set(fetched) - self.had)
+        if failures or missing > 0:
             raise CloudError(f"{len(failures)} benchmarks failed, {missing} result files missing")
+
+    def teardown(self, instance: str | None, bucket: str | None) -> None:
+        if instance and bucket:
+            try:  # once more, for an upload that failed after its benchmark
+                self.command(
+                    instance,
+                    f"{HOST_ENV}; cd {CLONE}; rc=0; {upload(bucket)}; exit $rc",
+                    timeout_s=600,
+                )
+            except CloudError as e:
+                print(f"last upload: {e}")
+        try:
+            self.down()
+        except CloudError as e:
+            if not instance:
+                raise
+            # Keep the results, stop the spend. Say so first: the next call may fail too.
+            print(
+                f"error: {e}\nNOT destroyed: results may be in s3://{bucket}/results/. "
+                f"Terminating {instance}; check it, then `make bench-down`.",
+                flush=True,
+            )
+            self.aws("ec2", "terminate-instances", "--instance-ids", instance)
+            raise
+
+
+def upload(bucket: str) -> str:
+    """Shell that copies the host's new result files to the bucket; sets rc=1 on failure."""
+    return (
+        "for f in $(git ls-files --others --exclude-standard bench/results); do "
+        f'aws s3 cp "$f" "s3://{bucket}/results/" --only-show-errors || rc=1; done'
+    )
 
 
 def plan(names: Sequence[str], max_hours: int) -> str:
@@ -309,6 +362,7 @@ def main(argv: Sequence[str] | None = None, cloud: Cloud | None = None) -> int:
     ap.add_argument("--only", default=",".join(matrix()), help="comma-separated benchmarks")
     ap.add_argument("--max-hours", type=int, default=12, help="the host's lifetime, 1-24")
     ap.add_argument("--budget-email", help="where budget alerts go (needed once)")
+    ap.add_argument("--discard", action="store_true", help="down: delete results not fetched")
     args = ap.parse_args(argv)
     names = args.only.split(",")
     if unknown := set(names) - set(matrix()):
@@ -322,11 +376,16 @@ def main(argv: Sequence[str] | None = None, cloud: Cloud | None = None) -> int:
     try:
         cloud.check_identity()
         if args.action == "down":
-            cloud.down()
+            cloud.down(discard=args.discard)
             return 0
         sha = cloud.commit()
         if args.action == "up":
-            instance, bucket = cloud.up(sha, args.max_hours, args.budget_email)
+            cloud.require_no_stack()
+            try:
+                instance, bucket = cloud.up(sha, args.max_hours, args.budget_email)
+            except BaseException:
+                print("The stack may be up and costing money: run `make bench-down`.")
+                raise
             print(f"{instance} is ready; results bucket {bucket}. `make bench-down` when done.")
         else:
             signal.signal(signal.SIGTERM, _interrupt)

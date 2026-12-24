@@ -97,6 +97,58 @@ def test_a_failure_still_destroys(where: str, tmp_path: Path) -> None:
     assert fake.ran("cdk destroy") == (where != "cdk deploy")
 
 
+def test_an_existing_stack_is_left_alone(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.stacks.add(cl.STACK)
+    assert session(fake, tmp_path) == 1
+    assert cl.main(["up", "--confirm"], cl.Cloud(fake)) == 1
+    assert not fake.ran("cdk") and not fake.ran("s3 rm")
+
+
+def test_a_failed_status_poll_is_retried_not_treated_as_a_failure() -> None:
+    fake = Fake()
+    polls = 0
+
+    def flaky(argv: Sequence[str]) -> str:
+        nonlocal polls
+        if "get-command-invocation" in argv:
+            polls += 1
+            if polls < 3:
+                raise cl.CloudError("Rate exceeded")
+        return fake(argv)
+
+    cl.Cloud(flaky, sleep=lambda _: None).command("i-1", "true", timeout_s=10)
+    assert polls == 3
+
+
+def test_a_lost_command_stops_the_matrix(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.status = "Success"
+
+    class Lost(cl.Cloud):
+        def benchmark(self, instance: str, bucket: str, command: str, timeout_s: int) -> None:
+            fake.calls.append(f"benchmark {command}")
+            raise cl.CommandLost("gone")
+
+    with pytest.raises(cl.CloudError, match="failed"):
+        Lost(fake, sleep=lambda _: None, results=tmp_path).session(["start"], SHA, 1, None)
+    assert sum(c.startswith("benchmark") for c in fake.calls) == 1 and fake.ran("cdk destroy")
+
+
+def test_down_fetches_before_it_deletes(tmp_path: Path) -> None:
+    fake = Fake()
+    fake.stacks.add(cl.STACK)
+    cl.Cloud(fake, results=tmp_path).down()
+    assert (tmp_path / "r0.json").exists()
+    broken = Fake(fail="s3 cp s3://b/results/")
+    broken.stacks.add(cl.STACK)
+    with pytest.raises(cl.CloudError):
+        cl.Cloud(broken, results=tmp_path).down()
+    assert not broken.ran("s3 rm") and not broken.ran("cdk destroy")
+    cl.Cloud(broken, results=tmp_path).down(discard=True)
+    assert broken.ran("cdk destroy")
+
+
 def test_an_interrupt_still_destroys(tmp_path: Path) -> None:
     fake = Fake(interrupt="get-command-invocation")
     with pytest.raises(KeyboardInterrupt):

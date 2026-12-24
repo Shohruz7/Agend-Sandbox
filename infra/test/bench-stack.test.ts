@@ -64,10 +64,22 @@ test('the bucket is private, expires in 7 days and goes with the stack', () => {
   });
 });
 
-test('the host may only write results', () => {
+test('the host may only write results, and reads no parameters', () => {
   template.hasResourceProperties('AWS::IAM::Policy', {
-    PolicyDocument: { Statement: [Match.objectLike({ Action: 's3:PutObject' })] },
+    PolicyDocument: {
+      Statement: [
+        Match.objectLike({
+          Effect: 'Deny',
+          Action: ['ssm:GetParameter', 'ssm:GetParameters', 'ssm:GetParametersByPath'],
+        }),
+        Match.objectLike({ Effect: 'Allow', Action: 's3:PutObject' }),
+      ],
+    },
   });
+});
+
+test('the disks carry the tags too', () => {
+  template.hasResourceProperties('AWS::EC2::Instance', { PropagateTagsToVolumeOnCreation: true });
 });
 
 test('host and bucket carry the project and env tags', () => {

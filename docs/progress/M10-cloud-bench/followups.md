@@ -6,3 +6,6 @@
 - **The disk capacity default ignores the filesystem's size.** An operator with a smaller volume must lower it.
 - **Lock waits** are counted in worker processes only, and only from 10 ms.
 - **E3 memory overhead** comes from the host's `MemAvailable`, which includes whatever else runs there.
+- **Density is idle density:** sandboxes that do nothing, probed one exec at a time. Density under load is not measured.
+- **The 12 h shutdown timer doesn't survive a reboot** of the host. Nothing reboots it, but check after a run.
+- **SSM keeps only the first 24,000 characters** of a command's output, so the end of a long failure can be lost.

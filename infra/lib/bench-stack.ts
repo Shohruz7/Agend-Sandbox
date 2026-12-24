@@ -44,6 +44,14 @@ export class BenchStack extends cdk.Stack {
         iam.ManagedPolicy.fromAwsManagedPolicyName('AmazonSSMManagedInstanceCore'),
       ],
     });
+    // The managed policy reads every parameter in the account; this host needs none.
+    role.addToPolicy(
+      new iam.PolicyStatement({
+        effect: iam.Effect.DENY,
+        actions: ['ssm:GetParameter', 'ssm:GetParameters', 'ssm:GetParametersByPath'],
+        resources: ['*'],
+      }),
+    );
     role.addToPolicy(
       new iam.PolicyStatement({
         actions: ['s3:PutObject'],
@@ -69,6 +77,10 @@ export class BenchStack extends cdk.Stack {
       instanceType: new ec2.InstanceType('c7i.4xlarge'),
       machineImage: ec2.MachineImage.fromSsmParameter(UBUNTU_AMI),
       userData,
+      // A changed lifetime must give a new host: cloud-init doesn't run user data twice.
+      userDataCausesReplacement: true,
+      // Stack tags don't reach the disks otherwise, so the budget would miss them.
+      propagateTagsToVolumeOnCreation: true,
       // A sandbox has no network, so this is a second wall in front of the metadata service.
       httpTokens: ec2.HttpTokens.REQUIRED,
       httpPutResponseHopLimit: 1,
@@ -89,12 +101,12 @@ export class BenchStack extends cdk.Stack {
     });
     cdk.Validations.of(bucket).acknowledge({
       id: 'AwsSolutions-S1',
-      reason: 'No access logs: benchmark results that become public in git, deleted after a day.',
+      reason: 'No access logs: benchmark results that become public in git, gone within 7 days.',
     });
     cdk.Validations.of(role).acknowledge(
       {
         id: 'AwsSolutions-IAM4',
-        reason: 'AmazonSSMManagedInstanceCore is what AWS documents for SSM-only access.',
+        reason: 'AmazonSSMManagedInstanceCore is what SSM needs; its parameter reads are denied.',
       },
       {
         id: 'AwsSolutions-IAM5',

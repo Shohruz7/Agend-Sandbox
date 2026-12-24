@@ -19,7 +19,8 @@ Keep the laptop awake (`caffeinate -i make bench-cloud ...`). The result files l
 
 ## If something goes wrong
 - **"NOT destroyed: results are in s3://..."**: the host is already terminated. Copy them (`aws s3 cp s3://<bucket>/results/ bench/results/ --recursive`), then `make bench-down`.
-- **The laptop died**: the host terminates itself after `--max-hours` (12). Run `make bench-down` to remove the rest.
+- **The laptop died**: the host terminates itself after `--max-hours` (12). Run `make bench-down`: it fetches the results first, then removes the rest (`ARGS=--discard` to delete them).
+- **The AWS session expired**: sign in again, then `make bench-down`.
 - **Check nothing is left:**
   ```sh
   aws cloudformation describe-stacks --stack-name AgentSandboxBench   # must say "does not exist"
