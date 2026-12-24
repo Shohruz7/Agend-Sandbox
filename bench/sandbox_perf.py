@@ -67,7 +67,7 @@ class ExecFailed(RuntimeError):
 def run_ok(c: SandboxdClient, sandbox: str, cmd: list[str]) -> tuple[float, str]:
     """Exec `cmd`, require exit 0; return the client-side milliseconds and stdout."""
     t0 = time.perf_counter()
-    r = c.exec(sandbox, cmd, cwd="/workspace", timeout_s=300)
+    r = c.exec(sandbox, cmd, timeout_s=300)
     ms = (time.perf_counter() - t0) * 1000
     if not r.ok:
         raise ExecFailed(f"{cmd[:3]}: exit {r.exit_code} killed={r.killed}: {r.stderr[-500:]}")
