@@ -25,6 +25,7 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
+from agentsandbox.agents.prompt import load_prompt
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import SandboxdUnavailable
 from agentsandbox.eval.grading import HARNESS, PREDICTIONS, grade, write_predictions
@@ -47,6 +48,7 @@ from agentsandbox.workflow.sqlite import AsyncStore, SQLiteStore
 from agentsandbox.workflow.store import StoreError
 
 PILOT, PLAN = 5, "plan.json"
+ROLES = ("planner", "coder", "tester", "reviewer")
 
 
 def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
@@ -154,6 +156,8 @@ async def _run(args: argparse.Namespace, socket: str) -> tuple[Path, RunSummary]
             raise RunError(f"{run_dir} already holds a run; use --resume")
         plan = {"tasks": ids, "git_commit": _head(), "runtime": health.runtime}
         plan["images"] = await asyncio.to_thread(_images, ids)
+        plan["prompts"] = {role: load_prompt(role).version for role in ROLES}
+        plan["dataset"] = {"name": DATASET, "revision": REVISION}
         run_dir.mkdir(parents=True, exist_ok=True)
         (run_dir / PLAN).write_text(json.dumps(plan))
         return run_dir, await run_tasks(
