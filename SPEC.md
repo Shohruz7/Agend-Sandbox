@@ -216,6 +216,23 @@ A static HTML page per run (`bench/reports/<run_id>.html`): resolve rate per con
 
 **Failure taxonomy** (rule-based classifier over the event log): `no_patch`, `patch_apply_failed`, `tests_fail`, `regression`, `review_rejected_exhausted`, `budget_exceeded:*`, `stalled`, `sandbox_error`, `approved_but_wrong` (approved by the pipeline, failed by the official grader). The last one measures how much the pipeline's own verification can be trusted.
 
+### 6.11 Issue to pull request (M12)
+Point the pipeline at a real repo: `agentsandbox fix <issue URL>` takes a GitHub issue and ends in a draft pull request, or in a report saying why there isn't one.
+
+1. **Read the issue** through an issue-source interface. GitHub is the only source in use. A Jira source is built and tested against a fake server, but it is off by default and never used with a real account in M12.
+2. **Clone the repo at a fixed commit** and record it.
+3. **Build an image with the repo's dependencies,** before any agent runs. A small config file in the repo gives the Python version, install command and test command. First version: Python repos tested with pytest.
+4. **Run the pipeline** (§4) with the same sandboxes, budgets and crash recovery as an eval task. Agent sandboxes still have no network (ADR 0010).
+5. **Verify** with the tester protocol (§4.2). There are no hidden tests here, so the pipeline's own evidence is all there is, and the report says so.
+6. **Output:** the patch, the new tests, the test evidence, the cost and a link to the trace. With verified evidence, a draft pull request carries them. Without it, no pull request is opened.
+
+**Rules**
+- **A person decides.** Pull requests are always drafts. Nothing is merged, released or pushed to an existing branch.
+- **The issue text and the repo are untrusted** (§4.5). Installing dependencies runs the repo's own code with a network, so ADR 0015 must decide how that build is isolated. It never sees a key or a token.
+- **The GitHub token stays in the orchestrator.** It has the least access that works, is used only to read the issue and open the pull request, and never appears in a sandbox, prompt, trace or report.
+- **Every run has a spending cap.** Starting from an issue label works only for repos on an allowlist and labels added by people with write access.
+- **One pull request per run:** a crash and resume never opens a second one.
+
 ---
 
 ## 7. Data and fixtures
@@ -359,6 +376,7 @@ Every number comes from a script in `bench/` writing `bench/results/<name>-<date
 | M9 | Observability polish | Prometheus metrics complete; optional OTel export; Grafana dashboard JSON |
 | M10 | Cloud bench automation | CDK BenchStack, `bench/cloud.py`, E3/E4/E6 on the bench host, results committed |
 | M11 | Firecracker (stretch)  | Backend on a KVM host; E3 rows for Firecracker |
+| M12 | Issue to pull request | §6.11, in this order: **(0)** agent fixes from M8's findings: shorter conversations, a cheaper planner, a budget based on cost, the patch format the model tries first; **(a)** GitHub issue → local patch and report; **(b)** draft pull request; **(c)** start from an issue label; **(d)** Jira source, built and tested against a fake server, off by default. Tests use the fake model and a fake GitHub; one real issue on a repo we own is the demo |
 
 ---
 
@@ -374,6 +392,10 @@ Every number comes from a script in `bench/` writing `bench/results/<name>-<date
 9. Eval dataset, subset and grading (Verified-50, official harness) and statistics (McNemar, bootstrap)
 10. Network policy: no network during agent runs
 11. Leases and reconciliation for leak-free cleanup
+12. Paid evals on GitHub runners
+13. Metrics and trace export
+14. Bench host
+15. Issue to pull request: issue sources, isolation of the dependency build, GitHub credentials, when a pull request is opened (M12)
 
 ---
 
@@ -382,7 +404,6 @@ Every number comes from a script in `bench/` writing `bench/results/<name>-<date
 - Multi-host scheduling (several sandboxd hosts behind one scheduler)
 - Best-of-N sampling with the reviewer as a selector; compare to the ablation
 - An egress proxy with a domain allowlist for tasks that need package installs
-- Using the pipeline on its own repo: open a PR from a GitHub issue end-to-end
 
 ---
 
@@ -396,6 +417,8 @@ Every number comes from a script in `bench/` writing `bench/results/<name>-<date
 | The ablation shows no significant gain | That's a valid finding; report it, and lead with reviewer precision, cost and the infra numbers instead |
 | Too much time on prompts | Prompts are versioned and frozen before E1; the project is judged on infrastructure and measurement |
 | Docker-in-CI limitations (gVisor on hosted runners) | escape suite under runc in PR CI; gVisor in nightly or on the bench host |
+| A malicious issue or repo steers the agents, or attacks the dependency build (M12) | No network or keys in agent sandboxes; the build is isolated (ADR 0015); draft PRs only, reviewed by a person |
+| Real repos don't install or their tests don't run (M12) | Python and pytest only at first; explicit install and test commands; stop before any model call if the tests can't run on the base commit |
 
 ---
 

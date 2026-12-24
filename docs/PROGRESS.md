@@ -25,7 +25,8 @@ No milestone or ADR changes.
 | M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 
 ## Next
-1. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
+1. M12, issue to pull request (SPEC §6.11): `/task M12`, then ADR 0015 and an ADR 0007 amendment for the agent fixes
+2. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
 | Date | Decision | ADR |
