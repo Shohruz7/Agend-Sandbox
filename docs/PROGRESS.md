@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M8 experiments](tasks/M8.md). The machinery ([ADR 0012](adr/0012-paid-evals-on-github-runners.md), steps 1-3) is merged (PR #9); the paid pilot is next. Details: [docs/progress/M8-experiments/](progress/M8-experiments/decisions.md).
+**Current task:** [M8 experiments](tasks/M8.md). The pilot is done and the limits are retuned; next is the paid round of `coder-retry` against `full` on 50 tasks. Details: [docs/progress/M8-experiments/](progress/M8-experiments/decisions.md).
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 
@@ -24,8 +24,8 @@ No milestone or ADR changes.
 | M10 cloud bench automation (**built, not run**) | 2026-12-23 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. Nothing deployed, no numbers measured | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
 
 ## Next
-1. M8 step 4: paid pilot (`eval` workflow, `full`, 5 tasks, at most $2; the human approves the run), then limits and the freeze
-2. M8 steps 5 and 6: E1 and E2 within $5 in total, comparison report, README; second PR
+1. M8 step 5: one round of `coder-retry` and `full` on 50 tasks (the human chose this over all four configs)
+2. M8 step 6: comparison report, README, wrap
 3. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
@@ -70,7 +70,7 @@ No milestone or ADR changes.
 
 ## Open questions for the human
 - M8: describing the diff format in `apply_patch` (or accepting OpenAI's) breaks the toy cassette replay, so it needs a paid re-recording. Left unchanged.
-- M8: does $5 cover four configs on 50 tasks? The pilot's cost decides.
+- M8: `coder` and `coder-tester` are not run, so E1 is incomplete against SPEC §12.1 and M8's four-config criterion is unmet. Run them later?
 - Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?

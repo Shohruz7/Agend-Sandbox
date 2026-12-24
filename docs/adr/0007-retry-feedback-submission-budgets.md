@@ -121,6 +121,15 @@ Every attempt's patch stays in the store, so M8 can also report what a different
 - Harder: every model call and tool call does a store read or write for accounting; active time needs heartbeats to account for executions a crash cut off; a budget can be overshot by one call, which has to be explained rather than hidden.
 - Revisit if: SWE-bench tasks (M7 pilot) regularly hit a default (the turn, token, cost or no-progress limits were set from toy runs); the 5-execution bound is hit in chaos runs that should have recovered; or M6 needs attempts to share or split budgets differently.
 
+## Amendment 2026-12-24 (M8 pilot)
+The pilot ran `full` on 5 SWE-bench tasks (GitHub run 51482346056). On two of them every coder attempt ended `stalled` at exactly 15 turns without an edit, with most of its 40 turns unused, and the planner reached its 15-turn limit on most tasks. Toy tasks never needed that many turns to read before editing.
+- **No progress:** 30 turns, was 15.
+- **Planner and reviewer:** 25 turns, was 15.
+
+- **Tester:** 40 turns, was 25, so the no-progress rule can still end a tester that only reads.
+
+Every config gets the same values. They are frozen before E1.
+
 ## Interview angle
 - **Q: Why count active time rather than wall-clock time for the time budget?** A: The budget is meant to limit the agent's work. If a worker dies and its lease takes 30 seconds to expire, or sandboxd restarts, that outage isn't the task's fault, and counting it would make a crashed run end differently from a clean one. Wasted re-executions do count, because that time was really spent.
 - **Q: Can your budgets be exceeded?** A: By at most one model call per task, because a call's cost is only known when it returns, and the run cap by at most one call per running task. The results record the real spend, so an overshoot is visible rather than rounded away.
