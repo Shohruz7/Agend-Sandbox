@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M7 eval harness](tasks/M7.md), step 1 of 5 (spike) is [done](progress/M7-eval-harness/spike.md), step 2 (ADR 0009) is accepted. Steps 3 and 4 are built and reviewed; PR #8 is open. Branch `task/M7-eval-harness`. M6 is merged (PRs #6 and #7).
+**Current task:** [M8 experiments](tasks/M8.md). The machinery ([ADR 0012](adr/0012-paid-evals-on-github-runners.md), steps 1-3) is merged (PR #9); the paid pilot is next. Details: [docs/progress/M8-experiments/](progress/M8-experiments/decisions.md).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -21,9 +21,8 @@ No milestone or ADR changes.
 | M9 observability | 2026-12-23 | `/metrics` on sandboxd (API plus an opt-in loopback listener), exporter over the run stores, Grafana dashboard with a local Prometheus, OTLP export of finished traces; built alongside M8 and M10 | [docs/progress/M9-observability/](progress/M9-observability/README.md) |
 
 ## Next
-1. M7 step 3 is done: all 50 tasks pass our check and the official grading of their gold patches (GitHub run 51459516151). **The task list is frozen**
-2. M7 step 4 (cost guard, taxonomy, report) is built and its review findings are fixed: re-run `swebench-check` (the images changed), then merge PR #8
-3. M8's first step: the paid 5-task pilot moved from M7 (needs an x86 host and the human's OK)
+1. M8 step 4: paid pilot (`eval` workflow, `full`, 5 tasks, at most $2; the human approves the run), then limits and the freeze
+2. M8 steps 5 and 6: E1 and E2 within $5 in total, comparison report, README; second PR
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -60,9 +59,12 @@ No milestone or ADR changes.
 | 2026-12-23 | One live sandbox per task still; `check`, `verify`, `decide` and `select` are durable steps; old stores are refused | [0003](adr/0003-orchestrator-engine.md) M6 amendment |
 | 2026-12-23 | M7 keeps SWE-bench Verified despite its known flaws, disclosed next to every number; the spike runs on a GitHub runner, no paid host yet | [M7 task](tasks/M7.md) |
 | 2026-12-23 | SWE-bench Verified, 50 tasks; derived images link `/testbed` to `/workspace`; official harness `swebench==5.0.2` on a throwaway host; resolved out of 50; main comparison `coder-retry` vs `full` | [0009](adr/0009-eval-dataset-grading-and-statistics.md) |
+| 2026-12-23 | E1 and E2 run on GitHub runners, one job per (config, task); the key only in a protected environment; the first result of a job stands | [0012](adr/0012-paid-evals-on-github-runners.md) |
 | 2026-12-23 | Metrics on a loopback-only listener; orchestrator numbers derived from the run stores, not counted in workers; traces exported after the run | [0013](adr/0013-metrics-and-trace-export.md) |
 
 ## Open questions for the human
+- M8: describing the diff format in `apply_patch` (or accepting OpenAI's) breaks the toy cassette replay, so it needs a paid re-recording. Left unchanged.
+- M8: does $5 cover four configs on 50 tasks? The pilot's cost decides.
 - Bench host: EC2 c7i (SPEC §8.1) or another x86 Linux box you already have? Firecracker (M11) would need a `.metal` instance.
 - Warm-pool sizing: the default pool (target = expected concurrency, max 2×) hit 0.667–0.78 under a back-to-back loop. Size pools from measured think time on the bench host (M10), or raise the defaults now?
 - Keep the nightly escape report only as a GitHub artifact (expires, 90 days by default), or also commit it unchanged to `bench/results/`?

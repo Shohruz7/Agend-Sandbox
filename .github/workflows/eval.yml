@@ -1,0 +1,250 @@
+# One round of E1/E2: one job per (config, task) under gVisor, then grading on other machines,
+# then one results file per config (ADR 0012). A paid model runs only from main, after approval
+# in the `paid-eval` environment, which is the only place the key exists.
+#
+# Re-run only with "Re-run failed jobs".
+name: eval
+
+on:
+  workflow_dispatch:
+    inputs:
+      model:
+        description: fake is free; anything else costs money and needs approval
+        type: choice
+        options: [fake, deepseek-flash]
+        default: fake
+      configs:
+        description: comma-separated, or all
+        default: all
+      tasks:
+        description: comma-separated instance ids of the subset, or all
+        default: all
+      cap_usd:
+        description: hard cap per job, USD (at most the task budget)
+        default: "0.40"
+      max_total_usd:
+        description: refuse to start if all jobs at their cap would cost more, USD
+        default: "2"
+  # A rehearsal with the fake model, before this file is on main.
+  push:
+    branches: [task/**]
+    paths:
+      - .github/workflows/eval.yml
+      - orchestrator/src/agentsandbox/eval/**
+
+permissions:
+  contents: read
+
+env:
+  MODEL: ${{ inputs.model || 'fake' }}
+  ASBX_WORKSPACE: volume
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      jobs: ${{ steps.matrix.outputs.jobs }}
+      groups: ${{ steps.matrix.outputs.groups }}
+      configs: ${{ steps.matrix.outputs.configs }}
+      tasks: ${{ steps.matrix.outputs.tasks }}
+      cap: ${{ steps.matrix.outputs.cap }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - id: matrix
+        working-directory: orchestrator
+        env:
+          CONFIGS: ${{ inputs.configs || 'all' }}
+          CAP: ${{ inputs.cap_usd }}
+          MAX_TOTAL: ${{ inputs.max_total_usd }}
+          TASKS: ${{ inputs.tasks || 'django__django-11099,pytest-dev__pytest-7236' }}
+        run: |
+          # The fake model is free: no limit. A paid run with an empty field is refused.
+          if [ "$MODEL" = fake ]; then CAP="${CAP:-1}" MAX_TOTAL=inf; fi
+          uv run python -m agentsandbox.eval.round matrix --configs "$CONFIGS" --tasks "$TASKS" \
+            --cap "$CAP" --max-total "$MAX_TOTAL" \
+            >> "$GITHUB_OUTPUT" 2> >(tee -a "$GITHUB_STEP_SUMMARY" >&2)
+
+  agent:
+    needs: plan
+    strategy:
+      fail-fast: false
+      matrix:
+        job: ${{ fromJSON(needs.plan.outputs.jobs) }}
+    name: agent ${{ matrix.job.config }} ${{ matrix.job.task }}
+    runs-on: ubuntu-latest
+    environment: ${{ (inputs.model || 'fake') != 'fake' && 'paid-eval' || '' }}
+    timeout-minutes: 120
+    env:
+      CONFIG: ${{ matrix.job.config }}
+      TASK: ${{ matrix.job.task }}
+      CAP: ${{ needs.plan.outputs.cap }}
+    steps:
+      - uses: actions/checkout@v7
+
+      # Pinned: they run on the machine that later holds the key.
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1  # stable
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0  # v2
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - name: Install gVisor (pinned, checksum-verified)
+        run: sudo dev/gvisor/install-runsc.sh
+
+      - name: Docker volumes on XFS with project quotas (workspace volumes, ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
+      - name: Build sandboxd
+        run: cargo build -p sandboxd
+
+      - name: Get the task ready
+        working-directory: orchestrator
+        run: |
+          uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
+          uv run python -m agentsandbox.eval.prepare images --ids "$TASK" >/dev/null
+          df -h /
+
+      # Says this attempt may spend, so it is counted even if it leaves nothing else.
+      - name: Mark the attempt
+        run: |
+          mkdir -p "$RUNNER_TEMP/started"
+          printf '{"config":"%s","task":"%s","attempt":%s}\n' "$CONFIG" "$TASK" "$GITHUB_RUN_ATTEMPT" \
+            > "$RUNNER_TEMP/started/started.json"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: started.${{ matrix.job.config }}.${{ matrix.job.task }}.${{ github.run_attempt }}
+          path: ${{ runner.temp }}/started
+
+      # The only step with the key. Only what passed the scan is moved to where it is uploaded.
+      - name: Run the task and scan what it wrote
+        working-directory: orchestrator
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+        run: |
+          set +e
+          job="$RUNNER_TEMP/job"
+          mkdir -p "$job"
+          cp "$RUNNER_TEMP/started/started.json" "$job/job.json"
+          cap=()
+          if [ "$MODEL" != fake ]; then cap=(--max-usd "$CAP"); fi
+          # Shorter than the job's limit, so a hung run is still scanned and uploaded.
+          timeout --signal=INT --kill-after=60 100m uv run python -m agentsandbox.eval run --tasks "$TASK" --config "$CONFIG" \
+            --model "$MODEL" "${cap[@]}" --spawn-sandboxd --run-dir "$job"
+          rc=$?
+          rm -f "$job"/store.db*
+          uv run python -m agentsandbox.eval.round scan "$job" || exit 1
+          mv "$job" "$RUNNER_TEMP/upload"
+          job="$RUNNER_TEMP/upload"
+          [ "$rc" = 0 ] || exit "$rc"
+          uv run python -m agentsandbox.eval.round check "$job"
+
+      - name: Upload the run
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: run.${{ matrix.job.config }}.${{ matrix.job.task }}.${{ github.run_attempt }}
+          path: ${{ runner.temp }}/upload
+          if-no-files-found: ignore
+
+      - name: No leaked sandboxes
+        if: always()
+        run: |
+          left="$(docker ps -aq --filter label=asbx.managed=true)$(docker volume ls -q --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi
+
+  # Untrusted patches run here with network (ADR 0009): no environment, so no key.
+  grade:
+    needs: [plan, agent]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        group: ${{ fromJSON(needs.plan.outputs.groups) }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: run.*
+          path: ${{ runner.temp }}/artifacts
+
+      - name: Grade with the official harness
+        working-directory: orchestrator
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          uv run --with datasets==5.2.0 python -m agentsandbox.eval.prepare fetch
+          mkdir -p "$RUNNER_TEMP/grades"
+          uv run python -m agentsandbox.eval.round grade "$RUNNER_TEMP/artifacts" --ids "$GROUP" \
+            --out "$RUNNER_TEMP/grades"
+
+      - name: Upload the grades
+        uses: actions/upload-artifact@v7
+        with:
+          name: grades.${{ strategy.job-index }}.${{ github.run_attempt }}
+          path: ${{ runner.temp }}/grades
+          if-no-files-found: ignore
+
+  merge:
+    needs: [plan, grade]
+    if: ${{ !cancelled() && needs.plan.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+        with:
+          enable-cache: true
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: run.*
+          path: ${{ runner.temp }}/artifacts/runs
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: started.*
+          path: ${{ runner.temp }}/artifacts/started
+
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: grades.*
+          path: ${{ runner.temp }}/artifacts/grades
+
+      - name: One results file per config, and the comparison
+        working-directory: orchestrator
+        env:
+          CONFIGS: ${{ needs.plan.outputs.configs }}
+          TASKS: ${{ needs.plan.outputs.tasks }}
+          CAP: ${{ needs.plan.outputs.cap }}
+        run: |
+          if [ "$MODEL" = fake ]; then CAP=0; fi
+          out="$RUNNER_TEMP/results"
+          uv run python -m agentsandbox.eval.round merge "$RUNNER_TEMP/artifacts" \
+            --configs "$CONFIGS" --tasks "$TASKS" --run-id "$GITHUB_RUN_ID" --cap "$CAP" --out "$out"
+          uv run python -m agentsandbox.eval.compare "$out"/swebench-*.json --out "$out/comparison.md"
+          cat "$out/comparison.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the results
+        uses: actions/upload-artifact@v7
+        with:
+          name: results.${{ github.run_id }}.${{ github.run_attempt }}
+          path: ${{ runner.temp }}/results
