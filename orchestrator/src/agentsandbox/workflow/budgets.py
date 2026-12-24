@@ -18,8 +18,8 @@ KINDS = ("turns", "tool_calls", "tokens", "cost", "time", "run_cost")
 class Budgets:
     turns: int = 40  # per coder session; the other roles have their own (agents/roles.py)
     tool_calls: int = 200
-    tokens: int = 1_500_000
-    cost_usd: float = 1.00
+    tokens: int = 10_000_000  # a backstop: cached tokens count in full but cost almost nothing
+    cost_usd: float = 0.25
     time_s: float = 3600.0  # active time only (ADR 0007); test runs count
     run_cost_usd: float | None = None  # required for paid runs; checked by the runner
 
