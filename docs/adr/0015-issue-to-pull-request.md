@@ -74,7 +74,7 @@ A branch in the same repo runs that repo's workflows, with its secrets, before a
 - The pull request says that a squash merge must drop `[skip ci]` from its message, or CI on the main branch is skipped too.
 
 ### One pull request per run
-Publishing is a durable step (ADR 0003). The commits have a fixed author and date, so a repeat builds the same ones. Each call looks before it creates: an existing branch must point at our commit, and an existing pull request for the branch is the result. An answer that was lost is found on the next try.
+The `fix` command publishes after the workers have finished, because engine steps run in worker processes, which never see the token. It records its progress in the run folder, and `--resume` continues from there. The commits have a fixed author and date, so a repeat builds the same ones. Each call looks before it creates: an existing branch must point at our commit, and an existing pull request for the branch is the result. An answer that was lost is found on the next try.
 
 ### Label start
 - `agentsandbox poll` makes one pass over the allowlisted repos and exits. Any scheduler can repeat it.
