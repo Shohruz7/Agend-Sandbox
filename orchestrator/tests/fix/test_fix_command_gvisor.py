@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import signal
@@ -16,8 +17,8 @@ import pytest
 from fake_github import FakeGitHub, fake_github
 from test_fix_repo import make_repo
 
-from agentsandbox.devtools.sandboxd import leftovers
-from agentsandbox.fix import build
+from agentsandbox.devtools.sandboxd import Spawned, leftovers
+from agentsandbox.fix import FixError, build, publish, repo
 from agentsandbox.fix.__main__ import main
 
 pytestmark = [
@@ -260,3 +261,33 @@ def test_a_run_killed_while_reporting_resumes(
     assert "Draft pull request:" in (run / "report.md").read_text()
     assert len(world.pulls) == 1
     _nothing_left(run)
+
+
+def test_changes_are_read_back_as_git_recorded_them(sandboxd: Spawned, tmp_path: Path) -> None:
+    checkout = repo.load(make_repo(tmp_path / "o", REPO))
+    config = checkout.config()
+    run_id = f"changes{os.getpid()}"
+    image = build.build_image(run_id, run_id, checkout.path, checkout.tracked, config)
+    patch = PATCH + (
+        "diff --git a/demo/new.py b/demo/new.py\nnew file mode 100755\n--- /dev/null\n"
+        "+++ b/demo/new.py\n@@ -0,0 +1 @@\n+x = 1\n"
+        "diff --git a/tests/conftest.py b/tests/conftest.py\ndeleted file mode 100644\n"
+        "diff --git a/pyproject.toml b/pyproject.toml\nold mode 100644\nnew mode 100755\n"
+    )
+    try:
+        found = asyncio.run(publish.file_changes(sandboxd.socket, image, tmp_path, patch))
+        again = asyncio.run(publish.file_changes(sandboxd.socket, image, tmp_path, patch))
+        assert found == again
+        got = {c.path: (c.mode, c.content) for c in found}
+        assert got["demo/new.py"] == ("100755", b"x = 1\n")
+        assert got["tests/conftest.py"][1] is None
+        assert got["pyproject.toml"] == ("100755", REPO["pyproject.toml"].encode())
+        assert got["demo/__init__.py"] == ("100644", b"def double(x):\n    return x + x\n")
+        link = (
+            "diff --git a/l b/l\nnew file mode 120000\n--- /dev/null\n+++ b/l\n"
+            "@@ -0,0 +1 @@\n+/etc/passwd\n\\ No newline at end of file\n"
+        )
+        with pytest.raises(FixError, match="link or a submodule"):
+            asyncio.run(publish.file_changes(sandboxd.socket, image, tmp_path, link))
+    finally:
+        _docker("rmi", "-f", image)

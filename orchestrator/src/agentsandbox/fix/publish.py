@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import base64
 import hashlib
-import os
 import re
 import time
+import uuid
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -22,6 +22,7 @@ from urllib.parse import quote
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.fix import FixError, report
 from agentsandbox.fix.github import GitHub, GitHubError
+from agentsandbox.fix.repo import Checkout
 from agentsandbox.fix.source import Issue
 from agentsandbox.fix.suite import FixSuite
 from agentsandbox.workflow.ops import INFRA_ERRORS, AgentWorkspaceError
@@ -30,13 +31,27 @@ SKIP_CI = "[skip ci]"
 TRIES = 3
 _SANDBOX_ERRORS: tuple[type[BaseException], ...] = (*INFRA_ERRORS, AgentWorkspaceError)
 _AUTHOR = {"name": "agentsandbox", "email": "agent@sandbox.invalid"}
-# Triggers that run a repo's workflows, with its secrets, despite [skip ci].
+# Triggers that can run a repo's workflows, with its secrets, on a branch or draft pull request
+# despite [skip ci]. There is no YAML parser here, so anything unclear is refused.
 _UNSKIPPABLE = re.compile(
-    r"pull_request_target"
-    r"|^\s*(?:-\s+)?[\"']?create[\"']?\s*:?\s*$"
-    r"|^[\"']?on[\"']?\s*:.*\bcreate\b",
-    re.MULTILINE,
+    r"(?<![\w-])(?:create|pull_request_target|pull_request_review|pull_request_review_comment)"
+    r"(?![\w-])"
+    r"|(?:^|[\s\[{,:])\*\w"  # a YAML alias: the event's name is somewhere else
 )
+_ON = re.compile(r"^(?:on|\"on\"|'on')\s*:")
+_NEXT_KEY = re.compile(r"^[A-Za-z_\"'][^:\[\]{},]*:(?:\s|$)")
+
+
+def _unskippable(workflow: str) -> str | None:
+    """Why the marker may not stop this workflow; None if it will."""
+    lines = [x for x in workflow.splitlines() if not x.lstrip().startswith("#")]
+    start = next((i for i, x in enumerate(lines) if _ON.match(x)), None)
+    if start is None:
+        return "has no plain top-level `on:` to check"
+    end = next((i for i in range(start + 1, len(lines)) if _NEXT_KEY.match(lines[i])), len(lines))
+    if found := _UNSKIPPABLE.search("\n".join(lines[start:end])):
+        return f"may run despite {SKIP_CI} (`{found.group().strip()}`)"
+    return None
 
 
 @dataclass(frozen=True)
@@ -51,8 +66,10 @@ async def file_changes(socket: str, image: str, run_dir: Path, patch: str) -> li
     applies it."""
     try:
         async with AsyncSandboxdClient(socket, default_exec_timeout_s=120) as client:
+            if not (await client.health()).isolated:
+                raise FixError("sandboxd is not isolated")
             ops = FixSuite(run_dir).ops(client, image, labels={"role": "publish"})
-            ws = await ops.create(from_snapshot=None, key=f"publish-{run_dir.name}-{os.getpid()}")
+            ws = await ops.create(from_snapshot=None, key=f"publish-{uuid.uuid4().hex}")
             try:
                 base = await ops.setup(ws, {})
                 if error := await ws.apply_patch(patch):
@@ -74,6 +91,15 @@ async def file_changes(socket: str, image: str, run_dir: Path, patch: str) -> li
                 await ops.close()
     except _SANDBOX_ERRORS as e:
         raise FixError(f"reading the changed files failed: {e}") from e
+
+
+def check_against(checkout: Checkout, changes: Sequence[FileChange]) -> None:
+    """Links and submodules of the base commit are never replaced or removed."""
+    links = set(checkout.tracked) - set(checkout.regular)
+    for c in changes:
+        inside = any(c.path == m or c.path.startswith(f"{m}/") for m in checkout.submodules)
+        if c.path in links or inside:
+            raise FixError(f"{c.path!r} is a link or a submodule, not a plain file")
 
 
 def _blob_id(data: bytes) -> str:
@@ -117,6 +143,8 @@ def publish(
     for c in changes:
         if c.path.casefold().split("/")[0] == ".github":
             raise FixError("the change touches .github/, which could change what CI runs")
+    if "GIT binary patch" in r.patch:
+        raise FixError("a binary change can't be checked for secrets")
     title, body = pull_request_text(issue, r)
     outgoing = [r.patch, *r.test_files.values(), title, body]
     if report.secrets_in("\n".join(outgoing), *secrets) or any(
@@ -150,7 +178,9 @@ def _publish(
     if found := github.request("GET", f"{repo}/pulls", params=head):
         return str(found[0]["html_url"])  # open, or closed by a person: never a second one
     default = str(github.request("GET", repo)["default_branch"])
-    _check_workflows(github, repo, default)
+    # Both: a new branch runs the files it holds, a pull request the base branch's.
+    for ref in (r.commit, default):
+        _check_workflows(github, repo, ref)
 
     tip = _commit(github, repo, r.commit, changes, f"Fix #{issue.number}", started)
     tests = [FileChange(p, "100644", t.encode()) for p, t in sorted(r.test_files.items())]
@@ -214,6 +244,8 @@ def _check_workflows(github: GitHub, repo: str, ref: str) -> None:
         if e.status == 404:
             return
         raise
+    if not isinstance(listing, list):
+        raise FixError(".github/workflows isn't a folder, so it can't be checked")
     for entry in listing:
         name = str(entry["name"])
         if not name.endswith((".yml", ".yaml")):
@@ -224,9 +256,9 @@ def _check_workflows(github: GitHub, repo: str, ref: str) -> None:
         # A link, or a file too big to be sent, can't be checked.
         if data.get("type") != "file" or data.get("encoding") != "base64":
             raise FixError(f"the workflow {name!r} can't be read, so it can't be checked")
-        text = base64.b64decode(data["content"]).decode(errors="replace")
-        if _UNSKIPPABLE.search(re.sub(r"(?m)(^|\s)#.*$", "", text)):
+        text = base64.b64decode(data["content"]).decode("utf-8-sig", errors="replace")
+        if why := _unskippable(text):
             raise FixError(
-                f"the workflow {name!r} runs on `pull_request_target` or `create`, which "
-                f"{SKIP_CI} doesn't stop: pushing would run unreviewed code with its secrets"
+                f"the workflow {name!r} {why}: publishing could run unreviewed code with "
+                "its secrets"
             )

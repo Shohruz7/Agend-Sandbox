@@ -13,3 +13,10 @@
 - **The base check runs the config's `test` command and the pipeline's own `python -m pytest`,** and needs at least one test to report. The pipeline's checks only ever use the second.
 - **Names that differ only in case or Unicode form are refused.** On macOS a link could take a folder's place and point the host at your own files.
 - **The run id is generated and stored in `fix.json`;** `--run-dir` only chooses the folder.
+
+## M12b, second half
+- **The changed files are read back from a sandbox,** so nothing on the host applies an agent's patch.
+- **A workflow is refused if anything about its `on:` block is unclear.** There is no YAML parser; a refusal costs a manual pull request, a miss runs unreviewed code with secrets.
+- **`pull_request_review` and `pull_request_review_comment` are refused too** (added to ADR 0015): a review bot on the draft would trigger them.
+- **Binary changes are not published:** they can't be scanned for secrets.
+- **A pull request that exists for the branch is the result, even if a person closed it.**

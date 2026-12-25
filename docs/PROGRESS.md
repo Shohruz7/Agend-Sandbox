@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). M12b's first half, `agentsandbox fix` up to a local report, is built; next is its second half, the draft pull request; [ADR 0015](adr/0015-issue-to-pull-request.md) is accepted. [M8](tasks/M8.md) is closed with two of four configs run.
+**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). M12b, `agentsandbox fix` from an issue to a draft pull request, is built; only its paid demo is left, then M12c; [ADR 0015](adr/0015-issue-to-pull-request.md) is accepted. [M8](tasks/M8.md) is closed with two of four configs run.
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 

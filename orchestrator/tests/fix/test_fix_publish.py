@@ -1,4 +1,5 @@
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -9,6 +10,7 @@ from test_fix_report import _result
 from agentsandbox.fix import FixError, publish
 from agentsandbox.fix.github import GitHub, GitHubError
 from agentsandbox.fix.publish import FileChange
+from agentsandbox.fix.repo import Checkout
 from agentsandbox.fix.source import Issue
 
 ISSUE = Issue("me/demo", 1, "@admin it breaks", "body", "https://github.com/me/demo/issues/1")
@@ -129,12 +131,23 @@ def test_a_refusal_from_github_is_not_hammered(status: int) -> None:
         "on:\n  - create\n",
         "on:\n  create:\n",
         '"on": create\n',
+        "on:\n  create: {}\n",
+        "on:\n  create: ~\n",
+        "on: [push,\n  create]\n",
+        "on: [push,\ncreate, delete]\n",
+        "{on: create}\n",
+        "on:\n  ? create\n",
+        "\ufeffon: create\n",
+        "on:\n- create\n",
+        "x: &e create\non: *e\n",
+        "on: pull_request_review\n",
+        "on:\n  pull_request_review_comment:\n",
     ],
 )
 def test_no_pull_request_where_skip_ci_is_not_enough(workflow: str) -> None:
     fake = FakeGitHub()
     fake.workflows["ci.yml"] = workflow
-    with pytest.raises(FixError, match="doesn't stop"):
+    with pytest.raises(FixError, match="unreviewed code"):
         _publish(fake)
     assert fake.refs == {} and fake.pulls == [] and fake.blobs == {}
 
@@ -142,8 +155,8 @@ def test_no_pull_request_where_skip_ci_is_not_enough(workflow: str) -> None:
 def test_ordinary_workflows_are_fine() -> None:
     fake = FakeGitHub()
     fake.workflows["ci.yml"] = (
-        "on: [push, pull_request]  # not pull_request_target\n"
-        "jobs:\n  create-release:\n    steps:\n      - run: gh release create v1\n"
+        "name: create\n# not pull_request_target\non:\n  push:\n    branches: ['**', 'v*']\n"
+        "  pull_request:\njobs:\n  create:\n    steps:\n      - run: gh release create v1\n"
     )
     _publish(fake)
     _one_of_each(fake)
@@ -179,6 +192,7 @@ def test_another_branch_of_the_same_name_is_left_alone() -> None:
         {"r": _result(test_files={"tests/test_a.py": "T='ghp_" + "a" * 36 + "'"})},
         {"changes": [FileChange(".GitHub/workflows/x.yml", "100644", b"")]},
         {"r": _result(policy_case="best_evidence")},
+        {"r": _result(patch="diff --git a/x b/x\nGIT binary patch\n")},
     ],
 )
 def test_nothing_is_sent_for_a_secret_or_a_forbidden_change(kw: dict[str, Any]) -> None:
@@ -186,3 +200,24 @@ def test_nothing_is_sent_for_a_secret_or_a_forbidden_change(kw: dict[str, Any]) 
     with pytest.raises(FixError):
         _publish(fake, **kw)
     assert fake.requests == []
+
+
+def test_workflows_that_cannot_be_listed_refuse() -> None:
+    fake = FakeGitHub()
+    inner = fake.transport()
+
+    def send(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith("/workflows"):
+            return httpx.Response(200, json={"type": "symlink"})
+        return inner.handle_request(request)
+
+    with pytest.raises(FixError, match="isn't a folder"):
+        _publish(fake, httpx.MockTransport(send))
+
+
+@pytest.mark.parametrize("path", ["link", "sub", "sub/new.py"])
+def test_links_and_submodules_of_the_base_are_left_alone(path: str) -> None:
+    checkout = Checkout(Path("."), "c" * 40, ("a.py", "link"), ("a.py",), ("sub",))
+    publish.check_against(checkout, [FileChange("a.py", "100644", b"")])
+    with pytest.raises(FixError, match="link or a submodule"):
+        publish.check_against(checkout, [FileChange(path, "100644", None)])
