@@ -17,6 +17,7 @@ from typing import Any, Literal
 from agentsandbox.client import AsyncSandboxdClient, RetryPolicy
 from agentsandbox.eval.swebench import SwebenchSuite
 from agentsandbox.eval.toy import deaths_during_tests, grade
+from agentsandbox.fix.suite import FixSuite
 from agentsandbox.models.base import Model
 from agentsandbox.models.cassette import Cassette, CassetteError, recording_model, replay_model
 from agentsandbox.models.openai_compat import (
@@ -63,7 +64,7 @@ class RunSpec:
     # Shorter frees a dead worker's sandboxes sooner; their heartbeat renews at a third of it.
     sandbox_ttl_s: int | None = None
     # swebench: images per task, and no grade here; the official harness runs afterwards.
-    suite: Literal["toy", "swebench"] = "toy"
+    suite: Literal["toy", "swebench", "fix"] = "toy"  # fix: an issue, in `trace_dir` (M12)
 
     def engine_config(self) -> EngineConfig:
         return EngineConfig(
@@ -123,7 +124,8 @@ def job_factory(
 ) -> JobFactory:
     suite = suite or ToySuite()
     swe = SwebenchSuite() if spec.suite == "swebench" else None
-    tasks = swe or suite
+    fix = FixSuite(Path(spec.trace_dir)) if spec.suite == "fix" else None
+    tasks = swe or fix or suite
     prices = prices or PriceTable.load()
     hooks = hooks or RunHooks()
     trace_dir = Path(spec.trace_dir)
@@ -159,12 +161,14 @@ def job_factory(
         labels = {"role": "coder", "task": task_id}
         if swe is not None:
             ops = swe.ops(coder_client, task_id, labels=labels, ttl_s=spec.sandbox_ttl_s)
+        elif fix is not None:
+            ops = fix.ops(coder_client, spec.image, labels=labels, ttl_s=spec.sandbox_ttl_s)
         else:
             ops = DockerOps(coder_client, spec.image, labels=labels, ttl_s=spec.sandbox_ttl_s)
 
         async def grader(patch: str, previous_error: str | None) -> dict[str, Any] | None:
-            if swe is not None:
-                return None
+            if swe is not None or fix is not None:
+                return None  # swebench grades later; a real issue has no hidden tests
             g = await grade(
                 grade_client,
                 spec.image,
