@@ -57,7 +57,7 @@ def _one_call(name: str, arguments: dict[str, Any]) -> dict[str, Any]:
 
 
 # The fake round goes through every role for free: a plan, no new tests, an approval.
-_FAKE_ROLES = {
+FAKE_ROLES = {
     "coder": _FAKE,
     "planner": _one_call("submit_plan", {**_PLAN, "test_strategy": "none"}),
     "tester": _one_call("submit_tests", {}),
@@ -118,7 +118,7 @@ class SwebenchSuite:
 
     def fake_model(self, task_id: str, role: str, attempt: int) -> FakeModel:
         """Scripts for any attempt. The coder adds one useless file: free, and never a fix."""
-        return FakeModel(parse_script(_FAKE_ROLES[role]), label=f"{task_id} {role}/{attempt}")
+        return FakeModel(parse_script(FAKE_ROLES[role]), label=f"{task_id} {role}/{attempt}")
 
     def ops(
         self,

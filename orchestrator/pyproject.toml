@@ -7,6 +7,9 @@ dependencies = [
     "httpx>=0.29.0",
 ]
 
+[project.scripts]
+agentsandbox = "agentsandbox.fix.__main__:main"
+
 [dependency-groups]
 dev = ["pytest>=8", "ruff>=0.6", "mypy>=1.11", "hypothesis>=6"]
 

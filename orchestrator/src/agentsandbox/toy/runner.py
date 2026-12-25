@@ -216,7 +216,7 @@ async def run_tasks(
     sandbox_ttl_s: int | None = None,
     max_worker_restarts: int = 10,
     on_scheduler: Callable[[Scheduler], None] | None = None,
-    suite_name: Literal["toy", "swebench"] = "toy",
+    suite_name: Literal["toy", "swebench", "fix"] = "toy",
 ) -> RunSummary:
     """Start a run of `pipeline` (default: the coder alone) on `task_ids` through the
     durable engine (ADR 0003): each task's steps go to the event store, so a crashed task

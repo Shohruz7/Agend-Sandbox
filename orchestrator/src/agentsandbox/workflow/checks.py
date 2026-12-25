@@ -326,8 +326,11 @@ async def verify_tests(
         if t not in flaky
     ]
     reported = {_file_of(t) for t in ids}
+    proof = {_file_of(str(r["id"])) for r in rows if r["discriminating"]}
     return {
         "tests": rows,
+        # Kept for a pull request (M12); never part of a prompt.
+        **({"files": {p: code[p] for p in paths if p in proof}} if proof else {}),
         "flaky": sorted(flaky),
         # Neither evidence nor a rejection: unimportable, no test in it, or contradictory.
         "broken": sorted(
