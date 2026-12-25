@@ -1,6 +1,6 @@
 # Progress: Agent-Sandbox
 
-**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). Next is M12b, ADR 0015 first. [M8](tasks/M8.md) is closed with two of four configs run.
+**Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). Next is M12b (issue to draft pull request); [ADR 0015](adr/0015-issue-to-pull-request.md) is accepted. [M8](tasks/M8.md) is closed with two of four configs run.
 
 **Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened.
 
@@ -26,7 +26,7 @@ No milestone or ADR changes.
 | M12a agent fixes | 2026-12-24 | Cost budget ($0.25 per task), 15-turn planner with a wrap-up message, `apply_patch` takes the Begin Patch format; toy suite re-recorded, 10/10 for $0.010574634 | [docs/progress/M12-issue-to-pr/](progress/M12-issue-to-pr/README.md) |
 
 ## Next
-1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes ([done](progress/M12-issue-to-pr/README.md)), M12b issue to draft pull request (ADR 0015 first), M12c label start and Jira source
+1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes ([done](progress/M12-issue-to-pr/README.md)), M12b issue to draft pull request (ADR 0015 accepted), M12c label start and Jira source
 2. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
@@ -71,6 +71,7 @@ No milestone or ADR changes.
 | 2026-12-24 | M8 runs only the main comparison, one round (cost); stall and turn limits raised after the pilot, then frozen at `142771c` | [0007](adr/0007-retry-feedback-submission-budgets.md) amendment, M8 [decisions](progress/M8-experiments/decisions.md) |
 | 2026-12-24 | M12: a pull request needs an approved patch and a new test that fails before it and passes after; `full` by default; label starts by polling; the pull request shows only the run id | [M12 task](tasks/M12.md) |
 | 2026-12-24 | M12a: cost ($0.25 per task) is the main budget, tokens (10,000,000) a backstop; planner 15 turns with a wrap-up message; conversations are not shortened, because it breaks the prompt cache | [0007](adr/0007-retry-feedback-submission-budgets.md) amendment |
+| 2026-12-24 | M12b: dependencies install under gVisor, with only PyPI reachable, and no fallback to runc; branches and draft pull requests through GitHub's API with a fine-grained token; `[skip ci]` on pushed code; labels by polling | [0015](adr/0015-issue-to-pull-request.md) |
 
 ## Open questions for the human
 - M8: turn admin bypass off for the `paid-eval` environment (ADR 0012 asks for it).
