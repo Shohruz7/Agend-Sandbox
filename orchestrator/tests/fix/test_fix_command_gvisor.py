@@ -92,8 +92,17 @@ def _docker(*args: str) -> list[str]:
     return r.stdout.split()
 
 
-def _origin(tmp_path: Path, **changes: str) -> None:
-    make_repo(tmp_path / "git" / "me" / "demo.git", {**REPO, **changes})
+def _origin(world: FakeGitHub, tmp_path: Path, **changes: str) -> None:
+    origin = make_repo(tmp_path / "git" / "me" / "demo.git", {**REPO, **changes})
+    head = subprocess.run(
+        ["git", "rev-parse", "HEAD"], cwd=origin, capture_output=True, text=True, check=True
+    )
+    world.commits[head.stdout.strip()] = {"tree": "t0"}
+
+
+def _resume(run_dir: Path) -> int:
+    os.environ["GITHUB_TOKEN"] = TOKEN  # the command takes it out of the environment
+    return main(["fix", "--resume", _run_id(run_dir), "--run-dir", str(run_dir)])
 
 
 def _run_id(run_dir: Path) -> str:
@@ -121,24 +130,32 @@ def _no_token_in(run_dir: Path) -> None:
 def test_an_issue_becomes_a_patch_and_a_report(
     world: FakeGitHub, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    _origin(tmp_path)
+    _origin(world, tmp_path)
     run = tmp_path / "fix-ok"
     assert _fix(run) == 0, capsys.readouterr()
     text = (run / "report.md").read_text()
-    assert "enough for a pull request" in text, text
+    assert "Draft pull request: https://github.com/me/demo/pull/1" in text, text
     for want in (URL, "`full`", "`fake`", "`runsc`", "Cost: $", "no hidden tests",
                  "+    return x + x", "tests/test_double.py::test_double", "issue-1.jsonl",
                  json.loads((run / "fix.json").read_text())["commit"]):  # fmt: skip
         assert want in text, want
-    assert world.requests == [("GET", "/repos/me/demo/issues/1", f"Bearer {TOKEN}")]
+    assert world.requests[0] == ("GET", "/repos/me/demo/issues/1", f"Bearer {TOKEN}")
+    assert {m for m, _, _ in world.requests} == {"GET", "POST"}  # nothing updated or deleted
+    (pr,) = world.pulls
+    assert pr["draft"] is True and pr["base"] == "main" and pr["head"].endswith(_run_id(run))
+    tip = world.commits[world.refs[f"refs/heads/{pr['head']}"]]
+    assert "[skip ci]" in tip["message"]
+    tree = world.trees[tip["tree"]]
+    assert world.blobs[tree["demo/__init__.py"][1]] == b"def double(x):\n    return x + x\n"
+    assert world.blobs[tree["tests/test_double.py"][1]] == NEW_TEST.encode()
+    assert str(run) not in pr["body"] and TOKEN not in "".join(world.bodies)
     assert "GITHUB_TOKEN" not in os.environ
     _no_token_in(run)
     _nothing_left(run)
     # Resuming a finished run reports again without asking GitHub or running anything.
     (run / "report.md").unlink()
-    resume = ["fix", "--resume", _run_id(run), "--run-dir", str(run)]
-    assert main(resume) == 0, capsys.readouterr()
-    assert (run / "report.md").read_text() == text and len(world.requests) == 1
+    assert _resume(run) == 0, capsys.readouterr()
+    assert (run / "report.md").read_text() == text and len(world.pulls) == 1
     # A wrong id touches nothing.
     store = (run / "store.db").stat().st_size
     assert main(["fix", "--resume", "typo", "--run-dir", str(run)]) == 1
@@ -165,7 +182,7 @@ def test_an_issue_becomes_a_patch_and_a_report(
 def test_a_repo_that_cannot_work_stops_before_any_model_call(
     world: FakeGitHub, tmp_path: Path, changes: dict[str, str], why: str
 ) -> None:
-    _origin(tmp_path, **changes)
+    _origin(world, tmp_path, **changes)
     run = tmp_path / f"fix-bad-{os.getpid()}"
     assert _fix(run) == 1
     assert why in (run / "report.md").read_text()
@@ -176,7 +193,7 @@ def test_a_repo_that_cannot_work_stops_before_any_model_call(
 @pytest.mark.parametrize("when", ["build", "pipeline"])
 def test_a_killed_run_resumes(world: FakeGitHub, tmp_path: Path, when: str) -> None:
     slow = CONFIG.replace("pip install -q -e .", "sleep 8 && pip install -q -e .")
-    _origin(tmp_path, **({".agentsandbox.toml": slow} if when == "build" else {}))
+    _origin(world, tmp_path, **({".agentsandbox.toml": slow} if when == "build" else {}))
     run = tmp_path / f"fix-kill-{when}"
     cmd = [sys.executable, "-m", "agentsandbox.fix.__main__", "fix"]
     where = ["--model", "fake", "--run-dir", str(run)]
@@ -203,15 +220,32 @@ def test_a_killed_run_resumes(world: FakeGitHub, tmp_path: Path, when: str) -> N
         text=True, timeout=300,
     )  # fmt: skip
     assert done.returncode == 0, done.stdout + done.stderr
-    assert "enough for a pull request" in (run / "report.md").read_text()
+    assert "Draft pull request:" in (run / "report.md").read_text()
+    assert len(world.pulls) == 1
     _nothing_left(run)
     _no_token_in(run)
+
+
+def test_a_failed_publish_keeps_the_report_and_can_be_retried(
+    world: FakeGitHub, tmp_path: Path
+) -> None:
+    _origin(world, tmp_path)
+    world.workflows["ci.yml"] = "on: pull_request_target\n"
+    run = tmp_path / "fix-unpublished"
+    assert _fix(run) == 1
+    text = (run / "report.md").read_text()
+    assert "pull_request_target" in text and "+    return x + x" in text
+    assert world.refs == {} and world.pulls == []
+    world.workflows.clear()
+    assert _resume(run) == 0
+    assert len(world.pulls) == 1
+    _nothing_left(run)
 
 
 def test_a_run_killed_while_reporting_resumes(
     world: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    _origin(tmp_path)
+    _origin(world, tmp_path)
     run = tmp_path / "fix-kill-report"
 
     def die(*args: object) -> bool:
@@ -222,6 +256,7 @@ def test_a_run_killed_while_reporting_resumes(
         with pytest.raises(KeyboardInterrupt):
             _fix(run)
     assert not (run / "report.md").exists()
-    assert main(["fix", "--resume", _run_id(run), "--run-dir", str(run)]) == 0
-    assert "enough for a pull request" in (run / "report.md").read_text()
+    assert _resume(run) == 0
+    assert "Draft pull request:" in (run / "report.md").read_text()
+    assert len(world.pulls) == 1
     _nothing_left(run)

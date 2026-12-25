@@ -24,7 +24,7 @@ from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient, SandboxdError
 from agentsandbox.devtools.sandboxd import REPO_ROOT, SandboxdUnavailable, spawn_sandboxd
-from agentsandbox.fix import FixError, build, repo, report
+from agentsandbox.fix import FixError, build, publish, repo, report
 from agentsandbox.fix.github import API, GitHub
 from agentsandbox.fix.source import GitHubSource, Issue, parse_issue_url
 from agentsandbox.fix.suite import ENV, PLAN, FixSuite, task_id
@@ -186,6 +186,10 @@ def _write_report(run_dir: Path, text: str, token: str) -> bool:
     return clean
 
 
+class _Unpublished(Exception):
+    """The run finished and its report is written; only publishing failed."""
+
+
 def fix(args: argparse.Namespace, token: str, run_dir: Path, run_id: str) -> None:
     api = os.environ.get("ASBX_GITHUB_API", API)
     if args.resume:
@@ -207,6 +211,7 @@ def fix(args: argparse.Namespace, token: str, run_dir: Path, run_id: str) -> Non
             "config": config_name,
             "model": model,
             "max_usd": args.max_usd,
+            "started": int(time.time()),  # the commits' date: the same on every retry
         }
         _save(run_dir, plan)
     issue = Issue(**plan["issue"])
@@ -233,11 +238,38 @@ def fix(args: argparse.Namespace, token: str, run_dir: Path, run_id: str) -> Non
         summary = asyncio.run(_pipeline(socket, run_dir, run_id, plan, task_id(issue)))
 
     result = asyncio.run(_result(run_dir, plan, summary, issue))
+    failed: FixError | None = None
     why = report.refusal(result)
-    note = f"No pull request: {why}." if why else "The evidence is enough for a pull request."
+    if why:
+        note = f"No pull request: {why}."
+    elif not token:
+        note = "No pull request: GITHUB_TOKEN is not set. The evidence is enough for one."
+    else:
+        try:
+            with _sandboxd(args, run_dir, run_id) as socket:
+                changes = asyncio.run(
+                    publish.file_changes(socket, plan["image"], run_dir, result.patch)
+                )
+            github = GitHub(token, api)
+            try:
+                url = publish.publish(
+                    github, issue, result, changes, plan["started"],
+                    secrets=(token, os.environ.get("DEEPSEEK_API_KEY", "")),
+                )  # fmt: skip
+            finally:
+                github.close()
+            note = f"Draft pull request: {url}"
+        except FixError as e:
+            failed, note = e, f"No pull request: {e}."
     if not _write_report(run_dir, report.report(result, note), token):
         raise FixError("the result holds something shaped like a secret")
+    if failed:
+        raise _Unpublished(note)
     print(note)
+
+
+def _printable(text: str) -> str:
+    return "".join(c for c in text if c.isprintable() or c in "\n\t")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -256,6 +288,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif json.loads((run_dir / PLAN).read_text())["run_id"] != args.resume:
             raise FixError(f"{run_dir} holds another run than {args.resume}")
         fix(args, token, run_dir, run_id)
+    except _Unpublished as e:
+        print(f"error: {_printable(str(e))}\ntry again with --resume {run_id}", file=sys.stderr)
+        return 1
     except (
         FixError,
         RunError,
@@ -271,7 +306,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError,
     ) as e:
         # The repo's output may be in it: no control characters reach the terminal.
-        why = "".join(c for c in str(e) if c.isprintable() or c in "\n\t")
+        why = _printable(str(e))
         print(f"error: {why}", file=sys.stderr)
         # Not over another run's report: only the run that owns the folder writes one.
         plan = run_dir / PLAN
