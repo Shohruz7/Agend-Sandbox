@@ -129,9 +129,14 @@ def test_a_hanging_install_is_stopped(repo: Path) -> None:
 def test_an_install_cannot_fill_the_disk(repo: Path) -> None:
     # Twice in one run, as a resume would: the limit has to hold the second time too.
     with pytest.raises(FixError, match="exit 7"):
-        _build(repo, "exit 7", disk="64m")
+        _build(repo, "exit 7", disk_mb=64)
     with pytest.raises(FixError, match="(?i)quota|no space"):
-        _build(repo, "dd if=/dev/zero of=/opt/deps/big bs=1M count=200", disk="64m")
+        _build(repo, "dd if=/dev/zero of=/opt/deps/big bs=1M count=200", disk_mb=64)
+
+
+def test_a_sparse_file_cannot_fill_the_host(repo: Path) -> None:
+    with pytest.raises(FixError, match="over 64 MB"):
+        _build(repo, "truncate -s 1T /opt/deps/venv/huge", disk_mb=64)
 
 
 def test_a_killed_build_is_cleaned_up_by_the_next(repo: Path) -> None:

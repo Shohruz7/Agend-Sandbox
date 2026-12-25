@@ -13,6 +13,7 @@ import json
 import subprocess
 import tarfile
 import tempfile
+import threading
 import time
 import uuid
 from collections.abc import Mapping, Sequence
@@ -39,7 +40,7 @@ class BuildLimits:
     memory: str = "4g"
     pids: int = 512
     cpus: int = 2
-    disk: str = "2g"  # each of the two volumes
+    disk_mb: int = 2048  # each of the two volumes, and the packages copied out
     tmp: str = "1g"  # pip builds here; counts against `memory`
 
 
@@ -97,10 +98,10 @@ def build_image(
     `repo`: a checkout on the host; only the `tracked` paths are read."""
     limits = limits or BuildLimits()
     require_gvisor()
+    cleanup(run_id)  # what a killed build left
     tag = image_tag(source, config)
     if _exists(tag):
         return tag
-    cleanup(run_id)  # what a killed build left
     base = base_image(config.python)
     with tempfile.TemporaryDirectory(prefix="asbx-fix-") as tmp:
         ctx = Path(tmp)
@@ -110,7 +111,7 @@ def build_image(
         name = f"asbx-fix-{run_id}-{uuid.uuid4().hex[:8]}"
         try:
             _install(run_id, name, base, ctx / "repo.tar", config, limits)
-            _export(run_id, name, base, ctx / "deps.tar")
+            _export(run_id, name, base, ctx / "deps.tar", limits.disk_mb << 20)
         finally:
             cleanup(run_id)
         (ctx / "files").write_bytes(b"".join(p.encode() + b"\0" for p in tracked))
@@ -173,7 +174,7 @@ def _install(
     net, proxy, installer = f"{name}-net", f"{name}-proxy", f"{name}-install"
     deps, work = f"{name}-deps", f"{name}-work"
     for volume in (deps, work):
-        _docker("volume", "create", *label, "--opt", f"size={limits.disk}", volume)
+        _docker("volume", "create", *label, "--opt", f"size={limits.disk_mb}m", volume)
     mounts = ("-v", f"{deps}:/opt/deps", "-v", f"{work}:/workspace")
     offline = ("run", "--rm", "--runtime", RUNTIME, "--network", "none", *label, *mounts)
     _docker(
@@ -228,13 +229,15 @@ def _install(
         "--memory-swap", limits.memory, "--pids-limit", str(limits.pids),
         "--cpus", str(limits.cpus), "--tmpfs", f"/tmp:size={limits.tmp},exec",  # noqa: S108
         "--log-opt", "max-size=5m", *mounts, "-w", "/workspace", *_env(env), base,
+        # The limit holds even if this process is killed.
+        "timeout", "-k", "10", str(int(limits.timeout_s)),
         "sh", "-c", 'python -m venv --system-site-packages "$1" && exec sh -c "$2"',
         "sh", VENV, config.install,
     )  # fmt: skip
-    try:
-        code = _docker("wait", installer, timeout_s=limits.timeout_s)
-    except FixError as e:
-        raise FixError(f"the install took longer than {limits.timeout_s:.0f} s") from e
+    slow = f"the install took longer than {limits.timeout_s:.0f} s"
+    code = _docker("wait", installer, timeout_s=limits.timeout_s + 60)
+    if code == "124":
+        raise FixError(slow)
     if code != "0":
         raise FixError(f"the install command failed (exit {code}):\n{_log_tail(installer)}")
 
@@ -248,14 +251,27 @@ def _log_tail(container: str) -> str:
     return (r.stdout + r.stderr).decode(errors="replace")[-4000:]
 
 
-def _export(run_id: str, name: str, base: str, out: Path) -> None:
-    deps = f"{name}-deps"
-    with out.open("wb") as f:
-        r = subprocess.run(  # noqa: S603
-            ["docker", "run", "--rm", "--runtime", RUNTIME, "--network", "none",  # noqa: S607
-             "--label", f"{LABEL}={run_id}", "-v", f"{deps}:/opt/deps:ro", base,
-             "tar", "-C", "/opt/deps", "-cf", "-", "."],
-            stdout=f, stderr=subprocess.PIPE, check=False, timeout=600,
-        )  # fmt: skip
-    if r.returncode != 0:
-        raise FixError(f"copying the installed packages failed: {r.stderr.decode()[-500:]}")
+def _export(run_id: str, name: str, base: str, out: Path, max_bytes: int) -> None:
+    """The packages as a tar file on the host. Counted as it arrives: a sparse file takes no
+    room on the volume, but tar writes out every one of its zeros."""
+    argv = ["docker", "run", "--rm", "--runtime", RUNTIME, "--network", "none"]
+    argv += ["--label", f"{LABEL}={run_id}", "-v", f"{name}-deps:/opt/deps:ro", base]
+    argv += ["tar", "-C", "/opt/deps", "-cf", "-", "."]
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)  # noqa: S603
+    timer = threading.Timer(600, proc.kill)
+    timer.start()
+    try:
+        assert proc.stdout is not None
+        with out.open("wb") as f:
+            size = 0
+            while chunk := proc.stdout.read(1 << 20):
+                size += len(chunk)
+                if size > max_bytes:
+                    raise FixError(f"the installed packages are over {max_bytes >> 20} MB")
+                f.write(chunk)
+        if proc.wait() != 0:
+            raise FixError("copying the installed packages failed")
+    finally:
+        timer.cancel()
+        proc.kill()
+        proc.wait()

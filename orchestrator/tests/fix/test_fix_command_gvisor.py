@@ -96,9 +96,15 @@ def _origin(tmp_path: Path, **changes: str) -> None:
     make_repo(tmp_path / "git" / "me" / "demo.git", {**REPO, **changes})
 
 
-def _nothing_left(run_id: str) -> None:
+def _run_id(run_dir: Path) -> str:
+    return str(json.loads((run_dir / "fix.json").read_text())["run_id"])
+
+
+def _nothing_left(run_dir: Path) -> None:
+    run_id = _run_id(run_dir)
     mine = ("--filter", f"label={build.LABEL}={run_id}")
-    assert _docker("ps", "-aq", *mine) + _docker("volume", "ls", "-q", *mine) == []
+    for kind in (["ps", "-aq"], ["volume", "ls", "-q"], ["network", "ls", "-q"]):
+        assert _docker(*kind, *mine) == [], kind
     assert leftovers(run_id) == []
 
 
@@ -127,11 +133,17 @@ def test_an_issue_becomes_a_patch_and_a_report(
     assert world.requests == [("GET", "/repos/me/demo/issues/1", f"Bearer {TOKEN}")]
     assert "GITHUB_TOKEN" not in os.environ
     _no_token_in(run)
-    _nothing_left(run.name)
+    _nothing_left(run)
     # Resuming a finished run reports again without asking GitHub or running anything.
     (run / "report.md").unlink()
-    assert _fix(run, "--resume", run.name) == 0, capsys.readouterr()
+    resume = ["fix", "--resume", _run_id(run), "--run-dir", str(run)]
+    assert main(resume) == 0, capsys.readouterr()
     assert (run / "report.md").read_text() == text and len(world.requests) == 1
+    # A wrong id touches nothing.
+    store = (run / "store.db").stat().st_size
+    assert main(["fix", "--resume", "typo", "--run-dir", str(run)]) == 1
+    assert (run / "store.db").stat().st_size == store
+    assert (run / "report.md").read_text() == text
 
 
 @pytest.mark.parametrize(
@@ -140,6 +152,14 @@ def test_an_issue_becomes_a_patch_and_a_report(
         ({".agentsandbox.toml": "python = '3.12'\n"}, "needs `install`"),
         ({".agentsandbox.toml": CONFIG.replace("pip install -q -e .", "exit 9")}, "exit 9"),
         ({".agentsandbox.toml": CONFIG.replace("pytest -q", "pytest nowhere")}, "don't run"),
+        # The repo's command works, the pipeline's own doesn't: no money is spent on it.
+        (
+            {
+                "tests/conftest.py": "import os\nassert os.environ.get('X')\n",
+                ".agentsandbox.toml": CONFIG.replace("python -m pytest", "X=1 python -m pytest"),
+            },
+            "don't run",
+        ),
     ],
 )
 def test_a_repo_that_cannot_work_stops_before_any_model_call(
@@ -150,14 +170,14 @@ def test_a_repo_that_cannot_work_stops_before_any_model_call(
     assert _fix(run) == 1
     assert why in (run / "report.md").read_text()
     assert not (run / "store.db").exists(), "the pipeline started"
-    _nothing_left(run.name)
+    _nothing_left(run)
 
 
 @pytest.mark.parametrize("when", ["build", "pipeline"])
 def test_a_killed_run_resumes(world: FakeGitHub, tmp_path: Path, when: str) -> None:
     slow = CONFIG.replace("pip install -q -e .", "sleep 8 && pip install -q -e .")
     _origin(tmp_path, **({".agentsandbox.toml": slow} if when == "build" else {}))
-    run = tmp_path / f"fix-kill-{when}-{os.getpid()}"
+    run = tmp_path / f"fix-kill-{when}"
     cmd = [sys.executable, "-m", "agentsandbox.fix.__main__", "fix"]
     where = ["--model", "fake", "--run-dir", str(run)]
     env = {**os.environ}
@@ -167,7 +187,9 @@ def test_a_killed_run_resumes(world: FakeGitHub, tmp_path: Path, when: str) -> N
     def reached() -> bool:
         if when == "pipeline":
             return (run / "issue-1.jsonl").exists()
-        return bool(_docker("ps", "-q", "--filter", f"name=asbx-fix-{run.name}-.*-install"))
+        if not (run / "fix.json").exists():
+            return False
+        return bool(_docker("ps", "-q", "--filter", f"name=asbx-fix-{_run_id(run)}-.*-install"))
 
     deadline = time.monotonic() + 240
     while not reached():
@@ -177,10 +199,29 @@ def test_a_killed_run_resumes(world: FakeGitHub, tmp_path: Path, when: str) -> N
     proc.wait()
 
     done = subprocess.run(
-        [*cmd, "--resume", run.name, "--run-dir", str(run)], env=env, capture_output=True,
+        [*cmd, "--resume", _run_id(run), "--run-dir", str(run)], env=env, capture_output=True,
         text=True, timeout=300,
     )  # fmt: skip
     assert done.returncode == 0, done.stdout + done.stderr
     assert "enough for a pull request" in (run / "report.md").read_text()
-    _nothing_left(run.name)
+    _nothing_left(run)
     _no_token_in(run)
+
+
+def test_a_run_killed_while_reporting_resumes(
+    world: FakeGitHub, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _origin(tmp_path)
+    run = tmp_path / "fix-kill-report"
+
+    def die(*args: object) -> bool:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr("agentsandbox.fix.__main__._write_report", die)
+        with pytest.raises(KeyboardInterrupt):
+            _fix(run)
+    assert not (run / "report.md").exists()
+    assert main(["fix", "--resume", _run_id(run), "--run-dir", str(run)]) == 0
+    assert "enough for a pull request" in (run / "report.md").read_text()
+    _nothing_left(run)

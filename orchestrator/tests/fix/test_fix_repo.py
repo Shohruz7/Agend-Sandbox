@@ -74,3 +74,29 @@ def test_a_repo_that_is_too_big(tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     monkeypatch.setattr("agentsandbox.fix.repo.MAX_BYTES", 10)
     with pytest.raises(FixError, match="too big"):
         clone(str(origin), tmp_path / "c")
+
+
+@pytest.mark.parametrize("other", ["Dir", "DIR"])
+def test_names_that_are_one_file_on_macos_are_refused(tmp_path: Path, other: str) -> None:
+    # Made in the index, so the test works on a case-insensitive disk too.
+    origin = make_repo(tmp_path / "o", {"dir": "x"})
+    blob = subprocess.run(
+        ["git", "rev-parse", "HEAD:dir"], cwd=origin, capture_output=True, text=True, check=True
+    ).stdout.strip()
+    for cmd in (
+        ["update-index", "--add", "--cacheinfo", f"100644,{blob},{other}/id_rsa"],
+        ["-c", "user.name=t", "-c", "user.email=t@t", "commit", "-qm", "x"],
+    ):
+        subprocess.run(["git", *cmd], cwd=origin, check=True)
+    with pytest.raises(FixError, match="differ only in case|git failed|not the plain file"):
+        clone(str(origin), tmp_path / "c")
+
+
+def test_a_file_behind_a_link_is_never_read(tmp_path: Path) -> None:
+    origin = make_repo(tmp_path / "o", {"d/secret": "x"})
+    co = clone(str(origin), tmp_path / "c")
+    outside = tmp_path / "outside"
+    (co.path / "d").rename(outside)
+    (co.path / "d").symlink_to(outside)
+    with pytest.raises(FixError, match="behind a link"):
+        load(co.path)
