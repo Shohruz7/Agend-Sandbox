@@ -70,7 +70,7 @@ It is always a **draft**, on a new branch `agentsandbox/issue-<number>-<run id>`
 ### Keeping pushed code away from CI secrets
 A branch in the same repo runs that repo's workflows, with its secrets, before anyone has read the code.
 - The last commit's message holds `[skip ci]`, which GitHub honours for `push` and `pull_request` workflows. The reviewer starts CI by pushing a commit, after reading the diff.
-- It does **not** stop `pull_request_target`. If a workflow in the repo uses a trigger the marker doesn't stop (`pull_request_target`, `create`), no pull request is opened and the report says why.
+- It does **not** stop `pull_request_target`. If a workflow in the repo uses a trigger the marker doesn't stop (`pull_request_target`, `create`, `pull_request_review`, `pull_request_review_comment`), or one that can't be read with certainty, no pull request is opened and the report says why. Workflows are read at the base commit and on the default branch. `issue_comment` and the like run only the default branch's own files, and are allowed.
 - The pull request says that a squash merge must drop `[skip ci]` from its message, or CI on the main branch is skipped too.
 
 ### One pull request per run

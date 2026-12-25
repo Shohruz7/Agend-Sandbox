@@ -16,6 +16,7 @@ import shutil
 import sys
 import tarfile
 import time
+import uuid
 from collections.abc import Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
@@ -24,7 +25,7 @@ from typing import Any
 
 from agentsandbox.client import AsyncSandboxdClient, SandboxdError
 from agentsandbox.devtools.sandboxd import REPO_ROOT, SandboxdUnavailable, spawn_sandboxd
-from agentsandbox.fix import FixError, build, repo, report
+from agentsandbox.fix import FixError, build, publish, repo, report
 from agentsandbox.fix.github import API, GitHub
 from agentsandbox.fix.source import GitHubSource, Issue, parse_issue_url
 from agentsandbox.fix.suite import ENV, PLAN, FixSuite, task_id
@@ -95,7 +96,7 @@ async def _check_base(socket: str, image: str, run_dir: Path, command: str) -> N
     async with AsyncSandboxdClient(socket, default_exec_timeout_s=120) as client:
         await _isolated(client)  # before any of the repo's code runs
         ops = FixSuite(run_dir).ops(client, image, labels={"role": "check"})
-        ws = await ops.create(from_snapshot=None, key=f"base-{run_dir.name}-{os.getpid()}")
+        ws = await ops.create(from_snapshot=None, key=f"base-{uuid.uuid4().hex}")
         try:
             await ops.setup(ws, {})
             for argv in (["sh", "-c", command], RUNNERS["pytest"].command([])):
@@ -186,6 +187,15 @@ def _write_report(run_dir: Path, text: str, token: str) -> bool:
     return clean
 
 
+class _Unpublished(Exception):
+    """The run finished and its report is written; only publishing failed."""
+
+
+def _report_or_fail(run_dir: Path, text: str, token: str) -> None:
+    if not _write_report(run_dir, text, token):
+        raise FixError("the result holds something shaped like a secret")
+
+
 def fix(args: argparse.Namespace, token: str, run_dir: Path, run_id: str) -> None:
     api = os.environ.get("ASBX_GITHUB_API", API)
     if args.resume:
@@ -207,6 +217,7 @@ def fix(args: argparse.Namespace, token: str, run_dir: Path, run_id: str) -> Non
             "config": config_name,
             "model": model,
             "max_usd": args.max_usd,
+            "started": int(time.time()),  # the commits' date: the same on every retry
         }
         _save(run_dir, plan)
     issue = Issue(**plan["issue"])
@@ -233,11 +244,44 @@ def fix(args: argparse.Namespace, token: str, run_dir: Path, run_id: str) -> Non
         summary = asyncio.run(_pipeline(socket, run_dir, run_id, plan, task_id(issue)))
 
     result = asyncio.run(_result(run_dir, plan, summary, issue))
+    failed = False
     why = report.refusal(result)
-    note = f"No pull request: {why}." if why else "The evidence is enough for a pull request."
-    if not _write_report(run_dir, report.report(result, note), token):
-        raise FixError("the result holds something shaped like a secret")
+    if why:
+        note = f"No pull request: {why}."
+    elif url := plan.get("pull_request"):
+        note = f"Draft pull request: {url}"
+    elif not token:
+        note = "No pull request: GITHUB_TOKEN is not set. The evidence is enough for one."
+    else:
+        # Written first: whatever happens while publishing, the result is on disk.
+        _report_or_fail(run_dir, report.report(result, "No pull request yet."), token)
+        try:
+            with _sandboxd(args, run_dir, run_id) as socket:
+                changes = asyncio.run(
+                    publish.file_changes(socket, plan["image"], run_dir, result.patch)
+                )
+            publish.check_against(checkout, changes)
+            github = GitHub(token, api)
+            try:
+                url = publish.publish(
+                    github, issue, result, changes, plan["started"],
+                    secrets=(token, os.environ.get("DEEPSEEK_API_KEY", "")),
+                )  # fmt: skip
+            finally:
+                github.close()
+            plan["pull_request"] = url
+            _save(run_dir, plan)
+            note = f"Draft pull request: {url}"
+        except Exception as e:  # noqa: BLE001 - an odd answer must not lose the report
+            failed, note = True, f"No pull request: {type(e).__name__}: {e}."
+    _report_or_fail(run_dir, report.report(result, note), token)
+    if failed:
+        raise _Unpublished(note)
     print(note)
+
+
+def _printable(text: str) -> str:
+    return "".join(c for c in text if c.isprintable() or c in "\n\t")
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -256,6 +300,9 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif json.loads((run_dir / PLAN).read_text())["run_id"] != args.resume:
             raise FixError(f"{run_dir} holds another run than {args.resume}")
         fix(args, token, run_dir, run_id)
+    except _Unpublished as e:
+        print(f"error: {_printable(str(e))}\ntry again with --resume {run_id}", file=sys.stderr)
+        return 1
     except (
         FixError,
         RunError,
@@ -271,7 +318,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         ValueError,
     ) as e:
         # The repo's output may be in it: no control characters reach the terminal.
-        why = "".join(c for c in str(e) if c.isprintable() or c in "\n\t")
+        why = _printable(str(e))
         print(f"error: {why}", file=sys.stderr)
         # Not over another run's report: only the run that owns the folder writes one.
         plan = run_dir / PLAN

@@ -79,6 +79,7 @@ class Change:
     status: str  # git's letter: A, M, D, T
     regular: bool  # a plain file now (not a symlink, a submodule or deleted)
     blob: str  # git's id of its content now
+    mode: str = "100644"  # git's mode now
 
 
 @dataclass(frozen=True)
@@ -184,7 +185,7 @@ def parse_raw_diff(out: str) -> list[Change]:
     """`git diff --raw -z`: `:<old mode> <new mode> <old> <new> <status>`, then the path."""
     fields = out.split("\0")
     return [
-        Change(path, meta.split()[4][0], meta.split()[1] in _REGULAR, meta.split()[3])
+        Change(path, meta.split()[4][0], meta.split()[1] in _REGULAR, *meta.split()[3:0:-2])
         for meta, path in zip(fields[::2], fields[1::2], strict=False)
         if not _CACHES.search(path)
     ]

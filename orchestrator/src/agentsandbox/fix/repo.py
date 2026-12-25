@@ -27,6 +27,7 @@ class Checkout:
     commit: str
     tracked: tuple[str, ...]  # every file and link; no submodules
     regular: tuple[str, ...]  # the plain files among them
+    submodules: tuple[str, ...] = ()
 
     def files(self) -> dict[str, bytes]:
         return {p: (self.path / p).read_bytes() for p in self.regular}
@@ -94,6 +95,7 @@ def load(path: Path, commit: str | None = None) -> Checkout:
         raise FixError(f"the clone is at {head}, not the run's commit {commit}")
     tracked: list[str] = []
     regular: list[str] = []
+    submodules: list[str] = []
     size = 0
     spelled: dict[str, str] = {}  # as macOS would compare names -> as the repo spells them
     root = path.resolve()
@@ -106,7 +108,8 @@ def load(path: Path, commit: str | None = None) -> Checkout:
         _check_spelling(spelled, name)
     for mode, name in entries:
         if mode not in (*_FILE_MODES, _LINK):
-            continue  # a submodule
+            submodules.append(name)
+            continue
         try:
             name.encode()
         except UnicodeEncodeError as e:
@@ -123,4 +126,4 @@ def load(path: Path, commit: str | None = None) -> Checkout:
             size += info.st_size
         if len(tracked) > MAX_FILES or size > MAX_BYTES:
             raise FixError(f"the repo is too big ({MAX_FILES} files, {MAX_BYTES >> 20} MB)")
-    return Checkout(path, head, tuple(tracked), tuple(regular))
+    return Checkout(path, head, tuple(tracked), tuple(regular), tuple(submodules))

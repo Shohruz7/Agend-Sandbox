@@ -7,3 +7,5 @@
 - **`fix`: the repo size limit applies after the clone,** so a huge repo is downloaded before it is refused.
 - **`fix`: killing only the `agentsandbox` process leaves its `sandboxd` running.** `--resume` cleans up the run's sandboxes, but not the old daemon.
 - **`fix`: nothing removes old `agentsandbox/fix:*` images.**
+- **`fix`: the workflow check can't see third-party CI or apps** that build a new branch without GitHub Actions. Check the target repo's settings before publishing to it.
+- **`fix`: the fake GitHub is our reading of the API.** The demo is the first contact with the real one; look at the repo's Actions tab right after it.
