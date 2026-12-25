@@ -87,7 +87,8 @@ The `fix` command publishes after the workers have finished, because engine step
 - Harder: a proxy and a multi-step build to maintain and clean up; first runs on a repo are slow, with no layer cache; required checks on the pull request stay pending until someone pushes a commit.
 - **Not supported at first:** repos that need system packages, a private index, git dependencies, or files built inside the source tree (compiled extensions), because only the virtual environment is kept.
 - **Left over:** a malicious package can put anything into the virtual environment, and can then fake test results. It can't reach a key or the network. The evidence is a help to the reviewer, not proof.
-- **Unverified, to check in M12b:** which permission reading an issue's label events needs; that a gVisor container's volume limit holds during an install; `pip install -e` with the workspace as built here.
+- **Checked while building (2026-12-24):** `pip install -e` imports the sandbox's workspace copy. The volume limit holds under gVisor, but Docker keys quotas by path: a volume recreated under a removed volume's name silently gets **no limit**, so every build attempt uses new names.
+- **Unverified, to check in M12c:** which permission reading an issue's label events needs.
 - Revisit if: many repos fail for one of the unsupported reasons; the proxy needs more than a few hosts; or several people use this, in which case a GitHub App should replace the personal token.
 
 ## Interview angle

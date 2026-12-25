@@ -1,0 +1,16 @@
+# The base of every `fix` image: our tools only, never the repo's code (ADR 0015). Built
+# with no context: docker build --build-arg PYTHON=python:3.12-slim@sha256:... - < this file
+# Same pins as tasks/toy/Dockerfile; a Debian point release that drops one fails loudly.
+ARG PYTHON
+FROM ${PYTHON}
+
+RUN apt-get update \
+ && apt-get install -y --no-install-recommends \
+      git=1:2.47.3-0+deb13u1 \
+      ripgrep=14.1.1-1+b4 \
+ && rm -rf /var/lib/apt/lists/*
+
+RUN pip install --no-cache-dir --disable-pip-version-check pytest==9.2.0
+
+ENV GIT_CONFIG_NOSYSTEM=1 \
+    PYTHONDONTWRITEBYTECODE=1
