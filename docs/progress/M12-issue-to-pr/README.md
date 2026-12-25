@@ -1,6 +1,6 @@
 # M12: Issue to pull request
 
-[Task](../../tasks/M12.md) · [decisions](decisions.md) · [follow-ups](followups.md) · [PR description, M12a](pr-description-m12a.md)
+[Task](../../tasks/M12.md) · [decisions](decisions.md) · [follow-ups](followups.md) · [PR description, M12a](pr-description-m12a.md) · [M12b, first PR](pr-description-m12b-report.md)
 
 ## M12a: agent fixes (done 2026-12-24, PR #14)
 - **Budgets:** $0.25 per task is the main limit, 10,000,000 tokens the backstop. The per-job cap of a paid round follows it, and so do the defaults in `eval.yml`.
@@ -23,3 +23,18 @@ Run by the human at `450dd86` (clean tree), under gVisor, all calls off-peak, ha
 - The first recording cost $0.018204585 for the same tasks (`bench/results/toy-coder-deepseek-flash-20261210-b342994.json`). One run each, so this is not a measured saving.
 - 2 of 13 `apply_patch` calls failed, both unified diffs whose context didn't match.
 - **To record again:** record into an empty folder with `--cassette-dir`, since a recording never overwrites, then copy the files over. It needs the Lima VM (`ASBX_WORKSPACE=volume`).
+
+## M12b, first half: issue to patch and report (2026-12-24, CI pending)
+`agentsandbox fix <issue URL>` reads the issue, clones the repo, builds its dependency image under gVisor, checks that its tests run, runs the pipeline and writes `.runs/<run id>/report.md`. It opens no pull request yet.
+
+The repo needs `.agentsandbox.toml` at its root:
+
+```toml
+python = "3.12"                  # 3.10 to 3.13
+install = "pip install -e ."
+test = "python -m pytest"
+```
+
+It needs Docker with gVisor (on the Mac, the Lima VM), `cargo build -p sandboxd`, `--max-usd` and `DEEPSEEK_API_KEY`. `GITHUB_TOKEN` is optional for reading a public issue.
+
+Checked on 2026-12-24 under gVisor in the Lima VM: 868 passed and 2 skipped in the orchestrator's tests, the e2e tests passed, and `make lint` is clean. The Rust and bench tests were not rerun: no Rust or bench file changed. `sandboxd` didn't change, so `make escape` wasn't needed. **Never tried on a real GitHub repo or with a real model.**
