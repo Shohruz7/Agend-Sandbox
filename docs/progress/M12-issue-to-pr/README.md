@@ -39,7 +39,7 @@ It needs Docker with gVisor (on the Mac, the Lima VM), `cargo build -p sandboxd`
 
 Checked on 2026-12-24 under gVisor in the Lima VM: 868 passed and 2 skipped in the orchestrator's tests, the e2e tests passed, and `make lint` is clean. The Rust and bench tests were not rerun: no Rust or bench file changed. `sandboxd` didn't change, so `make escape` wasn't needed. **Never tried on a real GitHub repo or with a real model.**
 
-## M12b, second half: the draft pull request (2026-12-25, CI pending)
+## M12b, second half: the draft pull request (2026-12-25, PR #16, CI green)
 When the evidence rule is met and `GITHUB_TOKEN` is set, the command creates a new branch with two commits (the patch, then the tester's tests, ending `[skip ci]`) and opens a draft pull request. Anything else ends in the report, with the reason.
 
 The token: fine-grained, only the target repo, **Issues read, Contents write, Pull requests write, no Workflows**.
@@ -54,3 +54,9 @@ The token: fine-grained, only the target repo, **Issues read, Contents write, Pu
 | Demo on a real repo | **not done: needs the human** |
 
 Checked on 2026-12-25 under gVisor in the Lima VM: 126 tests in `tests/fix` pass and `make lint` is clean. The full run before the last fix had 908 passed, 2 skipped and 1 failed, and that failure is the one fixed. The e2e tests passed. **Only ever run against a fake GitHub.**
+
+## Pilot after M12a (2026-12-26, GitHub run 51874350873, `full`, 5 tasks)
+
+- 5/5 resolved by the official grader for $0.283840746 (`bench/results/m12-pilot/swebench-full-deepseek-flash-20261226-6fcf2cd.json`, commit `6fcf2cd`, gVisor).
+- The same five tasks in M8's round: 3 resolved; `astropy-13977` and `django-14007` ended `budget_exceeded:tokens` (`bench/results/m8-round/`).
+- Five tasks, one run: not evidence of a higher resolve rate.
