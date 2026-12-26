@@ -62,6 +62,32 @@ SWE-bench Verified has known problems: OpenAI stopped reporting it in February 2
 - Weak point: 50 tasks can only show a large difference. If `full` gains 5 tasks and loses none, the exact McNemar test gives p = 0.0625.
 - Revisit if: the import check fails for a whole repo; many tasks need replacing; or a clean, maintained alternative to Verified appears.
 
+## Amendment (2026-12-26, accepted): a held-out round of 150 tasks
+**Why.** The M12a fixes were designed from failures on the 50, so their 40/50 is a tuned result. There `coder-retry` against `full` gave p = 0.0654 (`bench/results/m12-round/comparison.md`).
+
+**Tasks.** `subsets/heldout-150.txt`: proportional per repo over the Verified tasks outside the 50 and outside `pallets__flask-5014` (seen in the M7 spike), seed `heldout-150`, unusable tasks replaced as above. A task the official harness marks resolved for a patch that fixes nothing is unusable too (`django__django-7530`, seen in the fake-model rehearsal). Committed before any model sees one of them. "Held out" means from our tuning, not from the model's training data.
+
+**Fixed before the run:**
+- Configs: `coder`, `coder-retry`, `full`. Model `deepseek-flash`, $0.25 per job, prompts and configs as on `main`.
+- One round, in three parts (`heldout:1`, `heldout:2`, `heldout:3`) dispatched from the same commit, all configs interleaved. A part is one GitHub run, because a job matrix holds 256 jobs.
+- Primary test: `coder-retry` against `full`, exact McNemar, two-sided, 0.05. Secondary: `coder` against `full`, reported as secondary.
+- Resolved is counted out of all 150. Every result is published, significant or not.
+- No tasks added, no rerun to get another answer, and no pooling with the 50. Only infrastructure failures are re-run (ADR 0012).
+
+**How to run it.**
+- Dispatch `eval.yml` three times from `main`, back to back: `configs=coder,coder-retry,full` (not the default `all`), `tasks=heldout:N`, `model=deepseek-flash`, `cap_usd=0.25`, `max_total_usd=37.5`. Check that the three runs have the same commit before approving any, and merge nothing into `main` until they finish. Check the DeepSeek balance before dispatching and before any re-run.
+- Each run's own results cover only its 50 tasks: don't commit or cite them. The result is one merge over all three, from `orchestrator/`, with R1-R3 the run ids:
+```
+for id in R1 R2 R3; do gh run download $id -p 'run.*' -p 'started.*' -p 'grades.*' -D ../.runs/heldout/$id; done
+uv run python -m agentsandbox.eval.round merge ../.runs/heldout --configs coder,coder-retry,full \
+  --tasks "$(paste -sd, src/agentsandbox/eval/subsets/heldout-150.txt)" \
+  --run-id heldout-R1 --cap 0.25 --out ../bench/results/heldout-round
+uv run python -m agentsandbox.eval.compare ../bench/results/heldout-round/swebench-*.json --out ../bench/results/heldout-round/comparison.md
+```
+- Rehearse first with `model=fake` (free) and merge with `--cap 0`.
+
+**Limit.** If `full` wins 18% of tasks and loses 4%, as on the 50, 150 tasks give p < 0.05 about 96 times in 100. If it wins 14% and loses 6%, only about 52.
+
 ## Interview angle
 - **Q: How do you know your tests ran the patched code?** A: By default they wouldn't have. The images install the project from another path, and tests there pass or fail on the old code without any error. I link that path to the workspace and check, for every task, where the import really comes from.
 - **Q: Why use a benchmark OpenAI dropped?** A: My claim is about the difference between two pipelines on the same tasks and model, not about a score. Contamination can shrink that difference, so I say so next to the number.

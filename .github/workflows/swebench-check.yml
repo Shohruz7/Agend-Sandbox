@@ -1,4 +1,4 @@
-# Does every task of the SWE-bench subset work in our sandbox (ADR 0009)? Under gVisor: the
+# Does every task of the SWE-bench lists (the 50 and the held-out 150) work in our sandbox (ADR 0009)? Under gVisor: the
 # project imports from the workspace, and the gold patch fixes the hidden tests. No model, no
 # secrets. Runs when the subset, the image or the test runners change.
 name: swebench-check
@@ -29,17 +29,29 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # part/parts splits Django, which is nearly half of the subset.
+        # part/parts splits a repo so that a job holds about ten tasks of the two lists.
         include:
-          - {repo: django, part: 0, parts: 3}
-          - {repo: django, part: 1, parts: 3}
-          - {repo: django, part: 2, parts: 3}
-          - {repo: sympy, part: 0, parts: 1}
-          - {repo: sphinx-doc, part: 0, parts: 1}
-          - {repo: matplotlib, part: 0, parts: 1}
-          - {repo: scikit-learn, part: 0, parts: 1}
-          - {repo: "astropy|pydata", part: 0, parts: 1}
-          - {repo: "pytest-dev|pylint-dev|psf", part: 0, parts: 1}
+          - {repo: django, part: 0, parts: 9}
+          - {repo: django, part: 1, parts: 9}
+          - {repo: django, part: 2, parts: 9}
+          - {repo: django, part: 3, parts: 9}
+          - {repo: django, part: 4, parts: 9}
+          - {repo: django, part: 5, parts: 9}
+          - {repo: django, part: 6, parts: 9}
+          - {repo: django, part: 7, parts: 9}
+          - {repo: django, part: 8, parts: 9}
+          - {repo: sympy, part: 0, parts: 3}
+          - {repo: sympy, part: 1, parts: 3}
+          - {repo: sympy, part: 2, parts: 3}
+          - {repo: sphinx-doc, part: 0, parts: 2}
+          - {repo: sphinx-doc, part: 1, parts: 2}
+          - {repo: matplotlib, part: 0, parts: 2}
+          - {repo: matplotlib, part: 1, parts: 2}
+          - {repo: scikit-learn, part: 0, parts: 2}
+          - {repo: scikit-learn, part: 1, parts: 2}
+          - {repo: "astropy|pydata", part: 0, parts: 2}
+          - {repo: "astropy|pydata", part: 1, parts: 2}
+          - {repo: "pytest-dev|pylint-dev|psf|pallets|mwaskom", part: 0, parts: 1}
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -78,7 +90,7 @@ jobs:
           ASBX_WORKSPACE: volume
         run: |
           failed=0 ran=
-          ids=$(grep -E '^(${{ matrix.repo }})__' src/agentsandbox/eval/subsets/verified-50.txt | awk 'NR % ${{ matrix.parts }} == ${{ matrix.part }}')
+          ids=$(cat src/agentsandbox/eval/subsets/*.txt | grep -E '^(${{ matrix.repo }})__' | awk 'NR % ${{ matrix.parts }} == ${{ matrix.part }}')
           for id in $ids; do
             uv run python -m agentsandbox.eval.prepare images --ids "$id" >/dev/null &&
               uv run python -m agentsandbox.eval.prepare check --ids "$id" || failed=1

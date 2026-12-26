@@ -23,6 +23,7 @@ from agentsandbox.workflow.ops import DockerOps
 CACHE = Path(__file__).resolve().parents[4] / ".cache" / "swebench"
 DATASET_FILE = CACHE / "grader" / "dataset.json"  # the pinned revision, for the harness
 SUBSET = Path(__file__).parent / "subsets" / "verified-50.txt"
+HELDOUT = SUBSET.with_name("heldout-150.txt")  # ADR 0009: never tuned on
 TRACKED = "/testbed.files"
 REPO_DIR = "/testbed.orig"  # where the derived image keeps the repo (Dockerfile.swebench)
 LIMITS = Limits(cpus=2, mem_mb=4096, disk_mb=2048)
@@ -74,7 +75,8 @@ class Repo:
 
 REPOS: Mapping[str, Repo] = {
     "astropy/astropy": Repo("astropy"),
-    "django/django": Repo("django", "django"),
+    # Old images install a copy, and `tests/runtests.py` doesn't put the repo on the path.
+    "django/django": Repo("django", "django", env={"PYTHONPATH": "/workspace"}),
     "matplotlib/matplotlib": Repo("matplotlib"),
     "mwaskom/seaborn": Repo("seaborn"),
     "pallets/flask": Repo("flask"),

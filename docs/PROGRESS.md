@@ -72,6 +72,7 @@ No milestone or ADR changes.
 | 2026-12-24 | M12: a pull request needs an approved patch and a new test that fails before it and passes after; `full` by default; label starts by polling; the pull request shows only the run id | [M12 task](tasks/M12.md) |
 | 2026-12-24 | M12a: cost ($0.25 per task) is the main budget, tokens (10,000,000) a backstop; planner 15 turns with a wrap-up message; conversations are not shortened, because it breaks the prompt cache | [0007](adr/0007-retry-feedback-submission-budgets.md) amendment |
 | 2026-12-24 | M12b: dependencies install under gVisor, with only PyPI reachable, and no fallback to runc; branches and draft pull requests through GitHub's API with a fine-grained token; `[skip ci]` on pushed code; labels by polling | [0015](adr/0015-issue-to-pull-request.md) |
+| 2026-12-26 | A held-out round of 150 unused Verified tasks (`coder`, `coder-retry`, `full`), run once; main test `coder-retry` vs `full`, analysis fixed before any model sees them | [0009](adr/0009-eval-dataset-grading-and-statistics.md) amendment |
 
 ## Open questions for the human
 - M8: turn admin bypass off for the `paid-eval` environment (ADR 0012 asks for it).
