@@ -114,6 +114,7 @@ scikit-learn__scikit-learn-25931
 scikit-learn__scikit-learn-26194
 scikit-learn__scikit-learn-9288
 sphinx-doc__sphinx-10435
+sphinx-doc__sphinx-10449
 sphinx-doc__sphinx-10614
 sphinx-doc__sphinx-11445
 sphinx-doc__sphinx-11510
@@ -121,7 +122,6 @@ sphinx-doc__sphinx-7440
 sphinx-doc__sphinx-7462
 sphinx-doc__sphinx-7590
 sphinx-doc__sphinx-7910
-sphinx-doc__sphinx-7985
 sphinx-doc__sphinx-8265
 sphinx-doc__sphinx-8269
 sphinx-doc__sphinx-9229

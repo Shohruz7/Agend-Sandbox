@@ -75,7 +75,8 @@ class Repo:
 
 REPOS: Mapping[str, Repo] = {
     "astropy/astropy": Repo("astropy"),
-    "django/django": Repo("django", "django"),
+    # Old images install a copy, and `tests/runtests.py` doesn't put the repo on the path.
+    "django/django": Repo("django", "django", env={"PYTHONPATH": "/workspace"}),
     "matplotlib/matplotlib": Repo("matplotlib"),
     "mwaskom/seaborn": Repo("seaborn"),
     "pallets/flask": Repo("flask"),
