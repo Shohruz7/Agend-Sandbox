@@ -105,8 +105,8 @@ Placeholders on the resume until measured. Fill from results files only.
 
 | Resume claim (placeholder) | SPEC | Real value | Results file | Date |
 |---|---|---|---|---|
-| resolve rate X% → Y% on 50 tasks | §12.1 | No gain: `coder-retry` 28/50, `full` 27/50 (n=50, `deepseek-flash`, p = 1.0, not significant) | `bench/results/m8-round/swebench-coder-retry-deepseek-flash-20261224-142771c.json`, `bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json` | 2026-12-24 |
-| $Z per resolved task | §12.2 | $0.0614 (`coder-retry`), $0.1264 (`full`) | `bench/results/m8-round/swebench-coder-retry-deepseek-flash-20261224-142771c.json`, `bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json` | 2026-12-24 |
+| resolve rate X% → Y% on 50 tasks | §12.1 | After M12a: `coder-retry` 33/50, `full` 40/50 (n=50, `deepseek-flash`, p = 0.0654, not significant). M8, before it: 28/50 and 27/50 | `bench/results/m12-round/swebench-coder-retry-deepseek-flash-20261226-6fcf2cd.json`, `bench/results/m12-round/swebench-full-deepseek-flash-20261226-6fcf2cd.json`, `bench/results/m12-round/comparison.md`; M8 in `bench/results/m8-round/` | 2026-12-26 |
+| $Z per resolved task | §12.2 | $0.0340 (`coder-retry`), $0.0635 (`full`); M8: $0.0614 and $0.1264 | `bench/results/m12-round/comparison.md`, `bench/results/m8-round/comparison.md` | 2026-12-26 |
 | 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | | | |
 | sandbox start X ms → Y ms (warm pool, p50) | §12.3 | (needs gVisor + warm pool on the bench host) | | |
-| reviewer precision vs. official grader (backup metric) | §12.2 | 22/22 approved patches passed, but all 27 submitted passed: not informative | `bench/results/m8-round/comparison.md` | 2026-12-24 |
+| reviewer precision vs. official grader (backup metric) | §12.2 | 28/34 approved patches passed (recall 28/40) | `bench/results/m12-round/comparison.md` | 2026-12-26 |

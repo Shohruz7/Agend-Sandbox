@@ -5,6 +5,10 @@ Methodology and results. Every number here is copied from a file in `bench/resul
 For every experiment record: git commit, model name and version, prompt versions, config file, number of tasks and repetitions, sandbox runtime (runc / gVisor), host type and CPU model, and the SWE-bench harness version.
 
 ## E1: Ablation
+**Latest round (2026-12-26, after the M12a agent fixes, commit `6fcf2cd`):** `coder-retry` 33/50 (95% CI 52% to 78%), `full` 40/50 (68% to 90%), exact McNemar between them p = 0.0654, not significant (`bench/results/m12-round/comparison.md`, which also has cost, per-stage and verification tables). The method is as below, except that the task budget is now $0.25 and not 1,500,000 tokens (ADR 0007, M12a amendment).
+
+The tables and discussion that follow, here and in E2, are the earlier M8 round.
+
 **Only the main comparison was run:** `coder-retry` against `full`, one round each. `coder` and `coder-tester` were not run, and nothing was repeated, so there is no mean or range (SPEC §12.1 asks for both).
 
 | Config | Resolved (n = 50) | 95% CI | Results file |

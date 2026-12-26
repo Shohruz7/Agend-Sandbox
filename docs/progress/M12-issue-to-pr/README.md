@@ -60,3 +60,17 @@ Checked on 2026-12-25 under gVisor in the Lima VM: 126 tests in `tests/fix` pass
 - 5/5 resolved by the official grader for $0.283840746 (`bench/results/m12-pilot/swebench-full-deepseek-flash-20261226-6fcf2cd.json`, commit `6fcf2cd`, gVisor).
 - The same five tasks in M8's round: 3 resolved; `astropy-13977` and `django-14007` ended `budget_exceeded:tokens` (`bench/results/m8-round/`).
 - Five tasks, one run: not evidence of a higher resolve rate.
+
+## Full round after M12a (2026-12-26, GitHub run 51911978481, 50 tasks, commit `6fcf2cd`)
+
+| Config | M8 resolved | Now resolved | M8 cost | Cost now | Newly resolved / lost |
+|---|---|---|---|---|---|
+| `coder-retry` | 28/50 | 33/50 | $1.7196 | $1.1222 | 6 / 1 |
+| `full` | 27/50 | 40/50 | $3.4133 | $2.5419 | 15 / 2 |
+
+- Sources: `bench/results/m12-round/` and `bench/results/m8-round/` (`comparison.md` and the results files). The last column compares the two rounds task by task.
+- `full` against `coder-retry` in this round: p = 0.0654, not significant.
+- No task ended `budget_exceeded`.
+- One job (`full`, `sympy__sympy-21612`) failed on a Docker Hub 502 during the image pull, before any model call, and was re-run.
+- **Limits of the before-and-after comparison:** M12a was designed from M8's failures on these same 50 tasks; one round each, on different days, and the model behind `deepseek-flash` may have changed.
+
