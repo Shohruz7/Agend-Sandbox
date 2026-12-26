@@ -11,15 +11,15 @@ _(3 lines. Fill in once the core is built.)_
 _(diagram goes here; see SPEC.md §5 for the draft)_
 
 ## Results
-One round on 50 SWE-bench Verified tasks, model `deepseek-flash`, 1,500,000 tokens per task, gVisor. Method and breakdowns: [docs/benchmarks.md](docs/benchmarks.md#e1-ablation).
+One round on 50 SWE-bench Verified tasks, model `deepseek-flash`, $0.25 per task, gVisor. Method and breakdowns: [docs/benchmarks.md](docs/benchmarks.md#e1-ablation).
 
 | Config | Resolved (n = 50) | Cost per resolved task | Results file |
 |---|---|---|---|
-| Coder with retries | 28/50 | $0.0614 | [`coder-retry`](bench/results/m8-round/swebench-coder-retry-deepseek-flash-20261224-142771c.json) |
-| Planner, coder, tester, reviewer | 27/50 | $0.1264 | [`full`](bench/results/m8-round/swebench-full-deepseek-flash-20261224-142771c.json) |
+| Coder with retries | 33/50 | $0.0340 | [`coder-retry`](bench/results/m12-round/swebench-coder-retry-deepseek-flash-20261226-6fcf2cd.json) |
+| Planner, coder, tester, reviewer | 40/50 | $0.0635 | [`full`](bench/results/m12-round/swebench-full-deepseek-flash-20261226-6fcf2cd.json) |
 
-- **Resolve rate: not significant** (exact McNemar, p = 1.0000, n = 50, `deepseek-flash`; [`comparison.md`](bench/results/m8-round/comparison.md)). The four-role pipeline solved no more tasks and cost about twice as much.
-- **Submitted patches:** the four-role pipeline submitted 27 and all passed the official grader; the coder with retries submitted 33, of which 28 passed. The other 23 ran out of tokens, so this is not evidence of better filtering (same two files, n = 50, `deepseek-flash`; counts only, no significance test).
+- **The two configs: not significant** (exact McNemar, p = 0.0654, n = 50, `deepseek-flash`; [`comparison.md`](bench/results/m12-round/comparison.md)).
+- **Before the M12a agent fixes** (a cost budget in place of a token budget, a shorter planner, one more patch format) the same tasks gave 28/50 and 27/50 ([M8's `comparison.md`](bench/results/m8-round/comparison.md)). The fixes were designed from that round's failures on these same tasks, so expect a smaller gain on new ones.
 - **Caveat:** SWE-bench Verified has known contamination and flawed tests, so these rates are not absolute scores.
 
 ## Quickstart
@@ -37,7 +37,7 @@ See `docs/adr/`.
 ## Limitations and next steps
 - One round, 50 tasks, one model. Only a large difference would have shown, and the results may not hold for another model.
 - Two of the four configs (`coder`, `coder-tester`) were not run.
-- Every task the four-role pipeline failed ran out of its token budget; a larger budget was not measured.
+- The agent fixes were tuned on the tasks they are measured on; no held-out set was run.
 - SWE-bench Verified has known contamination and flawed tests.
 
 ## Working on this repo with coding agents

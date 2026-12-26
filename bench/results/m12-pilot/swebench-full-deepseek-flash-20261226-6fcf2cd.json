@@ -1,0 +1,651 @@
+{
+ "kind": "swebench-full",
+ "environment": {
+  "git_commit": "6fcf2cdd059021f42a2fced8819f80a844e696eb",
+  "git_dirty": false,
+  "python": "3.14.4",
+  "os": "Linux",
+  "arch": "x86_64",
+  "runtime": "runsc",
+  "isolated": true,
+  "image": "agentsandbox/swebench",
+  "workspace": "volume",
+  "image_id": "",
+  "price_table_checked": "2026-12-09",
+  "price_note": "served by DeepSeek-V4.1-Flash-1017 on the checked date"
+ },
+ "run_id": "51874350873",
+ "model": "deepseek-flash",
+ "cassette": "off",
+ "prompt_version": "coder-v1",
+ "config": {
+  "name": "full",
+  "max_attempts": 3,
+  "planner": true,
+  "check": true,
+  "tester": true,
+  "reviewer": true
+ },
+ "budgets": {
+  "turns": 40,
+  "tool_calls": 200,
+  "tokens": 10000000,
+  "cost_usd": 0.25,
+  "time_s": 3600.0,
+  "run_cost_usd": 0.25
+ },
+ "image": "agentsandbox/swebench",
+ "runtime": "runsc",
+ "isolated": true,
+ "trace_dir": "",
+ "max_usd": 1.25,
+ "workers": 1,
+ "worker_restarts": 0,
+ "snapshots_left": 0,
+ "unfinished": [],
+ "cost_usd": 0.2838407459999999,
+ "records": [
+  {
+   "task_id": "astropy__astropy-13977",
+   "class": "resolved",
+   "outcome": "attempts_exhausted",
+   "policy_case": "best_evidence",
+   "attempts": 1,
+   "cost_usd": 0.07445954999999999,
+   "tokens": 3087822,
+   "active_s": 603.7,
+   "grade": {
+    "status": "resolved",
+    "reason": null,
+    "fail_to_pass_failed": [],
+    "pass_to_pass_failed": []
+   },
+   "touches_compiled": false,
+   "no_baseline": false
+  },
+  {
+   "task_id": "django__django-14007",
+   "class": "resolved",
+   "outcome": "attempts_exhausted",
+   "policy_case": "best_evidence",
+   "attempts": 1,
+   "cost_usd": 0.037171211999999995,
+   "tokens": 1567583,
+   "active_s": 590.4,
+   "grade": {
+    "status": "resolved",
+    "reason": null,
+    "fail_to_pass_failed": [],
+    "pass_to_pass_failed": []
+   },
+   "touches_compiled": false,
+   "no_baseline": false
+  },
+  {
+   "task_id": "django__django-16333",
+   "class": "resolved",
+   "outcome": "submitted",
+   "policy_case": "approved",
+   "attempts": 1,
+   "cost_usd": 0.02982993,
+   "tokens": 1180431,
+   "active_s": 396.6,
+   "grade": {
+    "status": "resolved",
+    "reason": null,
+    "fail_to_pass_failed": [],
+    "pass_to_pass_failed": []
+   },
+   "touches_compiled": false,
+   "no_baseline": false
+  },
+  {
+   "task_id": "pydata__xarray-6461",
+   "class": "resolved",
+   "outcome": "attempts_exhausted",
+   "policy_case": "best_evidence",
+   "attempts": 3,
+   "cost_usd": 0.11325761999999992,
+   "tokens": 4085031,
+   "active_s": 991.3,
+   "grade": {
+    "status": "resolved",
+    "reason": null,
+    "fail_to_pass_failed": [],
+    "pass_to_pass_failed": []
+   },
+   "touches_compiled": false,
+   "no_baseline": false
+  },
+  {
+   "task_id": "sphinx-doc__sphinx-9281",
+   "class": "resolved",
+   "outcome": "submitted",
+   "policy_case": "approved",
+   "attempts": 1,
+   "cost_usd": 0.029122433999999996,
+   "tokens": 1011865,
+   "active_s": 503.7,
+   "grade": {
+    "status": "resolved",
+    "reason": null,
+    "fail_to_pass_failed": [],
+    "pass_to_pass_failed": []
+   },
+   "touches_compiled": false,
+   "no_baseline": false
+  }
+ ],
+ "run_git_commit": "6fcf2cdd059021f42a2fced8819f80a844e696eb",
+ "harness": "swebench==5.0.2",
+ "dataset": {
+  "name": "SWE-bench/SWE-bench_Verified",
+  "revision": "78f471bf655a3137b2e8a75af1501690ec009ec3",
+  "replaced": {
+   "psf__requests-1724": "its hidden test needs httpbin.org; sandboxes have no network"
+  }
+ },
+ "prompts": {
+  "planner": "planner-v1",
+  "coder": "coder-v1",
+  "tester": "tester-v1",
+  "reviewer": "reviewer-v2"
+ },
+ "planned_tasks": 5,
+ "images": {
+  "astropy__astropy-13977": "sha256:075dc6b2b04778c92b68d7828030e43221ff4f0d1a602c20ef19d565aef9a55a swebench/sweb.eval.x86_64.astropy_1776_astropy-13977@sha256:ec43fcbcea2c26b6f74796a177fbbaceb754a1152b0ce47ecbe4fab2e04caca7",
+  "django__django-14007": "sha256:8f131a17fb1b0ed4f6c09bba2f596f4c8fc966448bb9319f16bc5b9152177421 swebench/sweb.eval.x86_64.django_1776_django-14007@sha256:32fb5c7de16d8fe61b08e4a008b602b3a54df8001345fbf9959e2fe9392790b8",
+  "django__django-16333": "sha256:fa168c37cb7457fdcde83c9f18c5a8a978abdefb530fa53d53e6d62cceea8a04 swebench/sweb.eval.x86_64.django_1776_django-16333@sha256:420fc5a360b24e529b22e4b5f920e1dfd808dee5034c2c41d39aff24fd6cc1cc",
+  "pydata__xarray-6461": "sha256:d3d95fbfafcd0bd97b39fe1b41d81ae7dd3019e79da78b8a61d9e38a7c0d7086 swebench/sweb.eval.x86_64.pydata_1776_xarray-6461@sha256:88efae745c9629cc34677c9ff042a8a488c97aae47b915799c4efad2ab603632",
+  "sphinx-doc__sphinx-9281": "sha256:df886ddf8b5f4d853664d4f6a0a8104db35a737ff1d54324de18e2df8e310450 swebench/sweb.eval.x86_64.sphinx-doc_1776_sphinx-9281@sha256:08c9e293bbc73d548670319b2d37ef8eef6bf528b995959f361159c505355f2d"
+ },
+ "lost_spend_usd": 0.0,
+ "lost_spend_is_upper_bound": false,
+ "pipeline_records": [
+  {
+   "solved": false,
+   "coder": {
+    "task_id": "astropy__astropy-13977",
+    "outcome": "attempts_exhausted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 90,
+    "input_tokens": 3012921,
+    "output_tokens": 74901,
+    "cost_usd": 0.07445954999999999,
+    "wall_s": 603.6656729900001,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 4016
+   },
+   "grade": null,
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "baseline_passed": 2416,
+      "ended_by": "submit",
+      "evidence": 16,
+      "patch_sha256": "62ab2e29779e406ff069b89ebd38001d4e6cb3c4832c6d164d086e6140e048db",
+      "reasons": [
+       "review_failed"
+      ]
+     }
+    ],
+    "config": "full",
+    "policy_case": "best_evidence",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.009293309999999999,
+      "input_tokens": 214721,
+      "output_tokens": 8535,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 23,
+      "turns": 13
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.027666137999999993,
+      "input_tokens": 1590147,
+      "output_tokens": 22761,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 51,
+      "turns": 39
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.013612170000000002,
+      "input_tokens": 257567,
+      "output_tokens": 18036,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 17,
+      "turns": 13
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.023887931999999997,
+      "input_tokens": 950486,
+      "output_tokens": 25569,
+      "prompt_version": "reviewer-v2",
+      "role": "reviewer",
+      "tool_calls": 44,
+      "turns": 25
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": false,
+   "coder": {
+    "task_id": "django__django-14007",
+    "outcome": "attempts_exhausted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 94,
+    "input_tokens": 1529038,
+    "output_tokens": 38545,
+    "cost_usd": 0.037171211999999995,
+    "wall_s": 590.3515608400004,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 5052
+   },
+   "grade": null,
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "baseline_passed": 715,
+      "ended_by": "submit",
+      "evidence": 5,
+      "patch_sha256": "0f80d8838ccfe5d7b75ad3cc7368512b2cb54965549e3e7d720fdd7315245fb4",
+      "reasons": [
+       "review_failed"
+      ]
+     }
+    ],
+    "config": "full",
+    "policy_case": "best_evidence",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.006315227999999999,
+      "input_tokens": 163666,
+      "output_tokens": 6206,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 32,
+      "turns": 14
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.007278582000000001,
+      "input_tokens": 280393,
+      "output_tokens": 7826,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 29,
+      "turns": 24
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.015807701999999996,
+      "input_tokens": 705553,
+      "output_tokens": 17828,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 35,
+      "turns": 31
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0077697,
+      "input_tokens": 379426,
+      "output_tokens": 6685,
+      "prompt_version": "reviewer-v2",
+      "role": "reviewer",
+      "tool_calls": 41,
+      "turns": 25
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": false,
+   "coder": {
+    "task_id": "django__django-16333",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 68,
+    "input_tokens": 1149279,
+    "output_tokens": 31152,
+    "cost_usd": 0.02982993,
+    "wall_s": 396.60538150000036,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 2253
+   },
+   "grade": null,
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "baseline_passed": 1086,
+      "ended_by": "submit",
+      "evidence": 3,
+      "patch_sha256": "725f5f3d430b9ed8a17e6a6d1839cdd8baef00555af92e215795bd637362c049",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.005021322,
+      "input_tokens": 126031,
+      "output_tokens": 4552,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 21,
+      "turns": 13
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.002821512,
+      "input_tokens": 107260,
+      "output_tokens": 1972,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 15,
+      "turns": 13
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.019349622000000004,
+      "input_tokens": 880097,
+      "output_tokens": 21804,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 43,
+      "turns": 36
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.0026374740000000003,
+      "input_tokens": 35891,
+      "output_tokens": 2824,
+      "prompt_version": "reviewer-v2",
+      "role": "reviewer",
+      "tool_calls": 11,
+      "turns": 6
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  },
+  {
+   "solved": false,
+   "coder": {
+    "task_id": "pydata__xarray-6461",
+    "outcome": "attempts_exhausted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 169,
+    "input_tokens": 3955050,
+    "output_tokens": 129981,
+    "cost_usd": 0.11325761999999992,
+    "wall_s": 991.2803649080007,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 3088
+   },
+   "grade": null,
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "baseline_passed": 5037,
+      "ended_by": "budget",
+      "evidence": 0,
+      "patch_sha256": "6a0df4e8a1c99c3532d38a1cd18450af5824be2b1b4077a11e2fd3de78db8af5",
+      "reasons": [
+       "coder_test_failed",
+       "budget_exceeded:turns"
+      ]
+     },
+     {
+      "attempt": 2,
+      "baseline_passed": 5037,
+      "ended_by": "submit",
+      "evidence": 13,
+      "patch_sha256": "2830ef518292534fca833bff2424d19f46757d17c19cd68c462b0753ca4303f1",
+      "reasons": [
+       "changes_requested"
+      ]
+     },
+     {
+      "attempt": 3,
+      "baseline_passed": 5037,
+      "ended_by": "submit",
+      "evidence": 9,
+      "patch_sha256": "01e215748f50fac60821802c7e27fb092bc0c82210e6b18c7463d9a54f63177e",
+      "reasons": [
+       "review_failed"
+      ]
+     }
+    ],
+    "config": "full",
+    "policy_case": "best_evidence",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0053063400000000005,
+      "input_tokens": 136510,
+      "output_tokens": 4822,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 20,
+      "turns": 14
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.024337332000000007,
+      "input_tokens": 1036382,
+      "output_tokens": 29932,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 44,
+      "turns": 40
+     },
+     {
+      "attempt": 2,
+      "cost_usd": 0.004516848,
+      "input_tokens": 151844,
+      "output_tokens": 4753,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 18,
+      "turns": 16
+     },
+     {
+      "attempt": 2,
+      "cost_usd": 0.008408376,
+      "input_tokens": 193064,
+      "output_tokens": 9307,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 15,
+      "turns": 14
+     },
+     {
+      "attempt": 2,
+      "cost_usd": 0.01476018,
+      "input_tokens": 382802,
+      "output_tokens": 15767,
+      "prompt_version": "reviewer-v2",
+      "role": "reviewer",
+      "tool_calls": 27,
+      "turns": 18
+     },
+     {
+      "attempt": 3,
+      "cost_usd": 0.026565684,
+      "input_tokens": 1091598,
+      "output_tokens": 32480,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 46,
+      "turns": 30
+     },
+     {
+      "attempt": 3,
+      "cost_usd": 0.010552566,
+      "input_tokens": 187673,
+      "output_tokens": 13758,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 15,
+      "turns": 12
+     },
+     {
+      "attempt": 3,
+      "cost_usd": 0.018810293999999998,
+      "input_tokens": 775177,
+      "output_tokens": 19162,
+      "prompt_version": "reviewer-v2",
+      "role": "reviewer",
+      "tool_calls": 45,
+      "turns": 25
+     }
+    ],
+    "submitted_attempt": 2
+   }
+  },
+  {
+   "solved": false,
+   "coder": {
+    "task_id": "sphinx-doc__sphinx-9281",
+    "outcome": "submitted",
+    "ended_by": "submit",
+    "patch_truncated": false,
+    "turns": 74,
+    "input_tokens": 983339,
+    "output_tokens": 28526,
+    "cost_usd": 0.029122433999999996,
+    "wall_s": 503.6994867400008,
+    "prompt_version": "coder-v1",
+    "models_returned": [
+     "deepseek-flash"
+    ],
+    "error": null,
+    "cleanup_error": null,
+    "patch_bytes": 2878
+   },
+   "grade": null,
+   "grade_error": null,
+   "cassette_error": null,
+   "pipeline": {
+    "attempts": [
+     {
+      "attempt": 1,
+      "baseline_passed": 845,
+      "ended_by": "submit",
+      "evidence": 8,
+      "patch_sha256": "3ece2331956ca8103150f08c1a9cb1d19a114f8fc990dfb89d18dbc9c79e9e5b",
+      "reasons": []
+     }
+    ],
+    "config": "full",
+    "policy_case": "approved",
+    "sessions": [
+     {
+      "attempt": 1,
+      "cost_usd": 0.0064941899999999995,
+      "input_tokens": 160653,
+      "output_tokens": 5470,
+      "prompt_version": "planner-v1",
+      "role": "planner",
+      "tool_calls": 24,
+      "turns": 13
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.006590496,
+      "input_tokens": 310672,
+      "output_tokens": 6040,
+      "prompt_version": "coder-v1",
+      "role": "coder",
+      "tool_calls": 32,
+      "turns": 28
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.009417455999999998,
+      "input_tokens": 431240,
+      "output_tokens": 9304,
+      "prompt_version": "tester-v1",
+      "role": "tester",
+      "tool_calls": 31,
+      "turns": 26
+     },
+     {
+      "attempt": 1,
+      "cost_usd": 0.006620291999999999,
+      "input_tokens": 80774,
+      "output_tokens": 7712,
+      "prompt_version": "reviewer-v2",
+      "role": "reviewer",
+      "tool_calls": 12,
+      "turns": 7
+     }
+    ],
+    "submitted_attempt": 1
+   }
+  }
+ ],
+ "resolved": 5,
+ "task_count": 5,
+ "rate_ci95": [
+  1.0,
+  1.0
+ ],
+ "cost_per_resolved_usd": 0.056768149199999986,
+ "classes": {
+  "resolved": 5
+ },
+ "touches_compiled": 0,
+ "no_baseline": 0,
+ "caveat": "SWE-bench Verified has known contamination and flawed tests (ADR 0009). Compare configs on the same tasks; don't read the rate as an absolute score."
+}
