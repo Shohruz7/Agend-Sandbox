@@ -2,7 +2,7 @@
 the hidden tests and the gold patch.
 
     fetch    dataset -> .cache/swebench/{agent,grader}/ (needs `datasets`, see `make images`)
-    subset   write subsets/verified-50.txt from the seed
+    subset   write subsets/verified-50.txt and heldout-150.txt from their seeds
     images   pull and derive the images, and keep each repo's tracked files for the checks
     gold     write the gold patches as predictions, to check the grading with
     check    does each task work in our sandbox? Writes .cache/swebench/check/<id>.json
@@ -22,10 +22,18 @@ from typing import Any
 from agentsandbox.client import AsyncSandboxdClient
 from agentsandbox.devtools.sandboxd import spawn_sandboxd
 from agentsandbox.eval.grading import write_predictions
-from agentsandbox.eval.subset import DATASET, REVISION, UNUSABLE, sample
+from agentsandbox.eval.subset import (
+    DATASET,
+    HELDOUT_SEED,
+    REVISION,
+    SEEN,
+    UNUSABLE,
+    sample,
+)
 from agentsandbox.eval.swebench import (
     CACHE,
     DATASET_FILE,
+    HELDOUT,
     REPO_DIR,
     SUBSET,
     SwebenchSuite,
@@ -68,8 +76,12 @@ def fetch(cache: Path) -> None:
 
 def write_subset(cache: Path) -> None:
     rows = [json.loads(p.read_text()) for p in sorted((cache / "agent").glob("*.json"))]
-    ids = sample({r["task_id"]: r["repo"] for r in rows}, 50, unusable=UNUSABLE)
+    repo_of = {r["task_id"]: r["repo"] for r in rows}
+    ids = sample(repo_of, 50, unusable=UNUSABLE)
     SUBSET.write_text("\n".join(ids) + "\n")
+    rest = {i: repo for i, repo in repo_of.items() if i not in {*ids, *SEEN}}
+    held = sample(rest, 150, seed=HELDOUT_SEED, unusable=UNUSABLE)
+    HELDOUT.write_text("\n".join(held) + "\n")
 
 
 def images(cache: Path, ids: Sequence[str]) -> None:

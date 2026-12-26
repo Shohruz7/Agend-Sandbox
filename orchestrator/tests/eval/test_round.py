@@ -21,7 +21,7 @@ from agentsandbox.eval.round import (
     merge,
     scan,
 )
-from agentsandbox.eval.swebench import SwebenchSuite, subset_ids
+from agentsandbox.eval.swebench import HELDOUT, SwebenchSuite, subset_ids
 
 A, B = subset_ids()[:2]
 CONFIGS = ("coder-retry", "full")
@@ -267,6 +267,15 @@ def test_matrix_interleaves_the_configs() -> None:
     everything = matrix("all", "all")
     assert len(everything["jobs"]) == 200 and len(everything["groups"]) == 10
     assert sorted(",".join(everything["groups"]).split(",")) == sorted(subset_ids())
+
+
+def test_the_heldout_parts_cover_every_task_once() -> None:
+    three = "coder,coder-retry,full"
+    rounds = [matrix(three, f"heldout:{n}") for n in (1, 2, 3)]
+    assert [len(r["jobs"]) for r in rounds] == [150] * 3
+    assert sorted(",".join(r["tasks"] for r in rounds).split(",")) == subset_ids(HELDOUT)
+    with pytest.raises(RoundError, match="at most 256"):
+        matrix(three, ",".join(subset_ids(HELDOUT)))
 
 
 @pytest.mark.parametrize(

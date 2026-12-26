@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 
 from agentsandbox.eval.prepare import split_row, verdict
-from agentsandbox.eval.subset import quotas, sample
-from agentsandbox.eval.swebench import REPOS, SwebenchSuite, subset_ids
+from agentsandbox.eval.subset import SEEN, UNUSABLE, quotas, sample
+from agentsandbox.eval.swebench import HELDOUT, REPOS, SwebenchSuite, subset_ids
 from agentsandbox.workflow.ops import TestRun
 from agentsandbox.workflow.runners import RUNNERS
 
@@ -43,6 +43,13 @@ def test_the_committed_subset() -> None:
     assert len(set(ids)) == 50 and ids == sorted(ids)
     assert Counter(i.split("__")[0] for i in ids)["django"] == 23
     assert {r.runner for r in REPOS.values()} <= set(RUNNERS)
+
+
+def test_the_heldout_tasks_were_never_seen() -> None:
+    held = subset_ids(HELDOUT)
+    assert len(set(held)) == 150 and held == sorted(held)
+    assert not set(held) & {*subset_ids(), *SEEN, *UNUSABLE}
+    assert {i.split("__")[0] for i in held} <= {r.split("/")[0] for r in REPOS}
 
 
 def test_the_agents_side_never_holds_hidden_data(

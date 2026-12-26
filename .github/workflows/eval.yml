@@ -17,7 +17,7 @@ on:
         description: comma-separated, or all
         default: all
       tasks:
-        description: comma-separated instance ids of the subset, or all
+        description: instance ids, all (the 50), or heldout:1, heldout:2, heldout:3
         default: all
       cap_usd:
         description: hard cap per job, USD (at most the task budget)

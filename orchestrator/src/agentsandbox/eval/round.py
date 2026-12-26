@@ -29,7 +29,7 @@ from typing import Any
 from agentsandbox.eval.grading import GRADES, HARNESS, PREDICTIONS, grade
 from agentsandbox.eval.report import html, results
 from agentsandbox.eval.subset import UNUSABLE
-from agentsandbox.eval.swebench import subset_ids
+from agentsandbox.eval.swebench import HELDOUT, subset_ids
 from agentsandbox.toy.runner import write_results_doc
 from agentsandbox.workflow.budgets import Budgets
 from agentsandbox.workflow.pipeline import config_names
@@ -37,6 +37,8 @@ from agentsandbox.workflow.pipeline import config_names
 JOB, STARTED = "job.json", "started.json"
 CAP_USD = Budgets().cost_usd  # per job; a lower one is the same for every config (ADR 0012)
 GRADE_GROUPS = 10
+MAX_JOBS = 256  # GitHub's limit for one job matrix
+HELDOUT_PARTS = 3  # so every config fits in one round, and they stay interleaved
 RETRYABLE = ("error:model", "error:sandbox")
 _KEY_SHAPED = re.compile(rb"(?<![A-Za-z0-9])sk-[A-Za-z0-9]{20,}")
 
@@ -50,16 +52,19 @@ def matrix(
 ) -> dict[str, Any]:
     """Jobs ordered by task, then config, so the configs run interleaved. Refuses a round
     whose jobs could together spend more than `max_total`."""
-    known, subset = config_names(), subset_ids()
+    known, subset, held = config_names(), subset_ids(), subset_ids(HELDOUT)
     names = known if configs == "all" else configs.split(",")
-    ids = subset if tasks == "all" else tasks.split(",")
-    for what, got, allowed in (("config", names, known), ("task", ids, subset)):
+    parts = {f"heldout:{n + 1}": held[n::HELDOUT_PARTS] for n in range(HELDOUT_PARTS)}
+    ids = subset if tasks == "all" else parts.get(tasks) or tasks.split(",")
+    for what, got, allowed in (("config", names, known), ("task", ids, subset + held)):
         if bad := [x for x in got if x not in allowed]:
             raise RoundError(f"unknown {what}: {', '.join(map(repr, bad))}")
         if len(set(got)) != len(got):
             raise RoundError(f"the same {what} is named twice")
     if not 0 < cap <= CAP_USD:
         raise RoundError(f"the cap per job must be above 0 and at most ${CAP_USD:.2f}")
+    if len(names) * len(ids) > MAX_JOBS:
+        raise RoundError(f"{len(names) * len(ids)} jobs; one round holds at most {MAX_JOBS}")
     worst = len(names) * len(ids) * cap
     if not worst <= max_total + 1e-9:  # also refuses a limit that isn't a number
         raise RoundError(f"the round could cost ${worst:.2f}, over the limit of ${max_total:.2f}")
