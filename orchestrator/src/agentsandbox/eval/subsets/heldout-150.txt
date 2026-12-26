@@ -36,6 +36,7 @@ django__django-13158
 django__django-13297
 django__django-13513
 django__django-13568
+django__django-13794
 django__django-13810
 django__django-13821
 django__django-13837
@@ -73,7 +74,6 @@ django__django-16667
 django__django-16801
 django__django-16899
 django__django-16950
-django__django-7530
 matplotlib__matplotlib-13989
 matplotlib__matplotlib-20488
 matplotlib__matplotlib-20859

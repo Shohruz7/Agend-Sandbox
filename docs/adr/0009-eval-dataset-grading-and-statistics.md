@@ -65,7 +65,7 @@ SWE-bench Verified has known problems: OpenAI stopped reporting it in February 2
 ## Amendment (2026-12-26, accepted): a held-out round of 150 tasks
 **Why.** The M12a fixes were designed from failures on the 50, so their 40/50 is a tuned result. There `coder-retry` against `full` gave p = 0.0654 (`bench/results/m12-round/comparison.md`).
 
-**Tasks.** `subsets/heldout-150.txt`: proportional per repo over the Verified tasks outside the 50 and outside `pallets__flask-5014` (seen in the M7 spike), seed `heldout-150`, unusable tasks replaced as above. Committed before any model sees one of them. "Held out" means from our tuning, not from the model's training data.
+**Tasks.** `subsets/heldout-150.txt`: proportional per repo over the Verified tasks outside the 50 and outside `pallets__flask-5014` (seen in the M7 spike), seed `heldout-150`, unusable tasks replaced as above. A task the official harness marks resolved for a patch that fixes nothing is unusable too (`django__django-7530`, seen in the fake-model rehearsal). Committed before any model sees one of them. "Held out" means from our tuning, not from the model's training data.
 
 **Fixed before the run:**
 - Configs: `coder`, `coder-retry`, `full`. Model `deepseek-flash`, $0.25 per job, prompts and configs as on `main`.

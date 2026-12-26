@@ -17,6 +17,7 @@ UNUSABLE: Mapping[str, str] = {
     "sphinx-doc__sphinx-7985": "its hidden tests need google.com; sandboxes have no network",
     "psf__requests-1766": "its hidden tests need httpbin.org; sandboxes have no network",
     "django__django-10097": "the official harness doesn't resolve its own gold patch",
+    "django__django-7530": "the official harness resolves it with a patch that fixes nothing",
 }
 
 
