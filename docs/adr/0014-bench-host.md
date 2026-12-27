@@ -40,3 +40,8 @@ The repo is public, so the host needs no credential to read it. M8 runs the paid
 - Q: What if your laptop dies during a run? A: The host ends itself after a fixed lifetime. The `finally` is the normal path; the timer is the one that doesn't depend on me.
 - Q: How does the host get secrets? A: It has none. Public code comes in, and results go out to one bucket prefix.
 - Q: Why not SSH? A: No key to leak and no open port. SSM uses the instance role, and every command is logged.
+
+## Amendment (2026-12-27, accepted): runner numbers while EC2 is blocked
+The human asked for the runs on GitHub runners first, and on AWS after. The AWS account on hand can't launch the host: its organization policy explicitly denies `ec2:RunInstances` in `us-east-2`, and blocks or lacks EC2 in the other regions tried. No instance was created, and `AgentSandboxBench` was removed. `AgentSandboxBudget` remains.
+
+`.github/workflows/bench.yml` runs start, chaos and throughput with the commands of `bench/cloud.py`, one runner per benchmark. Option 1's objection stands: a runner is small, shared and of varying speed. So every result is labelled `github-ubuntu-latest`, is cited as a runner number, and doesn't replace the bench-host run. Exec, density and snapshot wait for the bench host.
