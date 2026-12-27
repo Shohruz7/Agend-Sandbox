@@ -11,16 +11,28 @@ _(3 lines. Fill in once the core is built.)_
 _(diagram goes here; see SPEC.md §5 for the draft)_
 
 ## Results
-One round on 50 SWE-bench Verified tasks, model `deepseek-flash`, $0.25 per task, gVisor. Method and breakdowns: [docs/benchmarks.md](docs/benchmarks.md#e1-ablation).
+**Held-out round:** 150 SWE-bench Verified tasks that no tuning saw, one round, analysis fixed beforehand ([ADR 0009](docs/adr/0009-eval-dataset-grading-and-statistics.md)), `deepseek-flash`, $0.25 per task, gVisor.
+
+| Config | Resolved (n = 150) | Cost per resolved task | Results file |
+|---|---|---|---|
+| Single coder, one try | 108/150 | $0.0153 | [`coder`](bench/results/heldout-round/swebench-coder-deepseek-flash-20261227-7ce73a2.json) |
+| Coder with retries | 91/150 | $0.0378 | [`coder-retry`](bench/results/heldout-round/swebench-coder-retry-deepseek-flash-20261227-7ce73a2.json) |
+| Planner, coder, tester, reviewer | 104/150 | $0.0705 | [`full`](bench/results/heldout-round/swebench-full-deepseek-flash-20261227-7ce73a2.json) |
+
+- **Main test, the pipeline against retries: significant** (exact McNemar, p = 0.0241; [`comparison.md`](bench/results/heldout-round/comparison.md)).
+- **Secondary, the pipeline against a single coder: no difference detected** (p = 0.5413). The extra roles did not beat one coder here.
+- **Retries did worse than one try:** an attempt that fails its checks can end with no patch submitted (`no_patch`: 29 tasks for `coder-retry`, 10 for `full`). That makes `coder-retry` a weak baseline.
+- **Caveat:** SWE-bench Verified has known contamination and flawed tests, so these rates are not absolute scores.
+
+**Earlier, on the 50 tasks the fixes were tuned on** ([benchmarks](docs/benchmarks.md#e1-ablation)):
 
 | Config | Resolved (n = 50) | Cost per resolved task | Results file |
 |---|---|---|---|
 | Coder with retries | 33/50 | $0.0340 | [`coder-retry`](bench/results/m12-round/swebench-coder-retry-deepseek-flash-20261226-6fcf2cd.json) |
 | Planner, coder, tester, reviewer | 40/50 | $0.0635 | [`full`](bench/results/m12-round/swebench-full-deepseek-flash-20261226-6fcf2cd.json) |
 
-- **The two configs: not significant** (exact McNemar, p = 0.0654, n = 50, `deepseek-flash`; [`comparison.md`](bench/results/m12-round/comparison.md)).
+- **These two configs: not significant** (exact McNemar, p = 0.0654, n = 50, `deepseek-flash`; [`comparison.md`](bench/results/m12-round/comparison.md)).
 - **Before the M12a agent fixes** (a cost budget in place of a token budget, a shorter planner, one more patch format) the same tasks gave 28/50 and 27/50 ([M8's `comparison.md`](bench/results/m8-round/comparison.md)). The fixes were designed from that round's failures on these same tasks, so expect a smaller gain on new ones.
-- **Caveat:** SWE-bench Verified has known contamination and flawed tests, so these rates are not absolute scores.
 
 ## Quickstart
 ```
@@ -37,7 +49,7 @@ See `docs/adr/`.
 ## Limitations and next steps
 - One round, 50 tasks, one model. Only a large difference would have shown, and the results may not hold for another model.
 - Two of the four configs (`coder`, `coder-tester`) were not run.
-- The agent fixes were tuned on the tasks they are measured on; no held-out set was run.
+- The held-out round ran once; `coder-tester` was not run on it.
 - SWE-bench Verified has known contamination and flawed tests.
 
 ## Working on this repo with coding agents

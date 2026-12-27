@@ -24,6 +24,7 @@ No milestone or ADR changes.
 | M10 cloud bench automation (**built, not run**) | 2026-12-23 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. Nothing deployed, no numbers measured | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
 | M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 | M12a agent fixes | 2026-12-24 | Cost budget ($0.25 per task), 15-turn planner with a wrap-up message, `apply_patch` takes the Begin Patch format; toy suite re-recorded, 10/10 for $0.010574634 | [docs/progress/M12-issue-to-pr/](progress/M12-issue-to-pr/README.md) |
+| M8 held-out round | 2026-12-27 | 150 unused tasks: `coder` 108, `coder-retry` 91, `full` 104; `full` beats `coder-retry` (p = 0.0241), not `coder` (p = 0.5413) | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 
 ## Next
 1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes ([done](progress/M12-issue-to-pr/README.md)), M12b issue to draft pull request (ADR 0015 accepted), M12c label start and Jira source
@@ -106,8 +107,8 @@ Placeholders on the resume until measured. Fill from results files only.
 
 | Resume claim (placeholder) | SPEC | Real value | Results file | Date |
 |---|---|---|---|---|
-| resolve rate X% → Y% on 50 tasks | §12.1 | After M12a: `coder-retry` 33/50, `full` 40/50 (n=50, `deepseek-flash`, p = 0.0654, not significant). M8, before it: 28/50 and 27/50 | `bench/results/m12-round/swebench-coder-retry-deepseek-flash-20261226-6fcf2cd.json`, `bench/results/m12-round/swebench-full-deepseek-flash-20261226-6fcf2cd.json`, `bench/results/m12-round/comparison.md`; M8 in `bench/results/m8-round/` | 2026-12-26 |
-| $Z per resolved task | §12.2 | $0.0340 (`coder-retry`), $0.0635 (`full`); M8: $0.0614 and $0.1264 | `bench/results/m12-round/comparison.md`, `bench/results/m8-round/comparison.md` | 2026-12-26 |
+| resolve rate X% → Y% | §12.1 | Held-out (n=150, `deepseek-flash`): `coder` 108/150, `coder-retry` 91/150, `full` 104/150; `coder-retry`→`full` p = 0.0241, `coder`→`full` p = 0.5413 (no gain over a single coder) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
+| $Z per resolved task | §12.2 | Held-out: $0.0153 (`coder`), $0.0378 (`coder-retry`), $0.0705 (`full`) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
 | 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | | | |
 | sandbox start X ms → Y ms (warm pool, p50) | §12.3 | (needs gVisor + warm pool on the bench host) | | |
-| reviewer precision vs. official grader (backup metric) | §12.2 | 28/34 approved patches passed (recall 28/40) | `bench/results/m12-round/comparison.md` | 2026-12-26 |
+| reviewer precision vs. official grader (backup metric) | §12.2 | Held-out: 77/95 approved patches passed (recall 77/104) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
