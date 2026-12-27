@@ -1,0 +1,80 @@
+# The resume benchmarks (E3 start, E4 chaos, E6 throughput) on GitHub runners: free, and NOT
+# the bench host (ADR 0014 amendment). Same commands as bench/cloud.py, with a runner label.
+# Download the `bench-*` artifacts into bench/results/ and commit them unchanged.
+name: bench
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [task/M10-runner-bench]
+    paths: [.github/workflows/bench.yml]
+
+permissions:
+  contents: read
+
+jobs:
+  bench:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        # One job each: every start number (cold and warm) comes from the same machine.
+        name: [start, chaos, throughput]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951  # v10.4.2 (no moving major tag)
+
+      - name: Install gVisor (pinned, checksum-verified)
+        run: sudo dev/gvisor/install-runsc.sh
+
+      - name: Install Python environments
+        run: |
+          (cd orchestrator && uv sync)
+          (cd bench && uv sync)
+
+      - name: Docker volumes on XFS with project quotas (ADR 0005)
+        run: sudo dev/xfs/setup-docker-volumes-xfs.sh /xfs.img 8G
+
+      - name: Images and sandboxd
+        run: |
+          docker pull -q python:3.12-slim
+          make toy-image
+          cargo build -q -p sandboxd
+          cargo build -q --release -p sandboxd
+
+      - name: Benchmark
+        env:
+          NAME: ${{ matrix.name }}
+        run: |
+          (cd bench && uv run python -c 'import os, cloud
+          cloud.HOST_LABEL = "github-ubuntu-latest"
+          print(*cloud.matrix()[os.environ["NAME"]], sep="\n")') > "$RUNNER_TEMP/commands"
+          rc=0
+          while read -r command; do
+            echo "--- $command"
+            eval "$command" < /dev/null || rc=1
+          done < "$RUNNER_TEMP/commands"
+          exit $rc
+
+      - name: Collect result files
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          git ls-files --others --exclude-standard bench/results |
+            while read -r f; do cp "$f" "$RUNNER_TEMP/out/"; done
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: bench-${{ matrix.name }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/out/
+          retention-days: 90
+
+      - name: No leaked sandboxes
+        if: always()
+        run: |
+          left="$(docker ps -aq --filter label=asbx.managed=true)$(docker volume ls -q --filter label=asbx.managed=true)"
+          if [ -n "$left" ]; then docker ps -a --filter label=asbx.managed=true; docker volume ls --filter label=asbx.managed=true; exit 1; fi

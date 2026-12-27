@@ -99,6 +99,22 @@ How to read these:
 - **Concurrency 16 on 4 CPUs measures CPU contention.** On the Lima VM, the p99 of the cold gVisor row grew in each run (1883.5, 5521.6, then 7359.4 ms), and pool misses at concurrency 16 waited a median of 3186.8 ms behind the refiller. These rows show the VM saturating; the bench host (M10) gives the numbers that count.
 - **Earlier row:** the M1 cold runc baseline (175.9 ms p50, 3 × 200 creates, `bench/results/sandbox-start-20261209-4974ec9.json`) is superseded by the concurrency-1 runc row above (more creates per run, and the code since M3).
 
+### GitHub runner run (2026-12-27)
+
+**Runner numbers, not bench-host numbers** (GitHub run 52088477019, commit `3c32c79` (clean tree), `.github/workflows/bench.yml`, host label `github-ubuntu-latest`): a shared 4-vCPU runner (AMD EPYC, model recorded per file), Ubuntu 26.04.1, image `python:3.12-slim`, 3 runs × 1,000 creates, median run by p50. All rows of this table ran on one machine. 0 leaked sandboxes.
+
+| Row | Concurrency | p50 | p90 | p99 | Results file |
+|---|---|---|---|---|---|
+| Cold, runc (not isolated) | 1 | 130.8 ms | 153.6 ms | 315.9 ms | `bench/results/sandbox-start-cold-runc-c1-20261227-3c32c79.json` |
+| Cold, runc (not isolated) | 16 | 780.7 ms | 911.6 ms | 1276.8 ms | `bench/results/sandbox-start-cold-runc-c16-20261227-3c32c79.json` |
+| Cold, gVisor | 1 | 128.5 ms | 147.8 ms | 240.3 ms | `bench/results/sandbox-start-cold-runsc-c1-20261227-3c32c79.json` |
+| Cold, gVisor | 16 | 1116.0 ms | 1247.2 ms | 1364.1 ms | `bench/results/sandbox-start-cold-runsc-c16-20261227-3c32c79.json` |
+| Warm pool, gVisor, back to back (hit rate 0.667) | 1 | 10.4 ms | 211.4 ms | 237.1 ms | `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79.json` |
+| Warm pool, gVisor, 500 ms between creates (hit rate 0.999) | 1 | 10.2 ms | 11.5 ms | 52.2 ms | `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79-2.json` |
+| Warm pool, gVisor, target 16, back to back (hit rate 0.734) | 16 | 87.8 ms | 3225.2 ms | 4089.8 ms | `bench/results/sandbox-start-pool-runsc-c16-20261227-3c32c79.json` |
+
+Exec overhead, density and snapshot latency were not run on runners.
+
 ## E4: Chaos
 _(injections, recovery rate, mean recovery time, wasted steps, leaked sandboxes)_
 
@@ -135,6 +151,22 @@ Earlier runs of the same benchmark, **superseded**, each kept as the script wrot
 - `bench/results/chaos-runsc-20261211-567063d.json`: failed (36 of 47 runs passed). It found a real bug, a grader sandbox killed during `git apply` graded as "patch does not apply" under gVisor (fixed in `9a6077f`), and its leftover-snapshot check didn't yet tell recorded snapshots from the known crash window.
 - `bench/results/chaos-runsc-20261212-9a6077f.json`: failed (48 of 49 runs passed). One task's grader sandbox was killed twice in 6 s, and the grader's retry-once rule graded the correct patch as a real out-of-memory test run; the grader now trusts only a third death in a row (fixed in `065fde0`).
 
+### GitHub runner run, 500 injections (2026-12-27): **failed**
+
+Results file `bench/results/chaos-runsc-20261227-3c32c79.json` (GitHub run 52088477019, commit `3c32c79` (clean tree), `.github/workflows/bench.yml`, host label `github-ubuntu-latest`). gVisor, 4 vCPUs, same settings as above, `--injections 500 --max-runs 200`, seed 947510077.
+
+| Measure | Result |
+|---|---|
+| Runs passing every check | 66 of 71 |
+| Task runs ending like the reference run | 2,266 of 2,272 |
+| Injections recovered (the harness's strict definition) | 466 of 500 (93.2%) |
+| Recovery time mean / p50 / p95 / max | 25.04 / 23.20 / 54.18 / 69.55 s |
+| Leak failures / extra model calls | 0 / 0 |
+| Re-executed steps / turns served from cache | 4,392 / 1,972 |
+| Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 140 / 56 |
+
+The 6 task runs that differed: two ended `error:sandbox`, two `error:step_retries`, and two have no grade because the grade step failed. The kill log shows each of those tasks named by 5 to 8 kills. The likely cause is that retry limits (ADR 0007) ran out while a slow runner kept tasks exposed for longer; this has not been confirmed from step logs. The benchmark was not rerun and its kill rate was not changed.
+
 ## E5: Isolation
 The escape suite (`sandboxd/tests/escape/`, SPEC §6.2) runs 12 real attacks from inside a sandbox through the sandboxd API. An attack counts as contained only if its test passed **and** it recorded evidence. Every test also runs a positive control showing that the attack or measurement really ran. Produced by `make escape-report`.
 
@@ -170,3 +202,13 @@ Measured values from the two files above:
 
 ## E6: Throughput
 _(tasks/hour vs. concurrency, fake model and real model)_
+
+**Fake (scripted) model on a 4-vCPU GitHub runner**, so this measures the orchestrator and sandboxes, not real task solving. GitHub run 52088477019, commit `3c32c79` (clean tree), `.github/workflows/bench.yml`, host label `github-ubuntu-latest`. gVisor, 32 tasks per run, 3 runs per level, all levels passed. Results file `bench/results/throughput-runsc-20261227-3c32c79.json`. No real-model throughput was measured.
+
+| Tasks at once | Median tasks/hour | Min to max |
+|---|---|---|
+| 1 | 983 | 980 to 988 |
+| 4 | 2,030 | 2,025 to 2,055 |
+| 8 | 2,065 | 2,034 to 2,066 |
+| 16 | 1,989 | 1,955 to 2,012 |
+| 32 | 1,953 | 1,938 to 1,966 |

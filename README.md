@@ -34,6 +34,13 @@ _(diagram goes here; see SPEC.md §5 for the draft)_
 - **These two configs: not significant** (exact McNemar, p = 0.0654, n = 50, `deepseek-flash`; [`comparison.md`](bench/results/m12-round/comparison.md)).
 - **Before the M12a agent fixes** (a cost budget in place of a token budget, a shorter planner, one more patch format) the same tasks gave 28/50 and 27/50 ([M8's `comparison.md`](bench/results/m8-round/comparison.md)). The fixes were designed from that round's failures on these same tasks, so expect a smaller gain on new ones.
 
+### Sandboxes and crash safety (GitHub runner, 4 vCPUs, gVisor)
+- Sandbox start, p50: 128.5 ms cold, 10.2 ms from the warm pool with 500 ms between creates.
+- Throughput with a scripted model: 2,065 tasks/hour at 8 at once.
+- 500 injected crashes: **the run failed its bar**. 2,266 of 2,272 task runs ended like the crash-free run, with 0 leak failures.
+
+Details, files and limits: [docs/benchmarks.md](docs/benchmarks.md) E3, E4 and E6. These are not dedicated-host numbers.
+
 ## Quickstart
 ```
 make setup

@@ -109,6 +109,7 @@ Placeholders on the resume until measured. Fill from results files only.
 |---|---|---|---|---|
 | resolve rate X% → Y% | §12.1 | Held-out (n=150, `deepseek-flash`): `coder` 108/150, `coder-retry` 91/150, `full` 104/150; `coder-retry`→`full` p = 0.0241, `coder`→`full` p = 0.5413 (no gain over a single coder) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
 | $Z per resolved task | §12.2 | Held-out: $0.0153 (`coder`), $0.0378 (`coder-retry`), $0.0705 (`full`) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
-| 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | | | |
-| sandbox start X ms → Y ms (warm pool, p50) | §12.3 | (needs gVisor + warm pool on the bench host) | | |
+| 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | **Not met** on a GitHub runner: 466/500 recovered, 2,266/2,272 task runs correct, 0 leak failures | `bench/results/chaos-runsc-20261227-3c32c79.json` | 2026-12-27 |
+| sandbox start X ms → Y ms (warm pool, p50) | §12.3 | GitHub runner: 128.5 ms → 10.2 ms (gVisor, one at a time, 500 ms between warm creates). Bench host not run | `bench/results/sandbox-start-cold-runsc-c1-20261227-3c32c79.json`, `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79-2.json` | 2026-12-27 |
+| tasks/hour (fake model) | §12.6 | GitHub runner: 2,065 median at 8 at once. Bench host not run | `bench/results/throughput-runsc-20261227-3c32c79.json` | 2026-12-27 |
 | reviewer precision vs. official grader (backup metric) | §12.2 | Held-out: 77/95 approved patches passed (recall 77/104) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
