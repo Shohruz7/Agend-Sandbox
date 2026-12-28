@@ -210,5 +210,11 @@ def test_a_first_run_needs_a_budget_address() -> None:
     assert not fake.ran("cdk deploy")
 
 
+def test_the_chaos_kill_rate_can_be_set_for_a_slower_host(monkeypatch: pytest.MonkeyPatch) -> None:
+    assert "--interval-s 3 8'" in cl.matrix()["chaos"][0]
+    monkeypatch.setattr(cl, "CHAOS_INTERVAL_S", "6 16")
+    assert "--interval-s 6 16'" in cl.matrix()["chaos"][0]
+
+
 def test_every_command_in_the_matrix_is_a_make_call() -> None:
     assert all(c.startswith("make ") for cs in cl.matrix().values() for c in cs)

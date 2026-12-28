@@ -252,7 +252,16 @@ def check_run(
             if have.steps != want.steps:
                 extra = sorted(set(have.steps) - set(want.steps))[:3]
                 missing = sorted(set(want.steps) - set(have.steps))[:3]
-                checks["same_steps"].append(f"{task}: extra {extra}, missing {missing}")
+                # How often the step it stopped at ran: 5 is ADR 0007's limit, so the kills
+                # came faster than this host could finish the step.
+                ran = [
+                    f"; {r.key} ran {r.executions}x"
+                    for r in store.steps(run_id, task)
+                    if r.status != "completed"
+                ]
+                checks["same_steps"].append(
+                    f"{task}: extra {extra}, missing {missing}{''.join(ran)}"
+                )
     done = Counter(
         (e.task_id, e.payload.get("step"))
         for e in store.events(run_id)

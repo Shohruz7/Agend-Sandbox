@@ -35,6 +35,9 @@ INSTANCE_TYPE = "c7i.4xlarge"
 REPO_URL = "https://github.com/Shohruz7/Agend-Sandbox.git"
 CLONE = "/opt/asbx"
 HOST_LABEL = f"ec2-{INSTANCE_TYPE}"
+# Seconds between kills. A slower host needs more, or a step takes more kills than ADR 0007's
+# 5 executions before it can finish (bench.yml sets GitHub's).
+CHAOS_INTERVAL_S = "3 8"
 COMMIT = re.compile(r"[0-9a-f]{40}")
 
 # Everything a benchmark on the host needs. The daemons inherit ASBX_*.
@@ -61,7 +64,7 @@ def matrix() -> dict[str, list[str]]:
         "snapshot": [f"{perf} --what snapshot --runtimes {r}'" for r in ("runc", "runsc")],
         "chaos": [
             f"make chaos RUNTIME=runsc ARGS='--host-label={HOST_LABEL} "
-            "--injections 500 --max-runs 200'"
+            f"--injections 500 --max-runs 200 --interval-s {CHAOS_INTERVAL_S}'"
         ],
         "throughput": [
             f"make bench NAME=throughput ARGS='--host-label={HOST_LABEL} --runtime runsc'"
