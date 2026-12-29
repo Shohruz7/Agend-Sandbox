@@ -6,7 +6,7 @@ name: bench
 on:
   workflow_dispatch:
   push:
-    branches: [task/M10-runner-bench]
+    branches: [task/M10-chaos-interval]
     paths: [.github/workflows/bench.yml]
 
 permissions:
@@ -51,6 +51,7 @@ jobs:
         run: |
           (cd bench && uv run python -c 'import os, cloud
           cloud.HOST_LABEL = "github-ubuntu-latest"
+          cloud.CHAOS_INTERVAL_S = "6 16"  # as nightly.yml: this runner is about 2x slower
           print(*cloud.matrix()[os.environ["NAME"]], sep="\n")') > "$RUNNER_TEMP/commands"
           rc=0
           while read -r command; do

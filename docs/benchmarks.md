@@ -113,6 +113,18 @@ How to read these:
 | Warm pool, gVisor, 500 ms between creates (hit rate 0.999) | 1 | 10.2 ms | 11.5 ms | 52.2 ms | `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79-2.json` |
 | Warm pool, gVisor, target 16, back to back (hit rate 0.734) | 16 | 87.8 ms | 3225.2 ms | 4089.8 ms | `bench/results/sandbox-start-pool-runsc-c16-20261227-3c32c79.json` |
 
+**Second run (2026-12-29, GitHub run 52446950710, commit `b1a9c59` (clean tree)), on another runner (AMD EPYC 9V74).** Same commands, and no change to the code measured. It was slower, so the gap between the two runs is what shared runners vary by. 0 leaked sandboxes.
+
+| Row | Concurrency | p50 | p90 | p99 | Results file |
+|---|---|---|---|---|---|
+| Cold, runc (not isolated) | 1 | 163.7 ms | 277.1 ms | 554.4 ms | `bench/results/sandbox-start-cold-runc-c1-20261229-b1a9c59.json` |
+| Cold, runc (not isolated) | 16 | 897.3 ms | 1148.3 ms | 1808.7 ms | `bench/results/sandbox-start-cold-runc-c16-20261229-b1a9c59.json` |
+| Cold, gVisor | 1 | 167.1 ms | 296.5 ms | 512.6 ms | `bench/results/sandbox-start-cold-runsc-c1-20261229-b1a9c59.json` |
+| Cold, gVisor | 16 | 1310.7 ms | 1604.0 ms | 2037.8 ms | `bench/results/sandbox-start-cold-runsc-c16-20261229-b1a9c59.json` |
+| Warm pool, gVisor, back to back (hit rate 0.668) | 1 | 11.6 ms | 287.3 ms | 515.0 ms | `bench/results/sandbox-start-pool-runsc-c1-20261229-b1a9c59.json` |
+| Warm pool, gVisor, 500 ms between creates (hit rate 0.996) | 1 | 10.9 ms | 24.1 ms | 233.9 ms | `bench/results/sandbox-start-pool-runsc-c1-20261229-b1a9c59-2.json` |
+| Warm pool, gVisor, target 16, back to back (hit rate 0.751) | 16 | 86.9 ms | 3501.7 ms | 4192.6 ms | `bench/results/sandbox-start-pool-runsc-c16-20261229-b1a9c59.json` |
+
 Exec overhead, density and snapshot latency were not run on runners.
 
 ## E4: Chaos
@@ -165,7 +177,35 @@ Results file `bench/results/chaos-runsc-20261227-3c32c79.json` (GitHub run 52088
 | Re-executed steps / turns served from cache | 4,392 / 1,972 |
 | Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 140 / 56 |
 
-The 6 task runs that differed: two ended `error:sandbox`, two `error:step_retries`, and two have no grade because the grade step failed. The kill log shows each of those tasks named by 5 to 8 kills. The likely cause is that retry limits (ADR 0007) ran out while a slow runner kept tasks exposed for longer; this has not been confirmed from step logs. The benchmark was not rerun and its kill rate was not changed.
+The 6 task runs that differed: two ended `error:sandbox`, two `error:step_retries`, and two have no grade because the grade step failed. The kill log shows each of those tasks named by 5 to 8 kills. **Cause (found 2026-12-28): the kill rate, not lost work.** The workflow reused the bench host's command and killed every 3–8 s. This runner is about 2x slower than the dev Mac, and the nightly run has used 6–16 s on it since 2026-12-12 for this reason. At 3–8 s a few steps were killed 5 times, ADR 0007's limit, before they could finish. Killing every 1.5–4 s on the dev Mac gave the same failure: 2 tasks failed in 120 injections, each at a step that had run 5 times (a check, its report isn't in `bench/results/`). The runner's own step logs weren't kept. `bench.yml` now uses 6–16 s; the limit is unchanged. The rerun below passed.
+
+### GitHub runner rerun, 500 injections (2026-12-29): passed
+
+Results file `bench/results/chaos-runsc-20261229-b1a9c59.json` (GitHub run 52446950710, commit `b1a9c59` (clean tree), host label `github-ubuntu-latest`). gVisor, 4 vCPUs, 32 tasks at once, **one kill every 6–16 s**, half the failed run's rate; seed 1841985492.
+
+| Measure | Result |
+|---|---|
+| Runs passing every check | 141 of 141 (4,512 task runs) |
+| Injections recovered | 500 of 500: 134 sandbox, 184 worker, 182 sandboxd |
+| Recovery time mean / p50 / p95 / max | 21.74 / 20.96 / 44.34 / 58.98 s |
+| Leak failures / extra model calls | 0 / 0 |
+| Re-executed steps / turns served from cache | 4,530 / 2,480 |
+| Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 256 / 54 |
+
+### Dev-machine run, 500 injections (2026-12-28): passed
+
+**Dev-machine numbers, not bench-host numbers.** Results file `bench/results/chaos-runsc-20261229-56d27c5.json` (commit `56d27c5`, clean tree; the file name uses UTC). gVisor in the Lima VM (4 CPUs, 6 GiB), 32 tasks at once, one kill every 3–8 s, seed 847716645.
+
+| Measure | Result |
+|---|---|
+| Runs passing every check | 127 of 127 (4,064 task runs) |
+| Injections recovered | 500 of 500: 142 sandbox, 185 worker, 173 sandboxd |
+| Recovery time mean / p50 / p95 / max | 12.44 / 11.40 / 26.49 / 39.60 s |
+| Leak failures / extra model calls | 0 / 0 |
+| Re-executed steps / turns served from cache | 4,275 / 2,381 |
+| Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 608 / 69 |
+
+100% holds for this kill rate on this machine. Kills that come faster than a step can finish still end its task at the limit, by design.
 
 ## E5: Isolation
 The escape suite (`sandboxd/tests/escape/`, SPEC §6.2) runs 12 real attacks from inside a sandbox through the sandboxd API. An attack counts as contained only if its test passed **and** it recorded evidence. Every test also runs a positive control showing that the attack or measurement really ran. Produced by `make escape-report`.
@@ -212,3 +252,13 @@ _(tasks/hour vs. concurrency, fake model and real model)_
 | 8 | 2,065 | 2,034 to 2,066 |
 | 16 | 1,989 | 1,955 to 2,012 |
 | 32 | 1,953 | 1,938 to 1,966 |
+
+**Second run (2026-12-29, GitHub run 52446950710, commit `b1a9c59` (clean tree)).** Results file `bench/results/throughput-runsc-20261229-b1a9c59.json`. All levels passed. The code measured didn't change; the runner did: an Intel Xeon 6975P-C, where the first run had an AMD EPYC 7763. Don't read the difference as an improvement.
+
+| Tasks at once | Median tasks/hour | Min to max |
+|---|---|---|
+| 1 | 1,530 | 1,529 to 1,540 |
+| 4 | 3,413 | 3,336 to 3,426 |
+| 8 | 3,404 | 3,358 to 3,417 |
+| 16 | 3,277 | 3,251 to 3,308 |
+| 32 | 3,283 | 3,269 to 3,325 |

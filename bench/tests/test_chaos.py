@@ -110,6 +110,18 @@ def test_each_check_catches_its_failure(tmp_path: Path, REF: dict[str, ch.Outcom
     assert ch.failed_tasks(checks) == {"a", "b", "c"}
 
 
+def test_a_step_that_never_finished_says_how_often_it_ran(
+    tmp_path: Path, REF: dict[str, ch.Outcome]
+) -> None:
+    s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"})
+    conn = s._conn()
+    conn.execute("UPDATE steps SET status='failed', executions=5 WHERE task_id='b' AND seq=1")
+    conn.commit()
+    assert ch.check_run(s, RUN, REF, NO_LEAKS)["same_steps"] == [
+        "b: extra ['coder/1/1=failed'], missing ['coder/1/1=completed']; coder/1/1 ran 5x"
+    ]
+
+
 def test_an_outcome_that_differs_is_caught(tmp_path: Path, REF: dict[str, ch.Outcome]) -> None:
     s = finished_store(tmp_path, {"a": "patch-a", "b": "patch-b"}, outcome="error:sandbox")
     checks = ch.check_run(s, RUN, REF, NO_LEAKS)

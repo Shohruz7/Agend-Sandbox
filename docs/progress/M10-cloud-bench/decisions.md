@@ -14,6 +14,7 @@ The human authorised this session to approve its own task file, plan and ADR (`~
 | Stack names `AgentSandboxBench`, `AgentSandboxBudget` | another project in the same account plans cloud benchmarks |
 | Budget in its own stack, 50 USD a month | alerts lag by hours, so it must outlive the host. Change `MONTHLY_USD` if wanted |
 | Results that can't be fetched keep the bucket; the host is terminated | no data lost, spend stopped |
+| Chaos on runners kills every 6–16 s; ADR 0007's limit stays 5 | as decided for the nightly (M5, 2026-12-12); `bench.yml` had missed it. Raising the limit would reverse that decision |
 | No `run-bench` SSM document | `AWS-RunShellScript` does the same |
 
 New dependencies (all in `infra/` only): `aws-cdk-lib`, `constructs`, `aws-cdk`, `typescript` (SPEC §8.1 asks for CDK), `cdk-nag` (CONVENTIONS), `@types/node`. The alternative was plain CloudFormation YAML with no nag check.
