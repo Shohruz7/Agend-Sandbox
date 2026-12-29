@@ -165,7 +165,22 @@ Results file `bench/results/chaos-runsc-20261227-3c32c79.json` (GitHub run 52088
 | Re-executed steps / turns served from cache | 4,392 / 1,972 |
 | Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 140 / 56 |
 
-The 6 task runs that differed: two ended `error:sandbox`, two `error:step_retries`, and two have no grade because the grade step failed. The kill log shows each of those tasks named by 5 to 8 kills. The likely cause is that retry limits (ADR 0007) ran out while a slow runner kept tasks exposed for longer; this has not been confirmed from step logs. The benchmark was not rerun and its kill rate was not changed.
+The 6 task runs that differed: two ended `error:sandbox`, two `error:step_retries`, and two have no grade because the grade step failed. The kill log shows each of those tasks named by 5 to 8 kills. **Cause (found 2026-12-28): the kill rate, not lost work.** The workflow reused the bench host's command and killed every 3–8 s. This runner is about 2x slower than the dev Mac, and the nightly run has used 6–16 s on it since 2026-12-12 for this reason. At 3–8 s a few steps were killed 5 times, ADR 0007's limit, before they could finish. Killing every 1.5–4 s on the dev Mac gave the same failure: 2 tasks failed in 120 injections, each at a step that had run 5 times (a check, its report isn't in `bench/results/`). The runner's own step logs weren't kept. `bench.yml` now uses 6–16 s; the limit is unchanged. **Not yet rerun on a runner.**
+
+### Dev-machine run, 500 injections (2026-12-28): passed
+
+**Dev-machine numbers, not bench-host numbers.** Results file `bench/results/chaos-runsc-20261229-56d27c5.json` (commit `56d27c5`, clean tree; the file name uses UTC). gVisor in the Lima VM (4 CPUs, 6 GiB), 32 tasks at once, one kill every 3–8 s, seed 847716645.
+
+| Measure | Result |
+|---|---|
+| Runs passing every check | 127 of 127 (4,064 task runs) |
+| Injections recovered | 500 of 500: 142 sandbox, 185 worker, 173 sandboxd |
+| Recovery time mean / p50 / p95 / max | 12.44 / 11.40 / 26.49 / 39.60 s |
+| Leak failures / extra model calls | 0 / 0 |
+| Re-executed steps / turns served from cache | 4,275 / 2,381 |
+| Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 608 / 69 |
+
+100% holds for this kill rate on this machine. Kills that come faster than a step can finish still end its task at the limit, by design.
 
 ## E5: Isolation
 The escape suite (`sandboxd/tests/escape/`, SPEC §6.2) runs 12 real attacks from inside a sandbox through the sandboxd API. An attack counts as contained only if its test passed **and** it recorded evidence. Every test also runs a positive control showing that the attack or measurement really ran. Produced by `make escape-report`.

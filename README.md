@@ -37,7 +37,7 @@ _(diagram goes here; see SPEC.md §5 for the draft)_
 ### Sandboxes and crash safety (GitHub runner, 4 vCPUs, gVisor)
 - Sandbox start, p50: 128.5 ms cold, 10.2 ms from the warm pool with 500 ms between creates.
 - Throughput with a scripted model: 2,065 tasks/hour at 8 at once.
-- 500 injected crashes: **the run failed its bar**. 2,266 of 2,272 task runs ended like the crash-free run, with 0 leak failures.
+- 500 injected crashes: **the run failed its bar**. 2,266 of 2,272 task runs ended like the crash-free run, with 0 leak failures. It killed too often for this slow runner. On the dev Mac, 500 of 500 recovered ([results](bench/results/chaos-runsc-20261229-56d27c5.json), [cause](docs/benchmarks.md#e4-chaos)).
 
 Details, files and limits: [docs/benchmarks.md](docs/benchmarks.md) E3, E4 and E6. These are not dedicated-host numbers.
 
