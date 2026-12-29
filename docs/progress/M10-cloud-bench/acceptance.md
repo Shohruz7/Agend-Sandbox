@@ -12,7 +12,7 @@ Checked 2026-12-23 on the branch, before CI. gVisor runs used the Lima VM (aarch
 | Every new benchmark has a smoke run without AWS | done | `bench/tests` on gVisor: 52 pass |
 | Disk and thread budget refused; escape suite | done | `lease.rs`, `config.rs`, `pool.rs` tests; `make escape RUNTIME=runsc` 12/12 (cold source; CI also runs the pool source) |
 | E3, E4, E6 files from the bench host | **not done: needs the paid run** | |
-| E4 shows 500 injections and lock waits | done on the dev Mac; **the bench host needs the paid run** | `bench/results/chaos-runsc-20261229-56d27c5.json` |
+| E4 shows 500 injections and lock waits | done on a GitHub runner and the dev Mac; **the bench host needs the paid run** | `bench/results/chaos-runsc-20261229-b1a9c59.json`, `bench/results/chaos-runsc-20261229-56d27c5.json` |
 | No resources left after the last run | **not done: nothing was deployed** | |
 | `make lint` and `make test` in CI | **pending the PR** | `make lint` passes locally |
 

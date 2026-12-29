@@ -13,4 +13,5 @@ Built without AWS: capacity for disk and threads, lock-wait recording, the missi
 - **Cause:** `bench.yml` killed every 3–8 s on a runner that needs 6–16 s, so some steps reached ADR 0007's 5 executions. Details in `docs/benchmarks.md` E4.
 - **Fix:** `CHAOS_INTERVAL_S` in `bench/cloud.py`, set to 6–16 s by `bench.yml`. The report now says how often an unfinished step ran.
 - **Checked:** 500 of 500 recovered on the dev Mac under gVisor (`bench/results/chaos-runsc-20261229-56d27c5.json`).
-- **Left:** push the branch `task/M10-chaos-interval`; that starts `bench.yml` on the runners. Then commit its chaos result, whatever it is.
+- **Rerun on a runner (2026-12-29, GitHub run 52446950710):** 500 of 500 recovered at 6–16 s (`bench/results/chaos-runsc-20261229-b1a9c59.json`). Start and throughput ran again too; `docs/benchmarks.md` has both runs.
+- **Left:** the bench host (paid, blocked by the AWS account).

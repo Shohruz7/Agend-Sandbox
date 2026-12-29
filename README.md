@@ -35,9 +35,9 @@ _(diagram goes here; see SPEC.md §5 for the draft)_
 - **Before the M12a agent fixes** (a cost budget in place of a token budget, a shorter planner, one more patch format) the same tasks gave 28/50 and 27/50 ([M8's `comparison.md`](bench/results/m8-round/comparison.md)). The fixes were designed from that round's failures on these same tasks, so expect a smaller gain on new ones.
 
 ### Sandboxes and crash safety (GitHub runner, 4 vCPUs, gVisor)
-- Sandbox start, p50: 128.5 ms cold, 10.2 ms from the warm pool with 500 ms between creates.
-- Throughput with a scripted model: 2,065 tasks/hour at 8 at once.
-- 500 injected crashes: **the run failed its bar**. 2,266 of 2,272 task runs ended like the crash-free run, with 0 leak failures. It killed too often for this slow runner. On the dev Mac, 500 of 500 recovered ([results](bench/results/chaos-runsc-20261229-56d27c5.json), [cause](docs/benchmarks.md#e4-chaos)).
+- Sandbox start, p50: 128.5 ms cold, 10.2 ms from the warm pool with 500 ms between creates. A second run on another runner: 167.1 ms and 10.9 ms.
+- Throughput with a scripted model: 2,065 tasks/hour at 8 at once. A second run on a faster runner: 3,404.
+- 500 injected crashes, one every 6–16 s: 500 recovered, 0 leak failures ([results](bench/results/chaos-runsc-20261229-b1a9c59.json)). An earlier run at 3–8 s failed (466 of 500): it killed faster than this runner could finish a step ([details](docs/benchmarks.md#e4-chaos)).
 
 Details, files and limits: [docs/benchmarks.md](docs/benchmarks.md) E3, E4 and E6. These are not dedicated-host numbers.
 

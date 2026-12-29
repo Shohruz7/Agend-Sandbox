@@ -2,7 +2,7 @@
 
 **Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). M12b, `agentsandbox fix` from an issue to a draft pull request, is built; only its paid demo is left, then M12c; [ADR 0015](adr/0015-issue-to-pull-request.md) is accepted. [M8](tasks/M8.md) is closed with two of four configs run.
 
-**Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened: the AWS account's organization policy denies `ec2:RunInstances`. The runner chaos run is fixed and waits for a rerun ([progress](progress/M10-cloud-bench/README.md)).
+**Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened: the AWS account's organization policy denies `ec2:RunInstances`. The 500-kill chaos run now passes on a GitHub runner ([progress](progress/M10-cloud-bench/README.md)).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -110,7 +110,7 @@ Placeholders on the resume until measured. Fill from results files only.
 |---|---|---|---|---|
 | resolve rate X% → Y% | §12.1 | Held-out (n=150, `deepseek-flash`): `coder` 108/150, `coder-retry` 91/150, `full` 104/150; `coder-retry`→`full` p = 0.0241, `coder`→`full` p = 0.5413 (no gain over a single coder) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
 | $Z per resolved task | §12.2 | Held-out: $0.0153 (`coder`), $0.0378 (`coder-retry`), $0.0705 (`full`) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
-| 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | Dev Mac (Lima VM, gVisor): 500/500 recovered, 0 duplicates, 0 leaks. GitHub runner, killed too often for its speed: 466/500; to be rerun. Bench host not run | `bench/results/chaos-runsc-20261229-56d27c5.json`, `bench/results/chaos-runsc-20261227-3c32c79.json` | 2026-12-28 |
-| sandbox start X ms → Y ms (warm pool, p50) | §12.3 | GitHub runner: 128.5 ms → 10.2 ms (gVisor, one at a time, 500 ms between warm creates). Bench host not run | `bench/results/sandbox-start-cold-runsc-c1-20261227-3c32c79.json`, `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79-2.json` | 2026-12-27 |
-| tasks/hour (fake model) | §12.6 | GitHub runner: 2,065 median at 8 at once. Bench host not run | `bench/results/throughput-runsc-20261227-3c32c79.json` | 2026-12-27 |
+| 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | GitHub runner, one kill every 6–16 s: 500/500 recovered, 0 duplicates, 0 leaks. Same on the dev Mac at 3–8 s. An earlier runner run at 3–8 s failed (466/500). Bench host not run | `bench/results/chaos-runsc-20261229-b1a9c59.json`, `bench/results/chaos-runsc-20261229-56d27c5.json`, `bench/results/chaos-runsc-20261227-3c32c79.json` | 2026-12-29 |
+| sandbox start X ms → Y ms (warm pool, p50) | §12.3 | GitHub runner: 128.5 ms → 10.2 ms (gVisor, one at a time, 500 ms between warm creates); second run 167.1 ms → 10.9 ms. Bench host not run | `bench/results/sandbox-start-cold-runsc-c1-20261227-3c32c79.json`, `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79-2.json`, `bench/results/sandbox-start-cold-runsc-c1-20261229-b1a9c59.json`, `bench/results/sandbox-start-pool-runsc-c1-20261229-b1a9c59-2.json` | 2026-12-29 |
+| tasks/hour (fake model) | §12.6 | GitHub runner: 2,065 median at 8 at once; second run, on a faster runner, 3,404. Bench host not run | `bench/results/throughput-runsc-20261227-3c32c79.json`, `bench/results/throughput-runsc-20261229-b1a9c59.json` | 2026-12-29 |
 | reviewer precision vs. official grader (backup metric) | §12.2 | Held-out: 77/95 approved patches passed (recall 77/104) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
