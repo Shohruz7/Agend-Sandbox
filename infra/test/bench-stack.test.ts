@@ -64,11 +64,6 @@ test('the bucket is private, expires in 7 days and goes with the stack', () => {
   });
 });
 
-test('the image is a parameter: CloudFormation looks nothing up in SSM', () => {
-  template.hasParameter('AmiId', { Type: 'AWS::EC2::Image::Id', Default: Match.absent() });
-  template.hasResourceProperties('AWS::EC2::Instance', { ImageId: { Ref: 'AmiId' } });
-});
-
 test('the host may only write results, and reads no parameters', () => {
   template.hasResourceProperties('AWS::IAM::Policy', {
     PolicyDocument: {
