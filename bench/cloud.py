@@ -65,7 +65,7 @@ def matrix() -> dict[str, list[str]]:
         "snapshot": [f"{perf} --what snapshot --runtimes {r}'" for r in ("runc", "runsc")],
         "chaos": [
             f"make chaos RUNTIME=runsc ARGS='--host-label={HOST_LABEL} "
-            f"--injections 500 --max-runs 200 --interval-s {CHAOS_INTERVAL_S}'"
+            f"--injections 500 --max-runs 400 --interval-s {CHAOS_INTERVAL_S}'"
         ],
         "throughput": [
             f"make bench NAME=throughput ARGS='--host-label={HOST_LABEL} --runtime runsc'"

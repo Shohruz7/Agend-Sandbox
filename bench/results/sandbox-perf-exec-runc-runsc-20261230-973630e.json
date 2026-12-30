@@ -1,0 +1,116 @@
+{
+  "schema_version": 1,
+  "benchmark": "E3 exec (SPEC \u00a712.3)",
+  "created_at": "2026-12-30T09:08:06+00:00",
+  "config": {
+    "what": "exec",
+    "runtimes": "runc,runsc",
+    "image": "agentsandbox/toy:1",
+    "n": 20,
+    "step": 10,
+    "max": 200,
+    "probes": 100,
+    "sizes_mb": "1,10,100"
+  },
+  "environment": {
+    "git_commit": "973630e846107ce851a0d7ddf9a0fdb5bcbf18ce",
+    "git_dirty": false,
+    "host_label": "ec2-c7i.4xlarge",
+    "os": "Linux",
+    "os_release": "7.0.0-1021-aws",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+    "cpu_count": 16,
+    "python": "3.12.3",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "docker": {
+      "server_version": "29.10.2",
+      "operating_system": "Ubuntu 24.04.5 LTS",
+      "kernel": "7.0.0-1021-aws",
+      "cgroup_version": "2",
+      "storage_driver": "overlayfs",
+      "default_runtime": "runc",
+      "ncpu": 16,
+      "mem_total_bytes": 33081937920
+    },
+    "image": "agentsandbox/toy:1",
+    "workspace": "volume",
+    "image_id": "sha256:e72b9ffb12b7bb74f24ccc01ee23c03f51d9ca7e2d16dadaaa4d753acfb7a32f"
+  },
+  "isolated": false,
+  "leaked_sandboxes": 0,
+  "result": {
+    "exec_client_ms": {
+      "runc": {
+        "syscalls": {
+          "n": 20,
+          "min": 74.38185499995598,
+          "p50": 75.61561950024043,
+          "p90": 78.15076900051281,
+          "p99": 78.95430492999367,
+          "max": 79.0250139998534,
+          "mean": 76.14544175007723,
+          "stdev": 1.3410106024258588
+        },
+        "pytest": {
+          "n": 20,
+          "min": 259.8245359995417,
+          "p50": 261.4667810003084,
+          "p90": 264.33244659947377,
+          "p99": 265.4529741396891,
+          "max": 265.6032819995744,
+          "mean": 262.03640359999554,
+          "stdev": 1.555220829512471
+        }
+      },
+      "runsc": {
+        "syscalls": {
+          "n": 20,
+          "min": 403.33372999975836,
+          "p50": 423.36069349948957,
+          "p90": 475.96054099994944,
+          "p99": 481.71367741946597,
+          "max": 482.3977689993626,
+          "mean": 436.4470229498693,
+          "stdev": 27.003948690622398
+        },
+        "pytest": {
+          "n": 20,
+          "min": 359.91493399978935,
+          "p50": 384.2872664999959,
+          "p90": 418.9229523999529,
+          "p99": 425.3624376399148,
+          "max": 425.5030459999034,
+          "mean": 389.55791469998076,
+          "stdev": 18.57425864063161
+        }
+      }
+    },
+    "syscall_loop_in_sandbox_ms": {
+      "runc": {
+        "n": 20,
+        "min": 23.987123000551946,
+        "p50": 24.46758849964681,
+        "p90": 26.25126410057419,
+        "p99": 26.60755637044531,
+        "max": 26.686136000535043,
+        "mean": 24.965948600038246,
+        "stdev": 0.9298092090518473
+      },
+      "runsc": {
+        "n": 20,
+        "min": 333.28453000000025,
+        "p50": 377.1948235000002,
+        "p90": 392.0127021999999,
+        "p99": 399.86307100000016,
+        "max": 400.5728160000004,
+        "mean": 373.1492599,
+        "stdev": 18.299466923302546
+      }
+    },
+    "runsc_over_runc_p50": {
+      "syscalls": 15.416101325451221,
+      "pytest": 1.4697364805953788
+    }
+  }
+}
