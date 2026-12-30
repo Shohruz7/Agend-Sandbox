@@ -2,7 +2,7 @@
 
 **Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). M12b, `agentsandbox fix` from an issue to a draft pull request, is built; only its paid demo is left, then M12c; [ADR 0015](adr/0015-issue-to-pull-request.md) is accepted. [M8](tasks/M8.md) is closed with two of four configs run.
 
-**Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run is in progress ([ADR 0014](adr/0014-bench-host.md), 2026-12-30 amendment). The 500-kill chaos run now passes on a GitHub runner ([progress](progress/M10-cloud-bench/README.md)).
+**Also open:** [M10](tasks/M10.md) is built and merged (PR #11). The AWS bench host works since 2026-12-30 and has measured throughput (E6); start, exec, density, snapshot and chaos have not run there yet. The 500-kill chaos run now passes on a GitHub runner ([progress](progress/M10-cloud-bench/README.md)).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 
@@ -21,14 +21,14 @@ No milestone or ADR changes.
 | M5 durable orchestrator | 2026-12-12 | SQLite event store with fenced leases; durable per-turn steps with snapshots and a model-call cache; budgets and loop detection; worker processes, takeover, outage and capacity waits, snapshot GC, `--resume`; chaos harness, E4 200/200 injections recovered under gVisor (`bench/results/chaos-runsc-20261212-065fde0.json`), nightly chaos | [docs/progress/M5-durable-orchestrator/](progress/M5-durable-orchestrator/README.md) |
 | M6 multi-agent pipeline | 2026-12-23 | Planner, tester, reviewer; up to 3 attempts with feedback; code runs the tests and picks the submission; configs `coder`, `coder-retry`, `coder-tester`, `full`, each 10/10 on the toy suite with the fake model; real run of `full` 10/10 on `deepseek-flash` for $0.073817988 | [docs/progress/M6-multi-agent-pipeline/](progress/M6-multi-agent-pipeline/README.md) |
 | M9 observability | 2026-12-23 | `/metrics` on sandboxd (API plus an opt-in loopback listener), exporter over the run stores, Grafana dashboard with a local Prometheus, OTLP export of finished traces; built alongside M8 and M10 | [docs/progress/M9-observability/](progress/M9-observability/README.md) |
-| M10 cloud bench automation (**built, not run**) | 2026-12-23 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. Nothing deployed, no numbers measured | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
+| M10 cloud bench automation (**E6 run on AWS; E3 and E4 left**) | 2026-12-30 | Disk and host threads in capacity; lock waits recorded; E3 exec, density and snapshot benchmarks; E6; CDK bench host and `bench/cloud.py`. On AWS: 8,119 tasks/hour at 16 at once (`bench/results/throughput-runsc-20261230-d2cc5e2.json`); 500/500 chaos on a GitHub runner | [docs/progress/M10-cloud-bench/](progress/M10-cloud-bench/README.md) |
 | M8 experiments | 2026-12-24 | E1 and E2 on GitHub runners; one round of `coder-retry` and `full` on 50 tasks: 28/50 vs 27/50, not significant (`bench/results/m8-round/comparison.md`); `coder` and `coder-tester` not run | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 | M12a agent fixes | 2026-12-24 | Cost budget ($0.25 per task), 15-turn planner with a wrap-up message, `apply_patch` takes the Begin Patch format; toy suite re-recorded, 10/10 for $0.010574634 | [docs/progress/M12-issue-to-pr/](progress/M12-issue-to-pr/README.md) |
 | M8 held-out round | 2026-12-27 | 150 unused tasks: `coder` 108, `coder-retry` 91, `full` 104; `full` beats `coder-retry` (p = 0.0241), not `coder` (p = 0.5413) | [docs/progress/M8-experiments/](progress/M8-experiments/README.md) |
 
 ## Next
 1. [M12](tasks/M12.md), issue to pull request (SPEC §6.11), in three parts: M12a agent fixes ([done](progress/M12-issue-to-pr/README.md)), M12b issue to draft pull request (ADR 0015 accepted), M12c label start and Jira source
-2. M10, at the end: the paid EC2 run ([runbook](runbooks/bench-host.md)), then E3, E4, E6 in `docs/benchmarks.md` and the resume rows
+2. M10: the rest of the paid EC2 run, `--only start,exec,density,snapshot,chaos` ([runbook](runbooks/bench-host.md)), then E3 and E4 in `docs/benchmarks.md` and the resume rows
 
 ## Decisions log
 | Date | Decision | ADR |
@@ -75,8 +75,11 @@ No milestone or ADR changes.
 | 2026-12-24 | M12b: dependencies install under gVisor, with only PyPI reachable, and no fallback to runc; branches and draft pull requests through GitHub's API with a fine-grained token; `[skip ci]` on pushed code; labels by polling | [0015](adr/0015-issue-to-pull-request.md) |
 | 2026-12-26 | A held-out round of 150 unused Verified tasks (`coder`, `coder-retry`, `full`), run once; main test `coder-retry` vs `full`, analysis fixed before any model sees them | [0009](adr/0009-eval-dataset-grading-and-statistics.md) amendment |
 | 2026-12-28 | M10: chaos on GitHub runners kills every 6–16 s, as the nightly does; ADR 0007's limit of 5 executions stays | M10 [decisions](progress/M10-cloud-bench/decisions.md) |
+| 2026-12-30 | M10: `BenchStack` deploys through CDK's bootstrap roles, and SSM commands use a role in the stack, because AWS refuses to act for an `aws login` session | [0014](adr/0014-bench-host.md) amendment |
 
 ## Open questions for the human
+- M10: run the remaining bench-host benchmarks? Estimated at 4–6 hours and $3–4.50 at list prices.
+- M10, ADR 0004's checkpoint: E6 on the bench host shows short store lock waits (at most 133.6 ms) and slightly lower throughput at 32 at once than at 16. Keep SQLite? Decide after chaos has run there.
 - M8: turn admin bypass off for the `paid-eval` environment (ADR 0012 asks for it).
 - M8: `coder` and `coder-tester` are not run, so E1 is incomplete against SPEC §12.1 and M8's four-config criterion is unmet. Run them later?
 - Firecracker (M11) would need a `.metal` instance.
@@ -112,5 +115,5 @@ Placeholders on the resume until measured. Fill from results files only.
 | $Z per resolved task | §12.2 | Held-out: $0.0153 (`coder`), $0.0378 (`coder-retry`), $0.0705 (`full`) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |
 | 100% of 500 injected crashes recovered, 0 duplicates, 0 leaks | §12.4 | GitHub runner, one kill every 6–16 s: 500/500 recovered, 0 duplicates, 0 leaks. Same on the dev Mac at 3–8 s. An earlier runner run at 3–8 s failed (466/500). Bench host not run | `bench/results/chaos-runsc-20261229-b1a9c59.json`, `bench/results/chaos-runsc-20261229-56d27c5.json`, `bench/results/chaos-runsc-20261227-3c32c79.json` | 2026-12-29 |
 | sandbox start X ms → Y ms (warm pool, p50) | §12.3 | GitHub runner: 128.5 ms → 10.2 ms (gVisor, one at a time, 500 ms between warm creates); second run 167.1 ms → 10.9 ms. Bench host not run | `bench/results/sandbox-start-cold-runsc-c1-20261227-3c32c79.json`, `bench/results/sandbox-start-pool-runsc-c1-20261227-3c32c79-2.json`, `bench/results/sandbox-start-cold-runsc-c1-20261229-b1a9c59.json`, `bench/results/sandbox-start-pool-runsc-c1-20261229-b1a9c59-2.json` | 2026-12-29 |
-| tasks/hour (fake model) | §12.6 | GitHub runner: 2,065 median at 8 at once; second run, on a faster runner, 3,404. Bench host not run | `bench/results/throughput-runsc-20261227-3c32c79.json`, `bench/results/throughput-runsc-20261229-b1a9c59.json` | 2026-12-29 |
+| tasks/hour (fake model) | §12.6 | Bench host (`c7i.4xlarge`, gVisor): 8,119 median at 16 at once | `bench/results/throughput-runsc-20261230-d2cc5e2.json` | 2026-12-30 |
 | reviewer precision vs. official grader (backup metric) | §12.2 | Held-out: 77/95 approved patches passed (recall 77/104) | `bench/results/heldout-round/comparison.md` | 2026-12-27 |

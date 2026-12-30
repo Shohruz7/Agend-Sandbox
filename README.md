@@ -41,6 +41,10 @@ _(diagram goes here; see SPEC.md §5 for the draft)_
 
 Details, files and limits: [docs/benchmarks.md](docs/benchmarks.md) E3, E4 and E6. These are not dedicated-host numbers.
 
+### Throughput on a dedicated host (AWS `c7i.4xlarge`, 16 vCPUs, gVisor)
+- With a scripted model: 8,119 tasks/hour at 16 at once, 1,146 one at a time ([results](bench/results/throughput-runsc-20261230-d2cc5e2.json)). It measures the orchestrator and sandboxes, not a real model.
+- The other benchmarks have not run on this host yet.
+
 ## Quickstart
 ```
 make setup
@@ -48,7 +52,19 @@ make dev        # starts sandboxd (Docker required) and runs one toy task with t
 ```
 
 ## Infrastructure
-_(AWS diagram, cost per eval run (EC2 + model spend), `make bench-up` / `make bench-down`)_
+Benchmarks can run on a temporary AWS host that is deleted by the command that made it ([ADR 0014](docs/adr/0014-bench-host.md), [runbook](docs/runbooks/bench-host.md)).
+
+```
+laptop: bench/cloud.py
+  ├─ CDK (deployment role) ──> VPC, one public subnet, no NAT, nothing allowed in
+  │                            c7i.4xlarge: Docker, gVisor, Rust, uv; ends itself after 12 h at most
+  ├─ SSM (operator role) ────> clones one pushed commit, runs the benchmarks
+  └─ S3 <── result files ───── copied unchanged into bench/results/, then everything is deleted
+```
+
+- `make bench-cloud` prints the plan and costs nothing. `ARGS=--confirm` runs it. `make bench-down` cleans up.
+- The host costs about $0.74 an hour at AWS list prices (`us-east-2`, December 2026). A budget sends alerts.
+- Paid SWE-bench runs use GitHub runners, not this host ([ADR 0012](docs/adr/0012-paid-evals-on-github-runners.md)). Their model cost is in the tables above.
 
 ## Design decisions
 See `docs/adr/`.

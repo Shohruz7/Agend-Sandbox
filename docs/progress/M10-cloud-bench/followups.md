@@ -1,7 +1,10 @@
 # M10 follow-ups
 
-- **The paid run.** Needs the human: `aws sso login`, then the [runbook](../../runbooks/bench-host.md). After it: fill `docs/benchmarks.md` E3, E4, E6 and the resume rows from the result files, and check nothing is left.
-- **`host_setup.sh` has never run on a real host.** Run `--only throughput` first: it is the cheapest end-to-end check.
+- **The rest of the paid run:** start, exec, density, snapshot and chaos. After it: fill `docs/benchmarks.md` E3 and E4 and the resume rows, and check nothing is left.
+- **`make bench-cloud` has never run from start to end in one go** with the final code; every part of it has run on AWS.
+- **The spending limit can return.** AWS Budgets blocks new hosts when forecast spend nears the limit; a denial then names `BudgetsSpendLimitDenyNewWorkloads`.
+- **`cloud.py` leaves its temporary AWS config behind** in the system temp folder. It holds the operator role's name and a copy of `~/.aws/config`, no new keys.
+- **`make fmt` doesn't format `bench/`,** but `make lint` checks it.
 - **The thread reservation is a ceiling** (`128 + 4 × pids` under gVisor). Density on the host shows the real ratio.
 - **The disk capacity default ignores the filesystem's size.** An operator with a smaller volume must lower it.
 - **Lock waits** are counted in worker processes only, and only from 10 ms.

@@ -243,6 +243,23 @@ Measured values from the two files above:
 ## E6: Throughput
 _(tasks/hour vs. concurrency, fake model and real model)_
 
+### Bench host (2026-12-30)
+
+**These are the bench-host numbers.** One dedicated `c7i.4xlarge` (16 vCPUs, Intel Xeon Platinum 8488C) in `us-east-2`, host label `ec2-c7i.4xlarge`, commit `d2cc5e2` (clean tree). Fake (scripted) model, so this measures the orchestrator and sandboxes, not real task solving. gVisor, 32 tasks per run, 3 runs per level. Every run passed every check and left no sandbox. Results file `bench/results/throughput-runsc-20261230-d2cc5e2.json`.
+
+| Tasks at once | Median tasks/hour | Min to max | Store lock waits of 10 ms or more (3 runs): count / longest |
+|---|---|---|---|
+| 1 | 1,146 | 1,145 to 1,152 | 0 |
+| 4 | 4,239 | 4,215 to 4,268 | 0 |
+| 8 | 6,676 | 6,508 to 6,685 | 7 / 33.4 ms |
+| 16 | **8,119** | 8,053 to 8,237 | 38 / 133.6 ms |
+| 32 | 7,816 | 7,764 to 7,899 | 89 / 131.3 ms |
+
+- **The peak is at 16 at once on 16 vCPUs.** At 32 it is slightly lower, and there are more lock waits. This run doesn't show which of CPU or the store is the limit.
+- **Don't compare it with the runner rows as a speed-up:** the hardware is different. With one task at a time, one runner was faster (1,530).
+
+### GitHub runners (2026-12-27 and 2026-12-29)
+
 **Fake (scripted) model on a 4-vCPU GitHub runner**, so this measures the orchestrator and sandboxes, not real task solving. GitHub run 52088477019, commit `3c32c79` (clean tree), `.github/workflows/bench.yml`, host label `github-ubuntu-latest`. gVisor, 32 tasks per run, 3 runs per level, all levels passed. Results file `bench/results/throughput-runsc-20261227-3c32c79.json`. No real-model throughput was measured.
 
 | Tasks at once | Median tasks/hour | Min to max |
