@@ -39,6 +39,8 @@ class Fake:
             return json.dumps({"Arn": ARN})
         if argv[0] == "git":
             return {"status": "", "rev-parse": SHA, "branch": "origin/main"}.get(argv[1], "")
+        if "ssm get-parameter" in line:
+            return json.dumps({"Parameter": {"Value": "ami-1"}})
         if "cdk deploy" in line:
             self.stacks.add(cl.STACK)
         if "cdk destroy" in line:
@@ -95,6 +97,12 @@ def test_a_failure_still_destroys(where: str, tmp_path: Path) -> None:
     # A deploy that failed may have left a stack: down() looks before it destroys.
     assert cl.STACK not in fake.stacks
     assert fake.ran("cdk destroy") == (where != "cdk deploy")
+
+
+def test_the_host_image_is_looked_up_and_passed_to_the_stack(tmp_path: Path) -> None:
+    fake = Fake()
+    assert session(fake, tmp_path) == 0
+    assert fake.ran("cdk deploy BenchStack") and fake.ran("--parameters AmiId=ami-1")
 
 
 def test_an_existing_stack_is_left_alone(tmp_path: Path) -> None:

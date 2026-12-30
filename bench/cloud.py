@@ -32,6 +32,7 @@ from sandbox_start import REPO, RESULTS
 
 STACK, BUDGET_STACK = "AgentSandboxBench", "AgentSandboxBudget"
 INSTANCE_TYPE = "c7i.4xlarge"
+UBUNTU_AMI = "/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id"
 REPO_URL = "https://github.com/Shohruz7/Agend-Sandbox.git"
 CLONE = "/opt/asbx"
 HOST_LABEL = f"ec2-{INSTANCE_TYPE}"
@@ -160,7 +161,8 @@ class Cloud:
             self.deploy("BenchBudget", "--parameters", f"BudgetEmail={budget_email}")
         elif self.outputs(BUDGET_STACK) is None:
             raise CloudError("there is no budget yet: pass --budget-email once")
-        self.deploy("BenchStack", "-c", f"maxHours={max_hours}")
+        ami = self.aws("ssm", "get-parameter", "--name", UBUNTU_AMI)["Parameter"]["Value"]
+        self.deploy("BenchStack", "-c", f"maxHours={max_hours}", "--parameters", f"AmiId={ami}")
         out = self.outputs()
         if out is None:
             raise CloudError(f"{STACK} is not there after the deploy")

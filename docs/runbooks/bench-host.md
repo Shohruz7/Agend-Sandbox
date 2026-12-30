@@ -3,7 +3,7 @@
 **Costs money.** ADR [0014](../adr/0014-bench-host.md). Everything is in `bench/cloud.py`.
 
 ## Before the first run
-1. `aws sso login` (long-lived keys are refused). Set the region with `AWS_REGION` or your profile.
+1. `aws sso login` (long-lived keys are refused). Set the region with `AWS_REGION` or your profile (it needs the 16 vCPU quota; the last check passed in `us-east-2`).
 2. Check the account's vCPU quota for on-demand standard instances: the host needs 16.
 3. In Billing, activate the `project` cost-allocation tag, or the budget sees nothing.
 4. `make setup` (installs the CDK packages in `infra/`).

@@ -4,9 +4,6 @@ import * as iam from 'aws-cdk-lib/aws-iam';
 import * as s3 from 'aws-cdk-lib/aws-s3';
 import type { Construct } from 'constructs';
 
-const UBUNTU_AMI =
-  '/aws/service/canonical/ubuntu/server/24.04/stable/current/amd64/hvm/ebs-gp3/ami-id';
-
 /** One x86 host for a few hours, reachable only through SSM (SPEC §8.1, ADR 0014). */
 export class BenchStack extends cdk.Stack {
   constructor(scope: Construct, id: string, props: cdk.StackProps & { maxHours: number }) {
@@ -69,13 +66,24 @@ export class BenchStack extends cdk.Stack {
         encrypted: true,
         deleteOnTermination: true,
       });
+    // `cloud.py` looks the image up: CloudFormation's own SSM lookup refuses `aws login` sessions.
+    const ami = new cdk.CfnParameter(this, 'AmiId', {
+      type: 'AWS::EC2::Image::Id',
+      description: 'Ubuntu 24.04 LTS, amd64',
+    });
     const host = new ec2.Instance(this, 'Host', {
       vpc,
       vpcSubnets: { subnetType: ec2.SubnetType.PUBLIC },
       securityGroup: sg,
       role,
       instanceType: new ec2.InstanceType('c7i.4xlarge'),
-      machineImage: ec2.MachineImage.fromSsmParameter(UBUNTU_AMI),
+      machineImage: {
+        getImage: () => ({
+          imageId: ami.valueAsString,
+          osType: ec2.OperatingSystemType.LINUX,
+          userData,
+        }),
+      },
       userData,
       // A changed lifetime must give a new host: cloud-init doesn't run user data twice.
       userDataCausesReplacement: true,
