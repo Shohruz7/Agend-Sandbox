@@ -75,6 +75,58 @@ Approval recall of 22/27 does not mean the reviewer rejected 5 correct patches. 
 ## E3: Sandbox performance
 _(start latency cold runc / cold gVisor / warm pool; exec overhead; density; snapshot latency)_
 
+### Bench host (2026-12-30)
+
+**These are the bench-host numbers.** One dedicated `c7i.4xlarge` (16 vCPUs, Intel Xeon Platinum 8488C, Ubuntu 24.04.5) in `us-east-2`, host label `ec2-c7i.4xlarge`, commit `973630e` (clean tree). All files come from one host and one `make bench-cloud` session, so runc and gVisor can be compared here. 0 leaked sandboxes in every file.
+
+**Start latency.** Image `python:3.12-slim`, 3 runs × 1,000 creates, median run by p50.
+
+| Row | Concurrency | p50 | p90 | p99 | Results file |
+|---|---|---|---|---|---|
+| Cold, runc (not isolated) | 1 | 246.0 ms | 258.8 ms | 271.5 ms | `bench/results/sandbox-start-cold-runc-c1-20261230-973630e.json` |
+| Cold, runc (not isolated) | 16 | 1799.6 ms | 2054.9 ms | 2265.6 ms | `bench/results/sandbox-start-cold-runc-c16-20261230-973630e.json` |
+| Cold, gVisor | 1 | 225.1 ms | 237.2 ms | 248.0 ms | `bench/results/sandbox-start-cold-runsc-c1-20261230-973630e.json` |
+| Cold, gVisor | 16 | 1818.9 ms | 2133.1 ms | 2352.0 ms | `bench/results/sandbox-start-cold-runsc-c16-20261230-973630e.json` |
+| Warm pool, gVisor, back to back (hit rate 0.667) | 1 | 13.4 ms | 236.2 ms | 244.4 ms | `bench/results/sandbox-start-pool-runsc-c1-20261230-973630e.json` |
+| **Warm pool, gVisor, 500 ms between creates (hit rate 1.000)** | 1 | **14.8 ms** | 15.4 ms | **16.3 ms** | `bench/results/sandbox-start-pool-runsc-c1-20261230-973630e-2.json` |
+| Warm pool, gVisor, target 16, back to back (hit rate 0.832) | 16 | 35.3 ms | 4605.3 ms | 5668.5 ms | `bench/results/sandbox-start-pool-runsc-c16-20261230-973630e.json` |
+
+- **Warm starts are steady when there is a pause between creates:** every create hit the pool, and p99 is close to p50.
+- **This host starts sandboxes slower than the GitHub runners did** (cold gVisor 225.1 ms against 128.5 and 167.1 ms), although its throughput (E6) is higher. The cause was not looked into.
+- **At 16 at once, creates queue:** about 6.5 creates per second, cold, with either runtime. A pool miss there waits seconds.
+
+**Exec overhead.** 20 samples each, p50, measured at the client. File `bench/results/sandbox-perf-exec-runc-runsc-20261230-973630e.json`.
+
+| Work | runc | gVisor | gVisor / runc |
+|---|---|---|---|
+| Syscall loop, timed inside the sandbox | 24.5 ms | 377.2 ms | 15.4× |
+| pytest | 261.5 ms | 384.3 ms | 1.47× |
+
+The syscall loop is gVisor's worst case; pytest is closer to what agents do.
+
+**Idle density.** Sandboxes that do nothing, 512 MB limit each, one exec at a time as the probe (100 per step). Both runtimes reached the benchmark's own maximum of 500 without a refusal, so 500 is not the host's limit.
+
+| Idle sandboxes | runc: exec p99 | runc: memory each | gVisor: exec p99 | gVisor: memory each |
+|---|---|---|---|---|
+| 25 | 51.7 ms | 5.8 MB | 46.6 ms | 18.0 MB |
+| 100 | 51.3 ms | 5.9 MB | 45.2 ms | 17.6 MB |
+| 250 | 51.6 ms | 6.0 MB | 42.4 ms | 17.4 MB |
+| 500 | 51.2 ms | 6.0 MB | 47.6 ms | 17.4 MB |
+
+Files `bench/results/sandbox-perf-density-runc-20261230-973630e.json` and `bench/results/sandbox-perf-density-runsc-20261230-973630e.json`. Density under load was not measured.
+
+**Snapshots.** Random bytes, 20 samples, p50 at the client.
+
+| Workspace | runc: take | runc: create from it | gVisor: take | gVisor: create from it |
+|---|---|---|---|---|
+| 1 MiB | 45.6 ms | 270.9 ms | 22.5 ms | 234.2 ms |
+| 10 MiB | 67.1 ms | 248.9 ms | 44.2 ms | 232.3 ms |
+| 100 MiB | 311.7 ms | 341.8 ms | 418.0 ms | 469.4 ms |
+
+Files `bench/results/sandbox-perf-snapshot-runc-20261230-973630e.json` and `bench/results/sandbox-perf-snapshot-runsc-20261230-973630e.json`.
+
+### Dev machine (2026-12-10)
+
 **Dev-machine numbers, not bench-host numbers.** Measured 2026-12-10 at commit `768040b` (clean tree) by `make bench NAME=sandbox_start`. Each row: 3 runs × 1,000 measured creates (10 warm-up), closed loop (each worker creates, then destroys, then creates again, with no pause), image `python:3.12-slim`, sandboxd default limits. Shown: the median run (by p50) and the range of p50 and p99 across the 3 runs. Client-side create latency. 0 leaked sandboxes in every file.
 
 | Row | Host | Workspace | Concurrency | p50 | p99 | p50 range (3 runs) | p99 range (3 runs) | Results file |
@@ -129,6 +181,26 @@ Exec overhead, density and snapshot latency were not run on runners.
 
 ## E4: Chaos
 _(injections, recovery rate, mean recovery time, wasted steps, leaked sandboxes)_
+
+### Bench host, 500 injections (2026-12-30): passed on the second run
+
+**These are the bench-host numbers.** Two runs on `c7i.4xlarge` hosts (16 vCPUs, `us-east-2`, host label `ec2-c7i.4xlarge`), both at commit `973630e` (clean tree). gVisor, 32 tasks at once, one kill every 3–8 s.
+
+| Measure | First run: **failed** (too few kills) | Second run: **passed** |
+|---|---|---|
+| Results file | `bench/results/chaos-runsc-20261230-973630e.json` | `bench/results/chaos-runsc-20261230-973630e-2.json` |
+| Limit on runs / seed | 200 / 1950618544 | 400 / 1503787546 |
+| Runs passing every check | 200 of 200 (6,400 task runs) | 232 of 232 (7,424 task runs) |
+| Injections recovered | 426 of 426; the target was 500 | 500 of 500: 159 sandbox, 151 worker, 190 sandboxd |
+| Recovery time mean / p50 / p95 / max | 7.89 / 6.96 / 17.23 / 32.56 s | 7.59 / 6.59 / 17.37 / 41.41 s |
+| Leak failures / extra model calls | 0 / 0 | 0 / 0 |
+| Re-executed steps / turns served from cache | 3,339 / 2,078 | 3,780 / 2,260 |
+| Sandboxes left at run end, removed by the reaper / unrecorded snapshot files | 482 / 55 | 470 / 92 |
+| Store lock waits of 10 ms or more: count / total / longest | 12,692 / 388.3 s / 335.5 ms | 14,990 / 460.2 s / 434.3 ms |
+
+**Why the first run failed:** it reached its limit of 200 runs before 500 kills had landed. This host finishes a run in about 25 s, so few kills fit into one. Nothing failed to recover. The limit in `bench/cloud.py` is now 400; the kill rate and the code measured are the same in both runs.
+
+### Dev machine, 200 injections (2026-12-12)
 
 **Dev-machine numbers, not bench-host numbers.** Measured 2026-12-12 at commit `065fde0` (clean tree) by `make chaos RUNTIME=runsc` (`bench/chaos.py`), results file `bench/results/chaos-runsc-20261212-065fde0.json`. gVisor in the Lima VM (Docker 29.10.1, 4 CPUs, 6 GiB, XFS workspace volumes), sandboxd debug build, on the M5 Mac. The SPEC's 500 injections on the bench host come in M10.
 

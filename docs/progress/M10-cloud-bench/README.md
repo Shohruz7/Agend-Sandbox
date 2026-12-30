@@ -2,7 +2,7 @@
 
 [Task](../../tasks/M10.md) · [ADR 0014](../../adr/0014-bench-host.md) · [decisions](decisions.md) · [follow-ups](followups.md) · [running the bench host](../../runbooks/bench-host.md)
 
-Capacity for disk and threads, lock-wait recording, the missing E3 benchmarks, E6, the two CDK stacks and `bench/cloud.py`. **The bench host works and has measured E6 (2026-12-30).** E3 and E4 on it are left.
+Capacity for disk and threads, lock-wait recording, the missing E3 benchmarks, E6, the two CDK stacks and `bench/cloud.py`. **All of E3, E4 and E6 have run on the bench host (2026-12-30).**
 
 ## 2026-12-27: EC2 blocked, GitHub runners first
 - A run at `2b4b528` with `--only throughput,start,exec,snapshot,density,chaos` failed at deploy: the organization policy explicitly denies `ec2:RunInstances` in `us-east-2` (found on 2026-12-30: an AWS Budgets spending limit, since lifted). It was stopped and cleaned up. No benchmark ran.
@@ -26,7 +26,14 @@ Capacity for disk and threads, lock-wait recording, the missing E3 benchmarks, E
 | 5 | Setup took 3 minutes, E6 10 minutes, result fetched, stack deleted | — |
 
 - **Evidence:** on one host, one after the other, a command failed with the login session and worked with the role. The 27 December denial was something else: an AWS Budgets spending limit (ADR 0014 amendment).
-- **How attempt 5 ran:** on the host left from diagnosing attempt 4, with the functions of `cloud.py` called one by one. **`make bench-cloud` has not yet run from start to end in one go** with the final code.
+- **How attempt 5 ran:** on the host left from diagnosing attempt 4, with the functions of `cloud.py` called one by one. The full run below was the first complete `make bench-cloud`.
 - **Cost:** two hosts, 1 and 15 minutes: about $0.20 at list prices. The bill was not checked.
 - **Nothing left on AWS** except `AgentSandboxBudget`, checked by command.
-- **Left:** `--only start,exec,density,snapshot,chaos` on the bench host.
+
+## 2026-12-30: the full run
+`make bench-cloud ARGS="--confirm --only start,exec,density,snapshot,chaos"` at `973630e`: 13 commands, 13 result files, fetched and torn down by itself. Numbers: `docs/benchmarks.md` E3 and E4.
+
+- **Chaos failed first, for a harness reason:** 426 of 426 kills recovered, but the limit of 200 runs came before 500 kills. The limit is now 400 (`b296701`).
+- **Chaos again: 500 of 500** (`bench/results/chaos-runsc-20261230-973630e-2.json`), on a second host. `cloud.py` refuses a commit that isn't pushed, and `b296701` wasn't, so a small script called `Cloud.session` with the pushed `973630e` and the new limit. The script checked that `chaos.py`, the orchestrator, sandboxd and the tasks were unchanged since then. A placeholder on the host made the second file's name end in `-2`.
+- **Cost:** hosts up for 3 h 10 min and 1 h 38 min, about $3.56 at $0.74 an hour, list prices. The bill was not checked.
+- **Nothing left on AWS** except `AgentSandboxBudget`, checked by command after each run.

@@ -1,7 +1,8 @@
 # M10 follow-ups
 
-- **The rest of the paid run:** start, exec, density, snapshot and chaos. After it: fill `docs/benchmarks.md` E3 and E4 and the resume rows, and check nothing is left.
-- **`make bench-cloud` has never run from start to end in one go** with the final code; every part of it has run on AWS.
+- **Cold starts are slower on the bench host than on GitHub runners** (225.1 ms against 128.5 and 167.1 ms p50, gVisor). Cause unknown.
+- **500 idle sandboxes is the benchmark's maximum,** not the host's. Raise `--max` to find the limit.
+- **Unrecorded snapshot files:** 92 in the passing chaos run. Still no sweep for them.
 - **The spending limit can return.** AWS Budgets blocks new hosts when forecast spend nears the limit; a denial then names `BudgetsSpendLimitDenyNewWorkloads`.
 - **`cloud.py` leaves its temporary AWS config behind** in the system temp folder. It holds the operator role's name and a copy of `~/.aws/config`, no new keys.
 - **`make fmt` doesn't format `bench/`,** but `make lint` checks it.
