@@ -50,6 +50,7 @@ class Fake:
             outputs = [
                 {"OutputKey": "InstanceId", "OutputValue": "i-1"},
                 {"OutputKey": "BucketName", "OutputValue": "b"},
+                {"OutputKey": "OperatorRoleArn", "OutputValue": "arn:role/op"},
             ]
             return json.dumps({"Stacks": [{"Outputs": outputs}]})
         if "describe-instance-information" in line:
@@ -95,6 +96,16 @@ def test_a_failure_still_destroys(where: str, tmp_path: Path) -> None:
     # A deploy that failed may have left a stack: down() looks before it destroys.
     assert cl.STACK not in fake.stacks
     assert fake.ran("cdk destroy") == (where != "cdk deploy")
+
+
+def test_every_ssm_command_runs_as_the_operator_role(tmp_path: Path) -> None:
+    fake = Fake()
+    assert session(fake, tmp_path) == 0
+    ssm = [c for c in fake.calls if " ssm " in c]
+    assert ssm and all(c.startswith("env AWS_CONFIG_FILE=") for c in ssm)
+    config = Path(ssm[0].split("AWS_CONFIG_FILE=")[1].split()[0]).read_text()
+    assert "role_arn = arn:role/op" in config and "source_profile = " in config
+    assert not any("cloudformation" in c for c in fake.calls if c.startswith("env "))
 
 
 def test_an_existing_stack_is_left_alone(tmp_path: Path) -> None:

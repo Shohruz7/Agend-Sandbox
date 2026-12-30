@@ -7,18 +7,18 @@ import { BenchStack } from './bench-stack.ts';
 /** Both stacks, tagged, with cdk-nag's rules: a finding without a written reason fails synth. */
 export function buildApp(props: { budgetEmail?: string; maxHours?: number } = {}) {
   const app = new cdk.App();
-  // No assets, so no CDK bootstrap is needed (ADR 0014).
-  const synthesizer = () => new cdk.LegacyStackSynthesizer();
   const email = props.budgetEmail ?? app.node.tryGetContext('budgetEmail');
   const hours = props.maxHours ?? Number(app.node.tryGetContext('maxHours') ?? 12);
   const bench = new BenchStack(app, 'BenchStack', {
     stackName: 'AgentSandboxBench',
-    synthesizer: synthesizer(),
+    // Through CDK's deployment role: the organization's policy refuses EC2 launches that
+    // CloudFormation makes with the human's own session (ADR 0014 amendment).
+    synthesizer: new cdk.DefaultStackSynthesizer(),
     maxHours: hours,
   });
   const budget = new BenchBudget(app, 'BenchBudget', {
     stackName: 'AgentSandboxBudget',
-    synthesizer: synthesizer(),
+    synthesizer: new cdk.LegacyStackSynthesizer(),
     email,
   });
   cdk.Tags.of(app).add('project', 'Agent-Sandbox');

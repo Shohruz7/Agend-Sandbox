@@ -1,0 +1,730 @@
+{
+  "schema_version": 1,
+  "benchmark": "E6 throughput (SPEC \u00a712.6)",
+  "created_at": "2026-12-30T07:17:21+00:00",
+  "config": {
+    "model": "fake",
+    "tasks_per_run": 32,
+    "runs_per_level": 3,
+    "max_workers": 4
+  },
+  "environment": {
+    "git_commit": "d2cc5e2722a2fec4282df58a2d0c0dc915950fca",
+    "git_dirty": false,
+    "host_label": "ec2-c7i.4xlarge",
+    "os": "Linux",
+    "os_release": "7.0.0-1021-aws",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+    "cpu_count": 16,
+    "python": "3.12.3",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "docker": {
+      "server_version": "29.10.2",
+      "operating_system": "Ubuntu 24.04.5 LTS",
+      "kernel": "7.0.0-1021-aws",
+      "cgroup_version": "2",
+      "storage_driver": "overlayfs",
+      "default_runtime": "runc",
+      "ncpu": 16,
+      "mem_total_bytes": 33081937920
+    },
+    "image": "agentsandbox/toy:1",
+    "workspace": "volume",
+    "image_id": "sha256:40ec7641d2adde12a68e0c415858fd5cdd5bcf745e88e662f6751114e8237957",
+    "runtime": "runsc"
+  },
+  "passed": true,
+  "levels": [
+    {
+      "concurrency": 1,
+      "passed": true,
+      "failures": [],
+      "tasks_per_hour": {
+        "median": 1146.0092094450852,
+        "min": 1144.8125164799465,
+        "max": 1151.7569144356214
+      },
+      "lock_wait": {
+        "count": 0,
+        "total_ms": 0.0,
+        "max_ms": 0.0,
+        "note": "worker processes only; only waits of at least 10 ms are logged"
+      },
+      "runs": [
+        {
+          "run_id": "toy-b34b9d247007",
+          "chaos": false,
+          "duration_s": 100.80312824249268,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 100.62783062,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 0,
+            "lock_wait_total_ms": 0,
+            "lock_wait_max_ms": 0.0
+          }
+        },
+        {
+          "run_id": "toy-3d2835f769c3",
+          "chaos": false,
+          "duration_s": 100.62627601623535,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 100.52275239200003,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 0,
+            "lock_wait_total_ms": 0,
+            "lock_wait_max_ms": 0.0
+          }
+        },
+        {
+          "run_id": "toy-b09e43a7abbf",
+          "chaos": false,
+          "duration_s": 100.19236540794373,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 100.02110563100007,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 0,
+            "lock_wait_total_ms": 0,
+            "lock_wait_max_ms": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "concurrency": 4,
+      "passed": true,
+      "failures": [],
+      "tasks_per_hour": {
+        "median": 4239.168233336721,
+        "min": 4215.317619431069,
+        "max": 4268.1165066405265
+      },
+      "lock_wait": {
+        "count": 0,
+        "total_ms": 0.0,
+        "max_ms": 0.0,
+        "note": "worker processes only; only waits of at least 10 ms are logged"
+      },
+      "runs": [
+        {
+          "run_id": "toy-4b37546b9c5b",
+          "chaos": false,
+          "duration_s": 27.49882173538208,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 27.328901496999947,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 0,
+            "lock_wait_total_ms": 0,
+            "lock_wait_max_ms": 0.0
+          }
+        },
+        {
+          "run_id": "toy-e89ebfed58ad",
+          "chaos": false,
+          "duration_s": 27.160049438476562,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 26.990828348000036,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 0,
+            "lock_wait_total_ms": 0,
+            "lock_wait_max_ms": 0.0
+          }
+        },
+        {
+          "run_id": "toy-147c73165ec6",
+          "chaos": false,
+          "duration_s": 27.34598445892334,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 27.175142305999998,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 0,
+            "lock_wait_total_ms": 0,
+            "lock_wait_max_ms": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "concurrency": 8,
+      "passed": true,
+      "failures": [],
+      "tasks_per_hour": {
+        "median": 6675.527624894034,
+        "min": 6508.3790461365015,
+        "max": 6684.72745634498
+      },
+      "lock_wait": {
+        "count": 7,
+        "total_ms": 142.1,
+        "max_ms": 33.4,
+        "note": "worker processes only; only waits of at least 10 ms are logged"
+      },
+      "runs": [
+        {
+          "run_id": "toy-b316c0f8883b",
+          "chaos": false,
+          "duration_s": 17.40179967880249,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 17.233312913999953,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 1,
+            "lock_wait_total_ms": 10.8,
+            "lock_wait_max_ms": 10.8
+          }
+        },
+        {
+          "run_id": "toy-919cdce9bdd2",
+          "chaos": false,
+          "duration_s": 17.872204780578613,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 17.700259800999902,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 5,
+            "lock_wait_total_ms": 112.5,
+            "lock_wait_max_ms": 33.4
+          }
+        },
+        {
+          "run_id": "toy-f7de7b0d4dfe",
+          "chaos": false,
+          "duration_s": 17.428230047225952,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 17.257062883000003,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 1,
+            "lock_wait_total_ms": 18.8,
+            "lock_wait_max_ms": 18.8
+          }
+        }
+      ]
+    },
+    {
+      "concurrency": 16,
+      "passed": true,
+      "failures": [],
+      "tasks_per_hour": {
+        "median": 8119.486844292783,
+        "min": 8052.724599737349,
+        "max": 8237.117204678556
+      },
+      "lock_wait": {
+        "count": 38,
+        "total_ms": 1192.5,
+        "max_ms": 133.6,
+        "note": "worker processes only; only waits of at least 10 ms are logged"
+      },
+      "runs": [
+        {
+          "run_id": "toy-1397c84a2127",
+          "chaos": false,
+          "duration_s": 14.476653575897217,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 14.305717098999935,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 16,
+            "lock_wait_total_ms": 593.4,
+            "lock_wait_max_ms": 133.6
+          }
+        },
+        {
+          "run_id": "toy-6b703bcfde6f",
+          "chaos": false,
+          "duration_s": 14.359777688980103,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 14.188088755999956,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 14,
+            "lock_wait_total_ms": 403.3,
+            "lock_wait_max_ms": 53.6
+          }
+        },
+        {
+          "run_id": "toy-83a7bf9e1a2b",
+          "chaos": false,
+          "duration_s": 14.161553859710693,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 13.98547539599997,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 8,
+            "lock_wait_total_ms": 195.8,
+            "lock_wait_max_ms": 53.6
+          }
+        }
+      ]
+    },
+    {
+      "concurrency": 32,
+      "passed": true,
+      "failures": [],
+      "tasks_per_hour": {
+        "median": 7815.8993511848785,
+        "min": 7764.147969757216,
+        "max": 7898.831026757126
+      },
+      "lock_wait": {
+        "count": 89,
+        "total_ms": 2640.3,
+        "max_ms": 131.3,
+        "note": "worker processes only; only waits of at least 10 ms are logged"
+      },
+      "runs": [
+        {
+          "run_id": "toy-c4357dff37c2",
+          "chaos": false,
+          "duration_s": 14.91573166847229,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 14.739186730000029,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 36,
+            "lock_wait_total_ms": 1025.4,
+            "lock_wait_max_ms": 79.0
+          }
+        },
+        {
+          "run_id": "toy-af5434057a64",
+          "chaos": false,
+          "duration_s": 14.759530544281006,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 14.584436558999982,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 20,
+            "lock_wait_total_ms": 639.8,
+            "lock_wait_max_ms": 79.3
+          }
+        },
+        {
+          "run_id": "toy-32e2dfbbd2ba",
+          "chaos": false,
+          "duration_s": 15.013728857040405,
+          "tasks": 32,
+          "solved": 32,
+          "injections": [],
+          "checks": {
+            "task_count": [],
+            "terminal": [],
+            "matches_reference": [],
+            "same_steps": [],
+            "no_double_completion": [],
+            "one_prediction": [],
+            "no_leaks": [],
+            "run_finished": [],
+            "injector": [],
+            "clean_at_end": []
+          },
+          "wasted": {
+            "step_reexecutions": 0,
+            "step_restart_events": 0,
+            "cached_turns": 0,
+            "cached_turn_tokens": 0,
+            "extra_model_calls": null
+          },
+          "counters": {
+            "run_s": 14.837429740999937,
+            "takeovers": 0,
+            "worker_restarts": 0,
+            "snapshots_left": 0,
+            "sandboxes_left_at_run_end": 0,
+            "unrecorded_snapshot_files": 0,
+            "missed_kills": 0,
+            "store_busy_log_lines": 0,
+            "lock_waits": 33,
+            "lock_wait_total_ms": 975.1,
+            "lock_wait_max_ms": 131.3
+          }
+        }
+      ]
+    }
+  ]
+}

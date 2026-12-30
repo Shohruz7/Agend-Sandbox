@@ -1,0 +1,119 @@
+{
+  "schema_version": 1,
+  "benchmark": "E3 snapshot (SPEC \u00a712.3)",
+  "created_at": "2026-12-30T09:19:58+00:00",
+  "config": {
+    "what": "snapshot",
+    "runtimes": "runsc",
+    "image": "agentsandbox/toy:1",
+    "n": 20,
+    "step": 10,
+    "max": 200,
+    "probes": 100,
+    "sizes_mb": "1,10,100"
+  },
+  "environment": {
+    "git_commit": "973630e846107ce851a0d7ddf9a0fdb5bcbf18ce",
+    "git_dirty": false,
+    "host_label": "ec2-c7i.4xlarge",
+    "os": "Linux",
+    "os_release": "7.0.0-1021-aws",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) Platinum 8488C",
+    "cpu_count": 16,
+    "python": "3.12.3",
+    "rustc": "rustc 1.101.0 (4fe83d837 2026-12-22)",
+    "docker": {
+      "server_version": "29.10.2",
+      "operating_system": "Ubuntu 24.04.5 LTS",
+      "kernel": "7.0.0-1021-aws",
+      "cgroup_version": "2",
+      "storage_driver": "overlayfs",
+      "default_runtime": "runc",
+      "ncpu": 16,
+      "mem_total_bytes": 33081937920
+    },
+    "image": "agentsandbox/toy:1",
+    "workspace": "volume",
+    "image_id": "sha256:e72b9ffb12b7bb74f24ccc01ee23c03f51d9ca7e2d16dadaaa4d753acfb7a32f"
+  },
+  "isolated": true,
+  "leaked_sandboxes": 0,
+  "result": {
+    "data": "random bytes",
+    "sizes": [
+      {
+        "workspace_mb": 1,
+        "stored_bytes": 1048875,
+        "snapshot_client_ms": {
+          "n": 20,
+          "min": 19.41671700024017,
+          "p50": 22.544434500105126,
+          "p90": 25.79225950057662,
+          "p99": 27.06440733940326,
+          "max": 27.247284999248222,
+          "mean": 22.92346895001174,
+          "stdev": 1.9030777158112657
+        },
+        "create_from_snapshot_client_ms": {
+          "n": 20,
+          "min": 157.37599800013413,
+          "p50": 234.15106550010023,
+          "p90": 242.14820899996994,
+          "p99": 280.89648914026833,
+          "max": 288.08901400043396,
+          "mean": 228.4107715000573,
+          "stdev": 26.922071946488494
+        }
+      },
+      {
+        "workspace_mb": 10,
+        "stored_bytes": 10486482,
+        "snapshot_client_ms": {
+          "n": 20,
+          "min": 41.60565399979532,
+          "p50": 44.186897500367195,
+          "p90": 57.21761680060811,
+          "p99": 82.68274563984959,
+          "max": 84.03960099985852,
+          "mean": 48.596880900049655,
+          "stdev": 11.432952721276317
+        },
+        "create_from_snapshot_client_ms": {
+          "n": 20,
+          "min": 167.86529599994537,
+          "p50": 232.32805950010516,
+          "p90": 248.4888271993441,
+          "p99": 250.60728905069482,
+          "max": 251.03112300075736,
+          "mean": 227.27215120003166,
+          "stdev": 20.700314911324885
+        }
+      },
+      {
+        "workspace_mb": 100,
+        "stored_bytes": 104861680,
+        "snapshot_client_ms": {
+          "n": 20,
+          "min": 376.8675860001167,
+          "p50": 418.0225334998795,
+          "p90": 445.7907279999745,
+          "p99": 492.08362533971916,
+          "max": 500.3208119996998,
+          "mean": 418.12660625000717,
+          "stdev": 29.28734926943026
+        },
+        "create_from_snapshot_client_ms": {
+          "n": 20,
+          "min": 408.2398059999832,
+          "p50": 469.40607499982434,
+          "p90": 543.1835511003555,
+          "p99": 552.2437080902546,
+          "max": 553.5488160003297,
+          "mean": 476.61214970012225,
+          "stdev": 43.4721654924181
+        }
+      }
+    ]
+  }
+}

@@ -41,6 +41,13 @@ _(diagram goes here; see SPEC.md §5 for the draft)_
 
 Details, files and limits: [docs/benchmarks.md](docs/benchmarks.md) E3, E4 and E6. These are not dedicated-host numbers.
 
+### Sandboxes and crash safety on a dedicated host (AWS `c7i.4xlarge`, 16 vCPUs, gVisor)
+- **Crash safety:** 500 injected crashes, one every 3–8 s: 500 recovered, 0 leak failures ([results](bench/results/chaos-runsc-20261230-973630e-2.json)). A first run is recorded as failed: it recovered 426 of 426, but hit its limit on runs before reaching 500 ([details](docs/benchmarks.md#e4-chaos)).
+- **Sandbox start, p50:** 225.1 ms cold ([results](bench/results/sandbox-start-cold-runsc-c1-20261230-973630e.json)), 14.8 ms from the warm pool with 500 ms between creates ([results](bench/results/sandbox-start-pool-runsc-c1-20261230-973630e-2.json)).
+- **Throughput with a scripted model:** 8,119 tasks/hour at 16 at once ([results](bench/results/throughput-runsc-20261230-d2cc5e2.json)). It measures the orchestrator and sandboxes, not a real model.
+- **Cost of gVisor against runc:** 1.47× on pytest, 15.4× on a pure syscall loop ([results](bench/results/sandbox-perf-exec-runc-runsc-20261230-973630e.json)).
+- **Idle density:** 500 sandboxes at once, the benchmark's own maximum, at 17.4 MB each ([results](bench/results/sandbox-perf-density-runsc-20261230-973630e.json)).
+
 ## Quickstart
 ```
 make setup
@@ -48,7 +55,19 @@ make dev        # starts sandboxd (Docker required) and runs one toy task with t
 ```
 
 ## Infrastructure
-_(AWS diagram, cost per eval run (EC2 + model spend), `make bench-up` / `make bench-down`)_
+Benchmarks can run on a temporary AWS host that is deleted by the command that made it ([ADR 0014](docs/adr/0014-bench-host.md), [runbook](docs/runbooks/bench-host.md)).
+
+```
+laptop: bench/cloud.py
+  ├─ CDK (deployment role) ──> VPC, one public subnet, no NAT, nothing allowed in
+  │                            c7i.4xlarge: Docker, gVisor, Rust, uv; ends itself after 12 h at most
+  ├─ SSM (operator role) ────> clones one pushed commit, runs the benchmarks
+  └─ S3 <── result files ───── copied unchanged into bench/results/, then everything is deleted
+```
+
+- `make bench-cloud` prints the plan and costs nothing. `ARGS=--confirm` runs it. `make bench-down` cleans up.
+- The host costs about $0.74 an hour at AWS list prices (`us-east-2`, December 2026). A budget sends alerts.
+- Paid SWE-bench runs use GitHub runners, not this host ([ADR 0012](docs/adr/0012-paid-evals-on-github-runners.md)). Their model cost is in the tables above.
 
 ## Design decisions
 See `docs/adr/`.
