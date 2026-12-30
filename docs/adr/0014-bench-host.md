@@ -46,9 +46,15 @@ The human asked for the runs on GitHub runners first, and on AWS after. The AWS 
 
 `.github/workflows/bench.yml` runs start, chaos and throughput with the commands of `bench/cloud.py`, one runner per benchmark. Option 1's objection stands: a runner is small, shared and of varying speed. So every result is labelled `github-ubuntu-latest`, is cited as a runner number, and doesn't replace the bench-host run. Exec, density and snapshot wait for the bench host.
 
-## Amendment (2026-12-29, accepted): deploy through CDK's deployment role
-The human owns the AWS organization and chose this. `BenchStack` now uses CDK's default synthesizer, so CloudFormation acts with the account's bootstrap role (`cdk-hnb659fds-cfn-exec-role`). This replaces "No CDK bootstrap" for that stack. `BenchBudget` keeps the legacy one.
+## Amendment (2026-12-30, accepted): AWS acts with roles, not with the `aws login` session
+The human owns the AWS account and organization, and asked for this fix.
 
-- **Why:** in `us-east-2` the human's session may launch the host directly (dry run), but not when CloudFormation makes the call: the organization's policy refused `ec2:RunInstances` on 2026-12-27, and `ec2:DescribeImages` was denied on 2026-12-29. The bootstrap role launched an instance there on 2026-12-28.
-- **Not chosen:** changing the organization's policy, or launching the host without CloudFormation, which would lose the teardown of the whole stack.
-- **Cost:** the region needs the `CDKToolkit` stack, which is shared with other projects and which `cloud.py` never touches. The bootstrap role has wide rights, but only someone who can already deploy can use it. The host's own role is unchanged.
+**What was wrong,** checked on 2026-12-30 in the console, CloudTrail and on a live host:
+- The denial of 2026-12-27 was a spending limit: AWS Budgets had attached its policy `BudgetsSpendLimitDenyNewWorkloads`. It is no longer attached to anything. It can come back when forecast spend nears the limit.
+- Separately, AWS refuses to act on behalf of an `aws login` session. CloudFormation could not look up the image, and SSM marked every command `AccessDenied` before it reached the host. The same session may make the same calls directly. On one host, one after the other, a command failed with the session and worked with a role. Why AWS does this is not known.
+
+**Decision:**
+- `BenchStack` deploys through the account's CDK bootstrap roles. This replaces "No CDK bootstrap" for that stack. `BenchBudget` keeps the legacy synthesizer.
+- `BenchStack` has an `OperatorRole`, which may only run `AWS-RunShellScript` on this one host and read the result. `cloud.py` uses it for SSM through a temporary copy of the AWS config that names the role; the AWS CLI still handles all keys. The role is deleted with the stack.
+
+**Cost:** the region needs the `CDKToolkit` stack, which other projects share and `cloud.py` never touches. Any identity in the account that may assume roles can use the operator role while the stack exists.

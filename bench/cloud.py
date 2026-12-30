@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import signal
@@ -111,11 +112,24 @@ class Cloud:
     results: Path = RESULTS
 
     def __post_init__(self) -> None:
+        self.operator: list[str] = []  # argv prefix: run the AWS CLI as the stack's operator
         self.had = {p.name for p in self.results.glob("*.json")}
 
-    def aws(self, *args: str) -> Any:
-        out = self.run(["aws", *args, "--output", "json"])
+    def aws(self, *args: str, prefix: Sequence[str] = ()) -> Any:
+        out = self.run([*prefix, "aws", *args, "--output", "json"])
         return json.loads(out) if out.strip() else None
+
+    def as_operator(self, role_arn: str) -> None:
+        """Run SSM commands as the stack's operator role, through a private copy of the AWS
+        config: SSM refuses them from an `aws login` session. The CLI handles the keys."""
+        own = Path(os.environ.get("AWS_CONFIG_FILE", Path.home() / ".aws/config"))
+        source = os.environ.get("AWS_PROFILE", "default")
+        config = Path(tempfile.mkdtemp(prefix="asbx-aws-")) / "config"
+        config.write_text(
+            (own.read_text() if own.exists() else "")
+            + f"\n[profile asbx-operator]\nrole_arn = {role_arn}\nsource_profile = {source}\n"
+        )
+        self.operator = ["env", f"AWS_CONFIG_FILE={config}", "AWS_PROFILE=asbx-operator"]
 
     # --- before anything is created ---
 
@@ -165,6 +179,7 @@ class Cloud:
         if out is None:
             raise CloudError(f"{STACK} is not there after the deploy")
         instance, bucket = out["InstanceId"], out["BucketName"]
+        self.as_operator(out["OperatorRoleArn"])
         self.wait_online(instance)
         if not COMMIT.fullmatch(sha):
             raise CloudError(f"not a commit hash: {sha!r}")
@@ -196,17 +211,22 @@ class Cloud:
     # --- on the host ---
 
     def wait_online(self, instance: str, tries: int = 60) -> None:
+        error = ""
         for _ in range(tries):
-            found = self.aws(
-                "ssm",
-                "describe-instance-information",
-                "--filters",
-                f"Key=InstanceIds,Values={instance}",
-            )
-            if any(i["PingStatus"] == "Online" for i in found["InstanceInformationList"]):
-                return
+            try:
+                found = self.aws(
+                    "ssm",
+                    "describe-instance-information",
+                    "--filters",
+                    f"Key=InstanceIds,Values={instance}",
+                    prefix=self.operator,
+                )
+                if any(i["PingStatus"] == "Online" for i in found["InstanceInformationList"]):
+                    return
+            except CloudError as e:
+                error = str(e)  # a new role takes some seconds to work everywhere
             self.sleep(10)
-        raise CloudError(f"{instance} never came online in SSM")
+        raise CloudError(f"{instance} never came online in SSM. {error}")
 
     def command(self, instance: str, script: str, *, timeout_s: int) -> None:
         """Run `script` on the host and wait for it. CloudError unless it succeeds."""
@@ -222,6 +242,7 @@ class Cloud:
             "AWS-RunShellScript",
             "--parameters",
             parameters,
+            prefix=self.operator,
         )
         command_id = sent["Command"]["CommandId"]
         error = ""
@@ -236,6 +257,7 @@ class Cloud:
                     command_id,
                     "--instance-id",
                     instance,
+                    prefix=self.operator,
                 )
             except CloudError as e:
                 error = str(e)
@@ -245,7 +267,8 @@ class Cloud:
             print(got.get("StandardOutputContent", "")[-3000:])
             if got["Status"] != "Success":
                 error = got.get("StandardErrorContent", "")[-2000:]
-                raise CloudError(f"command {command_id}: {got['Status']}: {error}")
+                status = got.get("StatusDetails", got["Status"])  # says AccessDenied, not Failed
+                raise CloudError(f"command {command_id}: {status}: {error}")
             return
         raise CommandLost(f"command {command_id}: no result after {timeout_s}s. {error}")
 

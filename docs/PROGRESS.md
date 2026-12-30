@@ -2,7 +2,7 @@
 
 **Current task:** [M12](tasks/M12.md), issue to pull request. Part M12a (agent fixes) is done ([progress](progress/M12-issue-to-pr/README.md)). M12b, `agentsandbox fix` from an issue to a draft pull request, is built; only its paid demo is left, then M12c; [ADR 0015](adr/0015-issue-to-pull-request.md) is accepted. [M8](tasks/M8.md) is closed with two of four configs run.
 
-**Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run has not happened: the AWS account's organization policy denies `ec2:RunInstances`. The 500-kill chaos run now passes on a GitHub runner ([progress](progress/M10-cloud-bench/README.md)).
+**Also open:** [M10](tasks/M10.md) is built and merged (PR #11), but its paid EC2 run is in progress ([ADR 0014](adr/0014-bench-host.md), 2026-12-30 amendment). The 500-kill chaos run now passes on a GitHub runner ([progress](progress/M10-cloud-bench/README.md)).
 
 Per-milestone details live in `docs/progress/<milestone>/`; this file is the index.
 

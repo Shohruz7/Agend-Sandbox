@@ -92,6 +92,28 @@ export class BenchStack extends cdk.Stack {
       ],
     });
 
+    // `cloud.py` runs commands as this role: SSM refuses them from an `aws login` session
+    // (ADR 0014 amendment). It can do nothing but that, on this host only.
+    const operator = new iam.Role(this, 'OperatorRole', {
+      assumedBy: new iam.AccountRootPrincipal(),
+    });
+    operator.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['ssm:SendCommand'],
+        resources: [
+          `arn:aws:ssm:${this.region}::document/AWS-RunShellScript`,
+          `arn:aws:ec2:${this.region}:${this.account}:instance/${host.instanceId}`,
+        ],
+      }),
+    );
+    operator.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['ssm:DescribeInstanceInformation', 'ssm:GetCommandInvocation'],
+        resources: ['*'],
+      }),
+    );
+
+    new cdk.CfnOutput(this, 'OperatorRoleArn', { value: operator.roleArn });
     new cdk.CfnOutput(this, 'InstanceId', { value: host.instanceId });
     new cdk.CfnOutput(this, 'BucketName', { value: bucket.bucketName });
 
@@ -113,6 +135,10 @@ export class BenchStack extends cdk.Stack {
         reason: 'The wildcard is the results/ prefix of this stack\'s own bucket, write only.',
       },
     );
+    cdk.Validations.of(operator).acknowledge({
+      id: 'AwsSolutions-IAM5',
+      reason: 'These two read-only SSM actions have no resource-level permissions.',
+    });
     cdk.Validations.of(host).acknowledge(
       {
         id: 'AwsSolutions-EC28',

@@ -78,6 +78,28 @@ test('the host may only write results, and reads no parameters', () => {
   });
 });
 
+test('the operator role may only run shell commands, on this host', () => {
+  template.hasResourceProperties('AWS::IAM::Policy', {
+    PolicyDocument: {
+      Statement: [
+        {
+          Action: 'ssm:SendCommand',
+          Effect: 'Allow',
+          Resource: [
+            { 'Fn::Join': ['', Match.arrayWith(['::document/AWS-RunShellScript'])] },
+            { 'Fn::Join': ['', Match.arrayWith([{ Ref: Match.stringLikeRegexp('^Host') }])] },
+          ],
+        },
+        {
+          Action: ['ssm:DescribeInstanceInformation', 'ssm:GetCommandInvocation'],
+          Effect: 'Allow',
+          Resource: '*',
+        },
+      ],
+    },
+  });
+});
+
 test('the disks carry the tags too', () => {
   template.hasResourceProperties('AWS::EC2::Instance', { PropagateTagsToVolumeOnCreation: true });
 });
