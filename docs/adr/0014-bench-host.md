@@ -45,3 +45,10 @@ The repo is public, so the host needs no credential to read it. M8 runs the paid
 The human asked for the runs on GitHub runners first, and on AWS after. The AWS account on hand can't launch the host: its organization policy explicitly denies `ec2:RunInstances` in `us-east-2`, and blocks or lacks EC2 in the other regions tried. No instance was created, and `AgentSandboxBench` was removed. `AgentSandboxBudget` remains.
 
 `.github/workflows/bench.yml` runs start, chaos and throughput with the commands of `bench/cloud.py`, one runner per benchmark. Option 1's objection stands: a runner is small, shared and of varying speed. So every result is labelled `github-ubuntu-latest`, is cited as a runner number, and doesn't replace the bench-host run. Exec, density and snapshot wait for the bench host.
+
+## Amendment (2026-12-29, accepted): deploy through CDK's deployment role
+The human owns the AWS organization and chose this. `BenchStack` now uses CDK's default synthesizer, so CloudFormation acts with the account's bootstrap role (`cdk-hnb659fds-cfn-exec-role`). This replaces "No CDK bootstrap" for that stack. `BenchBudget` keeps the legacy one.
+
+- **Why:** in `us-east-2` the human's session may launch the host directly (dry run), but not when CloudFormation makes the call: the organization's policy refused `ec2:RunInstances` on 2026-12-27, and `ec2:DescribeImages` was denied on 2026-12-29. The bootstrap role launched an instance there on 2026-12-28.
+- **Not chosen:** changing the organization's policy, or launching the host without CloudFormation, which would lose the teardown of the whole stack.
+- **Cost:** the region needs the `CDKToolkit` stack, which is shared with other projects and which `cloud.py` never touches. The bootstrap role has wide rights, but only someone who can already deploy can use it. The host's own role is unchanged.

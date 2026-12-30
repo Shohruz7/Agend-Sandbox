@@ -4,6 +4,7 @@
 
 ## Before the first run
 1. `aws sso login` (long-lived keys are refused). Set the region with `AWS_REGION` or your profile.
+   The region needs CDK's bootstrap stack (`CDKToolkit`); without it, run `npx cdk bootstrap` in `infra/` once.
 2. Check the account's vCPU quota for on-demand standard instances: the host needs 16.
 3. In Billing, activate the `project` cost-allocation tag, or the budget sees nothing.
 4. `make setup` (installs the CDK packages in `infra/`).
